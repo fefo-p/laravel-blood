@@ -61,6 +61,14 @@ test "cli options parse version, generate-key, help, and errors" {
     assert line.contains("laravel-blood") && line.contains(VERSION) && line.contains("Laravel Bloodline")
 }
 
+test "parent_dir handles relative target names" {
+    assert parent_dir("testing") == "."
+    assert parent_dir("my-app") == "."
+    assert parent_dir("a/b") == "a"
+    assert parent_dir("/tmp/my-app") == "/tmp"
+    assert parent_dir("/tmp/my-app/") == "/tmp"
+}
+
 test "repository and tag overrides resolve to the public repository defaults" {
     provide { std.sys.Env.Empty } {
         assert resolve_repo_url() == DEFAULT_REPO_URL

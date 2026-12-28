@@ -1,7 +1,7 @@
 namespace cli
 
 /// Installer and framework version reported by `laravel-blood -v` / `--version`.
-pub const VERSION: str = "0.20.0"
+pub const VERSION: str = "0.20.1"
 
 /// Default public GitHub repository containing the framework source.
 pub const DEFAULT_REPO_URL: str = "https://github.com/fefo-p/laravel-blood.git"
@@ -437,12 +437,22 @@ pub fn install_from_source(source_root: str, target: str) -> u64 needs { std.sys
     mut_count
 }
 
+/// Parent directory for creating the temporary source checkout. Relative targets with no
+/// explicit parent (for example `my-app`) resolve to `.` instead of an empty path.
+pub fn parent_dir(target: str) -> str {
+    let parent: str = try { std.path.parent(target)? } catch { _ => "." }
+    if parent.len() == 0 {
+        return "."
+    }
+    parent
+}
+
 /// Clones the configured tag from the public GitHub repository into a temporary directory and
 /// installs the app skeleton, framework, Markdown viewer, docs, and lockfile into `target`.
 pub fn install_remote(target: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InstallerError, std.sys.IoError } {
     let repo: str = resolve_repo_url()
     let tag: str = resolve_source_tag()
-    let parent: str = try { std.path.parent(target)? } catch { _ => "." }
+    let parent: str = parent_dir(target)
     std.sys.Fs.make_dir_all(parent)?
     let pid: str = std.text.show(std.sys.Process.pid())
     let temp: str = std.path.join(parent, ".laravel-blood-source-$pid")
