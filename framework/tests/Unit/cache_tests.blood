@@ -1,0 +1,42 @@
+namespace laravel
+
+test "cache stores values forever and with ttl" {
+    let cache: Cache = Cache.new()
+    cache.forever("site.name", "Laravel Bloodline")
+    cache.put("session:1", "ada", .Some(100), 1000)
+    assert cache.len() == 2
+    assert cache.get("site.name", 1000) == .Some("Laravel Bloodline")
+    assert cache.get("session:1", 1099) == .Some("ada")
+    assert cache.get("session:1", 1100) is .None
+    assert cache.len() == 1
+    assert cache.has("site.name", 999999)
+    assert !cache.has("session:1", 1100)
+}
+
+test "cache gc removes expired entries and forget/flush clear state" {
+    let cache: Cache = Cache.new()
+    cache.put("a", "1", .Some(10), 0)
+    cache.put("b", "2", .Some(20), 0)
+    cache.forever("c", "3")
+    assert cache.len() == 3
+    assert cache.gc(15) == 1
+    assert cache.len() == 2
+    assert !cache.forget("missing")
+    assert cache.forget("b")
+    cache.flush()
+    assert cache.len() == 0
+}
+
+test "cache increment handles missing, existing, expired, and negative deltas" {
+    let cache: Cache = Cache.new()
+    assert cache.increment("hits", 1, 100) == 1
+    assert cache.increment("hits", 4, 100) == 5
+    assert cache.increment("hits", -2, 100) == 3
+    assert cache.get("hits", 100) == .Some("3")
+    cache.put("window", "10", .Some(50), 0)
+    assert cache.increment("window", 5, 49) == 15
+    assert cache.get("window", 49) == .Some("15")
+    assert cache.get("window", 50) is .None
+    assert cache.increment("window", 5, 50) == 5
+    assert cache.get("window", 1000) == .Some("5")
+}

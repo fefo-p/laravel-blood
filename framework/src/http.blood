@@ -1,0 +1,1010 @@
+/// The HTTP vocabulary of Laravel Bloodline: methods, requests, structured input, cookies, and
+/// responses. Everything here is pure and operates on owned data, so the same types drive both
+/// live requests (through `http.App`) and zero-socket tests.
+namespace laravel
+
+/// An HTTP request method. `Any` is only meaningful on a route definition.
+@derive(Copy, Eq, Show)
+pub enum Method {
+    Get,
+    Head,
+    Post,
+    Put,
+    Patch,
+    Delete,
+    Options,
+    Connect,
+    Trace,
+    Query,
+    Any,
+}
+
+/// Uppercase wire name of `m` (`"GET"`, `"POST"`, `"ANY"`, ...).
+pub fn Method.as_str(m: Method) -> str {
+    match m {
+        .Get => "GET",
+        .Head => "HEAD",
+        .Post => "POST",
+        .Put => "PUT",
+        .Patch => "PATCH",
+        .Delete => "DELETE",
+        .Options => "OPTIONS",
+        .Connect => "CONNECT",
+        .Trace => "TRACE",
+        .Query => "QUERY",
+        .Any => "ANY",
+    }
+}
+
+/// Parses a method name ASCII case-insensitively, or returns `None` for an unknown name.
+pub fn Method.parse(text: str) -> Option<Method> {
+    let name: str = text.trim()
+    if name.eq_ignore_ascii_case("GET") { return .Some(.Get) }
+    if name.eq_ignore_ascii_case("HEAD") { return .Some(.Head) }
+    if name.eq_ignore_ascii_case("POST") { return .Some(.Post) }
+    if name.eq_ignore_ascii_case("PUT") { return .Some(.Put) }
+    if name.eq_ignore_ascii_case("PATCH") { return .Some(.Patch) }
+    if name.eq_ignore_ascii_case("DELETE") { return .Some(.Delete) }
+    if name.eq_ignore_ascii_case("OPTIONS") { return .Some(.Options) }
+    if name.eq_ignore_ascii_case("CONNECT") { return .Some(.Connect) }
+    if name.eq_ignore_ascii_case("TRACE") { return .Some(.Trace) }
+    if name.eq_ignore_ascii_case("QUERY") { return .Some(.Query) }
+    .None
+}
+
+/// Converts a `pkg/http` method into a Laravel Bloodline method.
+pub fn Method.from_http(m: http.Method) -> Method {
+    match m {
+        .Get => .Get,
+        .Head => .Head,
+        .Post => .Post,
+        .Put => .Put,
+        .Delete => .Delete,
+        .Patch => .Patch,
+        .Options => .Options,
+        .Connect => .Connect,
+        .Trace => .Trace,
+        .Query => .Query,
+    }
+}
+
+/// Converts a Laravel Bloodline method into a `pkg/http` method. `Any` maps to `GET`; callers
+/// registering catch-all routes register each concrete method explicitly.
+pub fn Method.to_http(m: Method) -> http.Method {
+    match m {
+        .Get | .Any => .Get,
+        .Head => .Head,
+        .Post => .Post,
+        .Put => .Put,
+        .Patch => .Patch,
+        .Delete => .Delete,
+        .Options => .Options,
+        .Connect => .Connect,
+        .Trace => .Trace,
+        .Query => .Query,
+    }
+}
+
+/// Whether `m` conventionally carries a request body.
+pub fn Method.allows_body(m: Method) -> bool {
+    m is .Post | .Put | .Patch | .Delete
+}
+
+/// Structured request input: an ordered bag of string values. Form bodies, query strings, and
+/// scalar fields of JSON objects (including nested objects flattened with dots) all land here.
+pub struct Input {
+    priv pairs: Vec<(str, str)>,
+}
+
+/// Builds an empty input bag.
+pub fn Input.new() -> Input {
+    Input { pairs: [] }
+}
+
+/// Builds an input bag from already-decoded `(key, value)` pairs; later duplicates win.
+pub fn Input.from_pairs(pairs: Vec<(str, str)>) -> Input {
+    let out: Vec<(str, str)> = []
+    for (k, v) in pairs {
+        push_or_replace(mut out, k, v)
+    }
+    Input { pairs: out }
+}
+
+/// Number of distinct fields.
+pub fn Input.len(input: Input) -> u64 {
+    input.pairs.len()
+}
+
+/// Whether the bag has no fields.
+pub fn Input.is_empty(input: Input) -> bool {
+    input.pairs.is_empty()
+}
+
+/// Whether `key` is present.
+pub fn Input.has(input: Input, key: str) -> bool {
+    for (k, _v) in input.pairs {
+        if k == key { return true }
+    }
+    false
+}
+
+/// Value of `key`, or `None`.
+pub fn Input.get(input: Input, key: str) -> Option<str> {
+    for (k, v) in input.pairs {
+        if k == key { return .Some(v.clone()) }
+    }
+    .None
+}
+
+/// Value of `key`, or `fallback`.
+pub fn Input.get_or(input: Input, key: str, fallback: str) -> str {
+    input.get(key) ?? fallback
+}
+
+/// Adds or replaces `key`.
+pub fn Input.set(mut input: Input, key: str, value: str) {
+    push_or_replace(mut input.pairs, key, value)
+}
+
+/// Adds `key` only when it is not already present.
+pub fn Input.add(mut input: Input, key: str, value: str) {
+    if !input.has(key) {
+        input.pairs.push((key.clone(), value.clone()))
+    }
+}
+
+/// Removes `key`, returning its value when it existed.
+pub fn Input.remove(mut input: Input, key: str) -> Option<str> {
+    let out: Vec<(str, str)> = []
+    let found: Option<str> = .None
+    let old: Vec<(str, str)> = std.mem.take(mut input.pairs)
+    for (k, v) in move old {
+        if k == key && found is .None {
+            found = .Some(v)
+        } else {
+            out.push((k, v))
+        }
+    }
+    input.pairs = out
+    found
+}
+
+/// Copies every pair of `other` into `input`; values in `other` replace existing ones.
+pub fn Input.merge(mut input: Input, other: Input) {
+    for (k, v) in other.pairs {
+        push_or_replace(mut input.pairs, k, v)
+    }
+}
+
+/// All fields as owned pairs in insertion order.
+pub fn Input.pairs(input: Input) -> Vec<(str, str)> {
+    input.pairs.clone()
+}
+
+/// Keys in insertion order.
+pub fn Input.keys(input: Input) -> Vec<str> {
+    let out: Vec<str> = []
+    for (k, _v) in input.pairs {
+        out.push(k.clone())
+    }
+    out
+}
+
+/// String value of `key`, or `None` when absent.
+pub fn Input.string(input: Input, key: str) -> Option<str> {
+    input.get(key)
+}
+
+/// Parsed `u64` value of `key`, or `None` when absent or not an unsigned integer.
+pub fn Input.u64(input: Input, key: str) -> Option<u64> {
+    let .Some(text) = input.get(key) else { return .None }
+    let n: u64 = std.num.parse_u64(text.trim()) catch { _ => return .None }
+    .Some(n)
+}
+
+/// Parsed `i64` value of `key`, or `None` when absent or not an integer.
+pub fn Input.i64(input: Input, key: str) -> Option<i64> {
+    let .Some(text) = input.get(key) else { return .None }
+    let n: i64 = std.num.parse_i64(text.trim()) catch { _ => return .None }
+    .Some(n)
+}
+
+/// Parsed boolean value of `key`, or `fallback` when absent or unrecognized.
+pub fn Input.bool(input: Input, key: str, fallback: bool) -> bool {
+    match input.get(key) {
+        .Some(text) => parse_bool_text(text) ?? fallback,
+        .None => fallback,
+    }
+}
+
+/// Builds input from a JSON object. String, number, and boolean leaves are kept; nested objects
+/// are flattened with dots (`user.email`). Nulls and arrays are ignored.
+pub fn Input.from_json(text: str) -> Input {
+    let doc: std.json.Doc = try {
+        std.json.Doc.parse(text)?
+    } catch {
+        std.json.Bad { .. } => return Input.new(),
+    }
+    let out: Vec<(str, str)> = []
+    collect_json_fields(doc.root(), "", mut out)
+    Input { pairs: out }
+}
+
+priv fn collect_json_fields(node: std.json.DocNode, prefix: str, mut out: Vec<(str, str)>) {
+    if node.is_object() {
+        let fields = node.fields()
+        while fields.next(node) is .Some(field) {
+            let key: str = field.key_str()
+            let name: str = if prefix.len() == 0 {
+                key
+            } else {
+                let joined: str = ""
+                joined.push(prefix)
+                joined.push(".")
+                joined.push(key)
+                joined
+            }
+            match node.get(key) {
+                .Some(child) => collect_json_fields(child, name, mut out),
+                .None => (),
+            }
+        }
+        return
+    }
+    if node.is_array() || node.is_null() {
+        return
+    }
+    if node.is_str() {
+        if node.as_str() is .Some(value) {
+            out.push((prefix.clone(), value))
+        }
+        return
+    }
+    let raw: [u8] = node.raw_bytes()
+    let value: str = std.bytes.to_str(raw) ?? {
+        if node.is_bool() {
+            if node.as_bool() ?? false { "true" } else { "false" }
+        } else { "" }
+    }
+    if value.len() > 0 {
+        out.push((prefix.clone(), value))
+    }
+}
+
+priv fn push_or_replace(mut pairs: Vec<(str, str)>, key: str, value: str) {
+    let replaced: bool = for i in 0..pairs.len() {
+        if pairs[i].0 == key {
+            pairs[i].1 = value.clone()
+            break true
+        }
+    } else {
+        false
+    }
+    if !replaced {
+        pairs.push((key.clone(), value.clone()))
+    }
+}
+
+pub fn parse_bool_text(text: str) -> Option<bool> {
+    let v: str = text.trim()
+    if v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("yes") {
+        return .Some(true)
+    }
+    if v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("no") {
+        return .Some(false)
+    }
+    .None
+}
+
+/// An HTTP cookie to attach to a response. Defaults mirror Laravel's secure cookie posture.
+pub struct Cookie {
+    pub name: str,
+    pub value: str,
+    pub max_age: Option<u64> = .None,
+    pub path: str = "/",
+    pub http_only: bool = true,
+    pub secure: bool = false,
+    pub same_site: str = "Lax",
+}
+
+/// Builds a session cookie with `HttpOnly`, `Path=/`, and `SameSite=Lax`.
+pub fn Cookie.new(name: str, value: str) -> Cookie {
+    Cookie { name: name.clone(), value: value.clone() }
+}
+
+/// Marks the cookie `Secure` (send only over HTTPS).
+pub fn Cookie.secure(move c: Cookie) -> Cookie {
+    c.secure = true
+    c
+}
+
+/// Sets `Max-Age` in seconds.
+pub fn Cookie.max_age(move c: Cookie, seconds: u64) -> Cookie {
+    c.max_age = .Some(seconds)
+    c
+}
+
+/// Sets `SameSite` (`"Strict"`, `"Lax"`, or `"None"`).
+pub fn Cookie.same_site(move c: Cookie, policy: str) -> Cookie {
+    c.same_site = policy.clone()
+    c
+}
+
+/// Clears the cookie's `HttpOnly` flag.
+pub fn Cookie.without_http_only(move c: Cookie) -> Cookie {
+    c.http_only = false
+    c
+}
+
+/// Serializes the cookie as a `Set-Cookie` header value, or `None` when the name is empty or
+/// either text contains a control byte or `;`.
+pub fn Cookie.to_header(c: Cookie) -> Option<str> {
+    if !cookie_atom_ok(c.name) || !cookie_value_ok(c.value) { return .None }
+    let out: str = std.text.with_capacity(c.name.len() + c.value.len() + 64)
+    out.push(c.name)
+    out.push("=")
+    out.push(c.value)
+    if c.max_age is .Some(seconds) {
+        out.push("; Max-Age=")
+        out.push_u64(seconds)
+    }
+    if c.path.len() > 0 {
+        out.push("; Path=")
+        out.push(c.path)
+    }
+    if c.http_only {
+        out.push("; HttpOnly")
+    }
+    if c.secure {
+        out.push("; Secure")
+    }
+    if c.same_site.len() > 0 {
+        out.push("; SameSite=")
+        out.push(c.same_site)
+    }
+    .Some(out)
+}
+
+priv fn cookie_atom_ok(text: str) -> bool {
+    if text.len() == 0 { return false }
+    let bytes: [u8] = text
+    for b in bytes {
+        if b <= 32 || b >= 127 || b == '=' || b == ';' || b == ',' { return false }
+    }
+    true
+}
+
+priv fn cookie_value_ok(text: str) -> bool {
+    let bytes: [u8] = text
+    for b in bytes {
+        if b < 32 || b == 127 || b == ';' { return false }
+    }
+    true
+}
+
+/// An owned HTTP request with parsed query, headers, cookies, input, and route parameters.
+pub struct Request {
+    pub method: Method,
+    pub path: str,
+    pub query_string: str,
+    priv query_pairs: Vec<(str, str)>,
+    priv header_pairs: Vec<(str, str)>,
+    priv body_params: Vec<(str, str)>,
+    priv raw_body: Vec<u8>,
+    pub params: Map<str, str>,
+    pub route_name: str = "",
+}
+
+/// Builds a request from a method and target (`"/posts?page=2"`). The path is normalized to a
+/// leading slash and no trailing slash (except root); the query string is decoded with form rules.
+pub fn Request.new(method: Method, target: str) -> Request {
+    let (path, query) = split_target(target)
+    let query_pairs: Vec<(str, str)> = if query.len() > 0 { http.Form.parse(query) } else { [] }
+    Request {
+        method,
+        path: normalize_path(path),
+        query_string: query.clone(),
+        query_pairs,
+        header_pairs: [],
+        body_params: [],
+        raw_body: [],
+        params: Map.new<str, str>(),
+        route_name: "",
+    }
+}
+
+/// Convenience constructor for a `GET` request.
+pub fn Request.get(target: str) -> Request { Request.new(.Get, target) }
+
+/// Convenience constructor for a `POST` request.
+pub fn Request.post(target: str) -> Request { Request.new(.Post, target) }
+
+/// Convenience constructor for a `PUT` request.
+pub fn Request.put(target: str) -> Request { Request.new(.Put, target) }
+
+/// Convenience constructor for a `PATCH` request.
+pub fn Request.patch(target: str) -> Request { Request.new(.Patch, target) }
+
+/// Convenience constructor for a `DELETE` request.
+pub fn Request.delete(target: str) -> Request { Request.new(.Delete, target) }
+
+/// Adds or replaces a request header (case-insensitive name). Re-parses form/JSON body input when
+/// `Content-Type` changes.
+pub fn Request.with_header(move r: Request, name: str, value: str) -> Request {
+    let out: Vec<(str, str)> = []
+    let old: Vec<(str, str)> = std.mem.take(mut r.header_pairs)
+    for (k, v) in move old {
+        if !k.eq_ignore_ascii_case(name) {
+            out.push((k, v))
+        }
+    }
+    out.push((name.clone(), value.clone()))
+    r.header_pairs = out
+    if name.eq_ignore_ascii_case("content-type") {
+        let raw_copy: Vec<u8> = r.raw_body.clone()
+        let parsed: Vec<(str, str)> = parse_body_params(raw_copy.view_of(), value)
+        r.body_params = parsed
+    }
+    r
+}
+
+/// Sets the raw body bytes and re-parses structured input using the current `Content-Type`.
+pub fn Request.with_body(move r: Request, move body: Vec<u8>) -> Request {
+    let ct: str = match r.header("Content-Type") { .Some(v) => v, .None => "" }
+    r.raw_body = body
+    let raw_copy: Vec<u8> = r.raw_body.clone()
+    let parsed: Vec<(str, str)> = parse_body_params(raw_copy.view_of(), ct)
+    r.body_params = parsed
+    r
+}
+
+/// Sets a text body, adding `Content-Type: text/plain; charset=utf-8` when no type is present.
+pub fn Request.with_text(move r: Request, body: str) -> Request {
+    if r.header("Content-Type") is .None {
+        let next: Request = r.with_header("Content-Type", "text/plain; charset=utf-8")
+        r = next
+    }
+    let bytes: Vec<u8> = std.bytes.of_str(body)
+    r.with_body(move bytes)
+}
+
+/// Sets a JSON body and `Content-Type: application/json`.
+pub fn Request.with_json(move r: Request, body: str) -> Request {
+    let next: Request = r.with_header("Content-Type", "application/json")
+    let bytes: Vec<u8> = std.bytes.of_str(body)
+    next.with_body(move bytes)
+}
+
+/// Sets an `application/x-www-form-urlencoded` body.
+pub fn Request.with_form(move r: Request, body: str) -> Request {
+    let next: Request = r.with_header("Content-Type", "application/x-www-form-urlencoded")
+    let bytes: Vec<u8> = std.bytes.of_str(body)
+    next.with_body(move bytes)
+}
+
+/// Sets a bearer token in the `Authorization` header.
+pub fn Request.with_bearer(move r: Request, token: str) -> Request {
+    let header: str = "Bearer $token"
+    r.with_header("Authorization", header)
+}
+
+/// Adds a `Cookie` header value (replaces any existing one).
+pub fn Request.with_cookie(move r: Request, name: str, value: str) -> Request {
+    let existing: str = r.header("Cookie") ?? ""
+    let joined: str = if existing.len() == 0 {
+        "$name=$value"
+    } else {
+        "$existing; $name=$value"
+    }
+    r.with_header("Cookie", joined)
+}
+
+/// Request path without its query string.
+pub fn Request.path(r: Request) -> str { r.path.clone() }
+
+/// Request method.
+pub fn Request.method(r: Request) -> Method { r.method }
+
+/// First value of query parameter `key`, decoded, or `None`.
+pub fn Request.query(r: Request, key: str) -> Option<str> {
+    find_pair(r.query_pairs.view_of(), key)
+}
+
+/// First value of body parameter `key` (JSON or form), or `None`.
+pub fn Request.body_param(r: Request, key: str) -> Option<str> {
+    find_pair(r.body_params.view_of(), key)
+}
+
+/// First value of `key` from query or body; body fields win.
+pub fn Request.input_value(r: Request, key: str) -> Option<str> {
+    match r.body_param(key) {
+        .Some(v) => .Some(v),
+        .None => r.query(key),
+    }
+}
+
+/// All query, body, and route parameters merged into one input bag (query, then body, then route).
+pub fn Request.input(r: Request) -> Input {
+    let out: Input = Input.new()
+    for (k, v) in r.query_pairs {
+        out.set(k, v)
+    }
+    for (k, v) in r.body_params {
+        out.set(k, v)
+    }
+    for k in r.params.keys_view() {
+        out.set(k.clone(), r.params.get(k) ?? "")
+    }
+    out
+}
+
+/// Only the decoded body input (form fields or flattened JSON scalars).
+pub fn Request.body_input(r: Request) -> Input {
+    Input { pairs: r.body_params.clone() }
+}
+
+/// Only the decoded query input.
+pub fn Request.query_input(r: Request) -> Input {
+    Input { pairs: r.query_pairs.clone() }
+}
+
+/// First request header named `name` (ASCII case-insensitive), trimmed, or `None`.
+pub fn Request.header(r: Request, name: str) -> Option<str> {
+    for (k, v) in r.header_pairs {
+        if k.eq_ignore_ascii_case(name) {
+            return .Some(v.clone())
+        }
+    }
+    .None
+}
+
+/// Whether the request carries header `name`.
+pub fn Request.has_header(r: Request, name: str) -> bool {
+    r.header(name) is .Some(_)
+}
+
+/// Value of cookie `name` from the `Cookie` header, or `None`.
+pub fn Request.cookie(r: Request, name: str) -> Option<str> {
+    match r.header("Cookie") {
+        .Some(header) => http.Cookie.get(header, name),
+        .None => .None,
+    }
+}
+
+/// Bearer token from `Authorization: Bearer <token>`, or `None` when malformed or absent.
+pub fn Request.bearer(r: Request) -> Option<str> {
+    let .Some(header) = r.header("Authorization") else { return .None }
+    if header.len() <= 7 || !header[..7].eq_ignore_ascii_case("Bearer ") {
+        return .None
+    }
+    let token: str = header[7..].trim()
+    if token.len() == 0 { return .None }
+    let token_bytes: [u8] = token
+    for b in token_bytes {
+        if b <= 32 || b >= 127 { return .None }
+    }
+    .Some(token)
+}
+
+/// Value of route parameter `name` captured during matching.
+pub fn Request.param(r: Request, name: str) -> Option<str> {
+    r.params.lookup(name)
+}
+
+/// Parsed `u64` route parameter, or `None`.
+pub fn Request.param_u64(r: Request, name: str) -> Option<u64> {
+    let .Some(text) = r.param(name) else { return .None }
+    let n: u64 = std.num.parse_u64(text) catch { _ => return .None }
+    .Some(n)
+}
+
+/// Raw request body bytes.
+pub fn Request.raw_body(r: Request) -> [u8] from { r } {
+    r.raw_body.view_of()
+}
+
+/// Raw request body as owned UTF-8 text, or `None` when the bytes are not valid UTF-8.
+pub fn Request.body_text(r: Request) -> Option<str> {
+    let parsed: Option<str> = try { .Some(std.bytes.to_str(r.raw_body.view_of())?) } catch { std.Malformed { .. } => .None }
+    parsed
+}
+
+/// Decodes the raw body as JSON `T`.
+pub fn Request.json<T: std.Json>(r: Request) -> T fails { std.json.Bad } {
+    let text: str = r.body_text() ?? ""
+    let value: T = std.json.decode<T>(text)?
+    value
+}
+
+/// Whether the body declares `application/json`.
+pub fn Request.is_json(r: Request) -> bool {
+    match r.header("Content-Type") {
+        .Some(ct) => ct.lower().contains("application/json") || ct.lower().contains("+json"),
+        .None => false,
+    }
+}
+
+/// Whether the client prefers a JSON response (`Accept: application/json`, a JSON content type, or
+/// `X-Requested-With: XMLHttpRequest`).
+pub fn Request.wants_json(r: Request) -> bool {
+    if r.is_json() { return true }
+    match r.header("Accept") {
+        .Some(accept) => accept.lower().contains("application/json") || accept.lower().contains("+json"),
+        .None => false,
+    }
+}
+
+/// Escapes `<`, `>`, `&`, `"`, and `'` for safe interpolation into HTML text or attributes.
+pub fn escape_html(text: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len() + 16)
+    let text_bytes: [u8] = text
+    for b in text_bytes {
+        if b == '&' {
+            out.push_str("&amp;")
+        } else if b == '<' {
+            out.push_str("&lt;")
+        } else if b == '>' {
+            out.push_str("&gt;")
+        } else if b == '"' {
+            out.push_str("&quot;")
+        } else if b == '\'' {
+            out.push_str("&#39;")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.bytes.to_str(out.view_of()) ?? ""
+}
+
+/// One HTTP answer, owned until converted with [[Response.to_http]].
+pub struct Response {
+    pub status: u16,
+    pub headers: Vec<(str, str)>,
+    pub body: Vec<u8>,
+}
+
+/// Empty `status` response with no headers.
+pub fn Response.new(status: u16) -> Response {
+    Response { status, headers: [], body: [] }
+}
+
+/// `text/plain; charset=utf-8` response.
+pub fn Response.text(status: u16, body: str) -> Response {
+    Response {
+        status,
+        headers: [("Content-Type", "text/plain; charset=utf-8")],
+        body: std.bytes.of_str(body),
+    }
+}
+
+/// `200 OK` plain-text response.
+pub fn Response.ok(body: str) -> Response {
+    Response.text(200, body)
+}
+
+/// `text/html; charset=utf-8` response.
+pub fn Response.html(status: u16, body: str) -> Response {
+    Response {
+        status,
+        headers: [("Content-Type", "text/html; charset=utf-8")],
+        body: std.bytes.of_str(body),
+    }
+}
+
+/// `application/json` response encoding `value` with its `std.Json` implementation.
+pub fn Response.json<T: std.Json>(status: u16, value: T) -> Response {
+    Response {
+        status,
+        headers: [("Content-Type", "application/json")],
+        body: std.bytes.of_str(std.json.encode(value)),
+    }
+}
+
+/// `204 No Content` response with no body and no content type.
+pub fn Response.no_content() -> Response {
+    Response.new(204)
+}
+
+/// `302 Found` redirect to `location`.
+pub fn Response.redirect(location: str) -> Response {
+    Response.new(302).with_header("Location", location)
+}
+
+/// `301 Moved Permanently` redirect to `location`.
+pub fn Response.redirect_permanent(location: str) -> Response {
+    Response.new(301).with_header("Location", location)
+}
+
+/// `303 See Other` redirect to `location` (the correct answer after a successful form POST).
+pub fn Response.see_other(location: str) -> Response {
+    Response.new(303).with_header("Location", location)
+}
+
+/// `404 Not Found` response.
+pub fn Response.not_found() -> Response {
+    Response.text(404, "Not Found\n")
+}
+
+/// `application/octet-stream` response with arbitrary bytes.
+pub fn Response.bytes(status: u16, move body: Vec<u8>) -> Response {
+    Response {
+        status,
+        headers: [("Content-Type", "application/octet-stream")],
+        body,
+    }
+}
+
+/// Replaces any existing header named `name` (case-insensitive) with `(name, value)`. Invalid
+/// names or values (empty name, CR/LF, control bytes) leave the response unchanged.
+pub fn Response.with_header(move r: Response, name: str, value: str) -> Response {
+    if !valid_header(name, value) { return r }
+    let out: Vec<(str, str)> = []
+    for (k, v) in move r.headers {
+        if !k.eq_ignore_ascii_case(name) {
+            out.push((k, v))
+        }
+    }
+    out.push((name.clone(), value.clone()))
+    r.headers = out
+    r
+}
+
+/// Appends a header without removing earlier lines (useful for `Set-Cookie` and `Vary`).
+pub fn Response.with_added_header(move r: Response, name: str, value: str) -> Response {
+    if !valid_header(name, value) { return r }
+    r.headers.push((name.clone(), value.clone()))
+    r
+}
+
+/// Value of the first header named `name`, or `None`.
+pub fn Response.header(r: Response, name: str) -> Option<str> {
+    for (k, v) in r.headers {
+        if k.eq_ignore_ascii_case(name) {
+            return .Some(v.clone())
+        }
+    }
+    .None
+}
+
+/// All values of header `name` in order.
+pub fn Response.header_values(r: Response, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (k, v) in r.headers {
+        if k.eq_ignore_ascii_case(name) {
+            out.push(v.clone())
+        }
+    }
+    out
+}
+
+/// Sets the `Content-Type` header (preserving other headers).
+pub fn Response.content_type(move r: Response, value: str) -> Response {
+    r.with_header("Content-Type", value)
+}
+
+/// Appends a `Set-Cookie` header for `cookie`, or leaves the response unchanged when the cookie
+/// cannot be serialized.
+pub fn Response.with_cookie(move r: Response, cookie: Cookie) -> Response {
+    match cookie.to_header() {
+        .Some(value) => {
+            let prev: Response = std.mem.replace(mut r, Response.new(200))
+            r = prev.with_added_header("Set-Cookie", value)
+        },
+        .None => (),
+    }
+    r
+}
+
+/// Body as text when it is valid UTF-8, otherwise `None`.
+pub fn Response.text_body(r: Response) -> Option<str> {
+    let parsed: Option<str> = try { .Some(std.bytes.to_str(r.body.view_of())?) } catch { std.Malformed { .. } => .None }
+    parsed
+}
+
+/// Decodes the response body as JSON `T`.
+pub fn Response.json_body<T: std.Json>(r: Response) -> T fails { std.json.Bad } {
+    let text: str = r.text_body() ?? ""
+    let value: T = std.json.decode<T>(text)?
+    value
+}
+
+/// Converts the owned response into a `pkg/http` response that the real server can serialize.
+pub fn Response.to_http(move r: Response) -> http.Response {
+    let content_type: str = ""
+    let rest: Vec<(str, str)> = []
+    for (k, v) in move r.headers {
+        if k.eq_ignore_ascii_case("content-type") {
+            content_type = v.clone()
+        } else {
+            rest.push((k, v))
+        }
+    }
+    let out: http.Response = http.Response.empty(r.status)
+    if content_type.len() > 0 {
+        out = out.with_content_type(content_type)
+    }
+    for (k, v) in move rest {
+        out = out.with_added_header(k, v)
+    }
+    let body: http.Body = if r.body.len() == 0 {
+        if r.status == 204 || r.status == 304 || r.status < 200 {
+            http.Body.Empty
+        } else {
+            http.Body.Text("")
+        }
+    } else {
+        let decoded: Option<str> = try { .Some(std.bytes.to_str(r.body.view_of())?) } catch { std.Malformed { .. } => .None }
+        match decoded {
+            .Some(text) => http.Body.Text(text),
+            .None => http.Body.Bytes(r.body),
+        }
+    }
+    if out.content_type.len() == 0 && !(body is http.Body.Empty) {
+        out.content_type = "text/plain; charset=utf-8"
+    }
+    out.body = body
+    out
+}
+
+/// Builds a Laravel Bloodline request from a `pkg/http` request after the server has buffered its
+/// body. Header lines are scanned from the request's raw bytes.
+pub fn Request.from_http(raw: http.Request) -> Request {
+    let method: Method = Method.from_http(raw.method())
+    let raw_path: str = std.bytes.to_str(raw.path()) ?? "/"
+    let query: str = std.bytes.to_str(raw.query()) ?? ""
+    let path: str = normalize_path(raw_path)
+    let query_pairs: Vec<(str, str)> = if query.len() > 0 { http.Form.parse(query) } else { [] }
+    let header_pairs: Vec<(str, str)> = parse_headers(raw.rx.view_of(), raw.head.headers)
+    let raw_body: Vec<u8> = raw.body_bytes().to_vec()
+    let ct: str = header_lookup(header_pairs.view_of(), "Content-Type") ?? ""
+    let body_params: Vec<(str, str)> = parse_body_params(raw_body.view_of(), ct)
+    Request {
+        method,
+        path,
+        query_string: query,
+        query_pairs,
+        header_pairs,
+        body_params,
+        raw_body,
+        params: Map.new<str, str>(),
+        route_name: "",
+    }
+}
+
+priv fn split_target(target: str) -> (str, str) {
+    let t: str = target.trim()
+    if t.len() == 0 { return ("/", "") }
+    let q: u64 = std.text.find(t, "?") ?? t.len()
+    let path: str = if q == 0 { "/" } else { t[..q].clone() }
+    let query: str = if q < t.len() { t[q + 1..].clone() } else { "" }
+    (path, query)
+}
+
+/// Normalizes a route path or request path: leading slash, no trailing slash except root, and
+/// repeated slashes collapsed.
+pub fn normalize_path(path: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(path.len() + 1)
+    let raw: [u8] = path
+    let last_slash: bool = false
+    for b in raw {
+        if b == '/' {
+            if !last_slash { out.push_byte(b) }
+            last_slash = true
+        } else {
+            out.push_byte(b)
+            last_slash = false
+        }
+    }
+    if out.len() == 0 { return "/" }
+    let text: str = std.bytes.to_str(out.view_of()) ?? "/"
+    let with_leading: str = if text.byte(0) == '/' {
+        text
+    } else {
+        let prefixed: str = std.text.with_capacity(text.len() + 1)
+        prefixed.push("/")
+        prefixed.push(text)
+        prefixed
+    }
+    strip_trailing_slash(with_leading)
+}
+
+priv fn strip_trailing_slash(path: str) -> str {
+    if path.len() > 1 && path.byte(path.len() - 1) == '/' {
+        path[..path.len() - 1].clone()
+    } else {
+        path
+    }
+}
+
+priv fn parse_body_params(bytes: [u8], content_type: str) -> Vec<(str, str)> {
+    if bytes.len() == 0 { return [] }
+    let ct: str = content_type.lower()
+    if ct.contains("application/json") || ct.contains("+json") {
+        let text: str = try { std.bytes.to_str(bytes)? } catch { std.Malformed { .. } => return [] }
+        return Input.from_json(text).pairs
+    }
+    if ct.contains("application/x-www-form-urlencoded") || ct.len() == 0 {
+        let text: str = try { std.bytes.to_str(bytes)? } catch { std.Malformed { .. } => return [] }
+        return http.Form.parse(text)
+    }
+    []
+}
+
+priv fn parse_headers(rx: [u8], span: std.bytes.Span) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let start: u64 = span.off.to_u64()
+    let end: u64 = std.num.min<u64>(start + span.len.to_u64(), rx.len())
+    if start >= end { return out }
+    let at: u64 = start
+    while at < end {
+        let line_end: u64 = http.line_end_of(rx, at, end)
+        if line_end <= at { break }
+        let colon: u64 = find_colon(rx, at, line_end)
+        if colon > at && colon < line_end {
+            let name: str = std.bytes.to_str(rx[at..colon]) ?? ""
+            let v0: u64 = skip_ows(rx, colon + 1, line_end)
+            let v1: u64 = trim_ows_end(rx, v0, line_end)
+            let value: str = std.bytes.to_str(rx[v0..v1]) ?? ""
+            if name.len() > 0 {
+                out.push((name, value))
+            }
+        }
+        if line_end + 2 > end { break }
+        at = line_end + 2
+    }
+    out
+}
+
+priv fn find_colon(rx: [u8], at: u64, end: u64) -> u64 {
+    let i: u64 = at
+    while i < end && rx[i] != ':' { i += 1 }
+    i
+}
+
+priv fn skip_ows(rx: [u8], at: u64, end: u64) -> u64 {
+    let i: u64 = at
+    while i < end && (rx[i] == 32 || rx[i] == 9) { i += 1 }
+    i
+}
+
+priv fn trim_ows_end(rx: [u8], at: u64, end: u64) -> u64 {
+    let i: u64 = end
+    while i > at && (rx[i - 1] == 32 || rx[i - 1] == 9) { i -= 1 }
+    i
+}
+
+priv fn find_pair(pairs: [(str, str)], key: str) -> Option<str> {
+    for (k, v) in pairs {
+        if k == key { return .Some(v.clone()) }
+    }
+    .None
+}
+
+priv fn header_lookup(pairs: [(str, str)], name: str) -> Option<str> {
+    for (k, v) in pairs {
+        if k.eq_ignore_ascii_case(name) { return .Some(v.clone()) }
+    }
+    .None
+}
+
+pub fn valid_header(name: str, value: str) -> bool {
+    if name.len() == 0 { return false }
+    let name_bytes: [u8] = name
+    for b in name_bytes {
+        if !is_token_byte(b) { return false }
+    }
+    let value_bytes: [u8] = value
+    for b in value_bytes {
+        if b == 13 || b == 10 || b == 0 || b == 127 || (b < 32 && b != 9) { return false }
+    }
+    true
+}
+
+priv fn is_token_byte(b: u8) -> bool {
+    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+        return true
+    }
+    b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == '\''
+        || b == '*' || b == '+' || b == '-' || b == '.' || b == '^' || b == '_'
+        || b == '`' || b == '|' || b == '~'
+}

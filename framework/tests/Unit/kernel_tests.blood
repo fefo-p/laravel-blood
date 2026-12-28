@@ -1,0 +1,147 @@
+namespace laravel
+
+priv const KA_HELLO: u32 = 1
+priv const KA_FAIL: u32 = 2
+priv const KA_BAD: u32 = 3
+priv const KA_COOKIE: u32 = 4
+priv const KA_ECHO: u32 = 5
+priv const KA_REDIRECT: u32 = 6
+
+priv layer KernelTestActions: Actions {
+    fn run(action: u32, req: Request) -> Response fails { HandlerError } {
+        match action {
+            KA_HELLO => Response.text(200, "hello ${req.path}"),
+            KA_FAIL => fail HandlerError.server("secret exploded"),
+            KA_BAD => fail HandlerError.new(422, "bad input"),
+            KA_COOKIE => Response.text(200, req.header("X-Test") ?? "none")
+                .with_cookie(Cookie.new("flavor", "oatmeal").max_age(60)),
+            KA_ECHO => {
+                let header: str = req.header("X-Test") ?? "none"
+                let flavor: str = req.cookie("flavor") ?? "none"
+                let body: str = "$header|$flavor"
+                Response.text(200, body)
+            },
+            KA_REDIRECT => Response.see_other("/echo"),
+            _ => Response.text(404, "missing action"),
+        }
+    }
+}
+
+priv fn kernel_test_app() -> Application<()> {
+    let app: Application<()> = Application.new()
+    app.get_action("/hello", KA_HELLO)
+    app.get_action("/fail", KA_FAIL)
+    app.get_action("/bad", KA_BAD)
+    app.get_action("/cookie", KA_COOKIE)
+    app.get_action("/echo", KA_ECHO)
+    app.get_action("/go", KA_REDIRECT)
+    app
+}
+
+test "application dispatch runs action routes through the Actions service and logs requests" {
+    provide { std.sys.Clock.Fixed, Log.Memory, KernelTestActions } {
+        let app: Application<()> = kernel_test_app()
+        let res: Response = app.dispatch(Request.get("/hello"), ())
+        assert res.status == 200
+        assert res.text_body() == .Some("hello /hello")
+        let plain: Response = app.handle(Request.get("/hello"), ())
+        assert plain.status == 500
+        assert (plain.text_body() ?? "").contains("Action route requires Application.dispatch")
+        let records: Vec<LogRecord> = Log.entries()
+        assert records.len() == 1
+        assert records[0].level == "info"
+        assert records[0].message.starts_with("GET /hello -> 200 (")
+    }
+}
+
+test "application dispatch renders handler failures and hides 500 details unless debug" {
+    provide { std.sys.Clock.Fixed, Log.Memory, KernelTestActions } {
+        let app: Application<()> = kernel_test_app()
+        let hidden: Response = app.dispatch(Request.get("/fail"), ())
+        assert hidden.status == 500 && hidden.text_body() == .Some("Internal Server Error\n")
+        let json_hidden: Response = app.dispatch(Request.get("/fail").with_header("Accept", "application/json"), ())
+        assert json_hidden.status == 500
+        let env: ErrorEnvelope = json_hidden.json_body<ErrorEnvelope>()?
+        assert env == ErrorEnvelope { error: "Internal Server Error", status: 500 }
+
+        let debug_app: Application<()> = kernel_test_app().with_debug(true)
+        let visible: Response = debug_app.dispatch(Request.get("/fail"), ())
+        assert visible.status == 500
+        assert visible.text_body() == .Some("secret exploded\n")
+
+        let bad: Response = app.dispatch(Request.get("/bad"), ())
+        assert bad.status == 422 && bad.text_body() == .Some("bad input\n")
+        let bad_json: Response = app.dispatch(Request.get("/bad").with_header("Accept", "application/json"), ())
+        let bad_env: ErrorEnvelope = bad_json.json_body<ErrorEnvelope>()?
+        assert bad_env == ErrorEnvelope { error: "bad input", status: 422 }
+
+        let errors: Vec<LogRecord> = Log.entries()
+        let logged_failures: u64 = 0
+        for record in errors {
+            if record.level == "error" && record.message.contains("secret exploded") {
+                logged_failures += 1
+            }
+        }
+        assert logged_failures == 3
+    }
+}
+
+test "application seeds web and api middleware groups and dispatches them in order" {
+    let app: Application<()> = Application.new()
+    let web: Vec<Middleware> = app.group_middleware_of("web")
+    let api: Vec<Middleware> = app.group_middleware_of("api")
+    assert web.len() == 1 && api.len() == 1
+    assert web[0] is .SecurityHeaders
+    assert api[0] is .SecurityHeaders
+    assert app.group_middleware_of("missing").len() == 0
+
+    app.add_group_middleware("api", Middleware.Cors(CorsConfig.permissive()))
+    assert app.group_middleware_of("api").len() == 2
+    app.group_middleware("api", [Middleware.Cors(CorsConfig.origins(["https://app.test"]))])
+    assert app.group_middleware_of("api").len() == 1
+    app.group_middleware("empty", [])
+    assert app.group_middleware_of("empty").len() == 0
+
+    app.with_group("web", |mut web_router: Router<()>| {
+        web_router.get_action("/hello", KA_HELLO)
+    })
+    provide { std.sys.Clock.Fixed, Log.Memory, KernelTestActions } {
+        let res: Response = app.dispatch(Request.get("/hello"), ())
+        assert res.status == 200
+        assert res.header("X-Frame-Options") == .Some("DENY")
+        assert res.text_body() == .Some("hello /hello")
+    }
+}
+
+test "test client remembers cookies and headers and follows redirects" {
+    provide { std.sys.Clock.Fixed, Log.Memory, KernelTestActions } {
+        let app: Application<()> = kernel_test_app()
+        let client: TestClient = TestClient.new()
+        client.with_header("X-Test", "yes")
+
+        let first: TestResponse = client.get(app, "/cookie")
+        assert first.status_is(200) && first.text() == .Some("yes")
+        assert client.cookie("flavor") == .Some("oatmeal")
+        assert first.cookie("flavor") == .Some("oatmeal")
+
+        let echoed: TestResponse = client.get(app, "/echo")
+        assert echoed.status_is(200) && echoed.text() == .Some("yes|oatmeal")
+
+        let followed: TestResponse = client.follow(app, client.get(app, "/go"))
+        assert followed.status_is(200) && followed.text() == .Some("yes|oatmeal")
+
+        let manual: Request = Request.get("/echo").with_header("X-Test", "override")
+        let override: TestResponse = client.request(app, manual)
+        assert override.text() == .Some("override|oatmeal")
+
+        client.set_cookie("flavor", "chocolate")
+        assert client.cookie("flavor") == .Some("chocolate")
+        let changed: TestResponse = client.get(app, "/echo")
+        assert changed.text() == .Some("yes|chocolate")
+
+        client.clear_cookies()
+        assert client.cookie("flavor") is .None
+        let anonymous: TestResponse = client.get(app, "/echo")
+        assert anonymous.text() == .Some("yes|none")
+    }
+}

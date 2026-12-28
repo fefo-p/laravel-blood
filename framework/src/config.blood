@@ -1,0 +1,129 @@
+/// Laravel-style application configuration: read a `.env` file once at startup (every process
+/// restart), allow real environment variables to override listed keys, and provide typed getters
+/// with defaults for values that are missing from `.env`.
+///
+/// Loading uses `pkg/config`'s dotenv parser, so quotes, escapes, comments, and `KEY=value` lines
+/// follow its rules; malformed files fail with a redacted [[ConfigError]]. A missing `.env` is not
+/// an error — every getter then returns its fallback.
+///
+/// ```blood
+/// let config: laravel.Config = laravel.Config.load(".env", config_keys())?
+/// let name: str = config.get("APP_NAME", "Laravel Bloodline")
+/// let debug: bool = config.bool("APP_DEBUG", false)
+/// let port: u16 = config.u16("APP_PORT", 8080)
+/// ```
+namespace laravel
+
+/// Failure while parsing a `.env` (or an environment layer) with `pkg/config`.
+@derive(Eq, Show)
+pub struct ConfigError {
+    pub message: str,
+}
+
+/// A loaded `.env` snapshot. `get`/`bool`/`u16`/`u64`/`i64` take an explicit default so missing (or
+/// unparseable) keys always have a Laravel-style fallback.
+pub struct Config {
+    priv snapshot: config.Snapshot,
+    priv origin: str,
+}
+
+/// Loads `env_path` when present (a missing file is ignored) and overlays real process environment
+/// variables named in `env_keys` (pass an empty slice to disable environment overrides). Reads the
+/// file fresh on every call, so a new process restart sees edits. Needs `std.sys.Fs` and
+/// `std.sys.Env`; fails [[ConfigError]] on a malformed `.env`.
+pub fn Config.load(env_path: str, env_keys: [str]) -> Config needs { std.sys.Fs, std.sys.Env } fails { ConfigError } {
+    let loader: config.Loader = config.Loader.new().with_dotenv_file(env_path, true)
+    let loader: config.Loader = if env_keys.len() > 0 { loader.with_env_keys(env_keys) } else { loader }
+    let snapshot: config.Snapshot = try { loader.finish()? } catch {
+        err => fail ConfigError { message: std.text.show(err) },
+    }
+    Config { snapshot, origin: env_path.clone() }
+}
+
+/// Builds a configuration from in-memory `.env` text without reading the filesystem or environment.
+pub fn Config.from_dotenv(text: str, label: str) -> Config fails { ConfigError } {
+    let snapshot: config.Snapshot = try { config.Loader.new().with_dotenv_str(text, label).finish()? } catch {
+        err => fail ConfigError { message: std.text.show(err) },
+    }
+    Config { snapshot, origin: label.clone() }
+}
+
+/// Builds a configuration from explicit key/value pairs (useful in tests and embedded defaults).
+pub fn Config.from_pairs(pairs: Vec<(str, str)>) -> Config {
+    let snapshot: config.Snapshot = try { config.Loader.new().with_override_pairs(pairs.clone()).finish()? } catch {
+        _ => config.Snapshot.new(),
+    }
+    Config { snapshot, origin: "pairs" }
+}
+
+/// Returns a copy with `key = value` overriding any earlier value.
+pub fn Config.with_override(move cfg: Config, key: str, value: str) -> Config {
+    let Config { snapshot, origin } = move cfg
+    let high: config.Snapshot = config.Snapshot.from_pairs([(key.clone(), value.clone())], "override")
+    let merged: config.Snapshot = snapshot.merge(move high)
+    Config { snapshot: merged, origin }
+}
+
+/// Where this configuration was loaded from (for example `".env"`).
+pub fn Config.source(cfg: Config) -> str {
+    cfg.origin.clone()
+}
+
+/// Number of keys present in the loaded snapshot (excluding getter fallbacks).
+pub fn Config.len(cfg: Config) -> u64 {
+    cfg.snapshot.len()
+}
+
+/// Whether `key` exists in `.env` or an overriding environment variable.
+pub fn Config.has(cfg: Config, key: str) -> bool {
+    cfg.snapshot.contains(key)
+}
+
+/// Optional string value; `None` when the key is absent.
+pub fn Config.get_optional(cfg: Config, key: str) -> Option<str> {
+    match cfg.snapshot.get_str(key) {
+        .Some(value) => .Some(value.to_owned()),
+        .None => .None,
+    }
+}
+
+/// String value of `key`, or `fallback` when the key is missing.
+pub fn Config.get(cfg: Config, key: str, fallback: str) -> str {
+    match cfg.snapshot.get_str(key) {
+        .Some(value) => value.to_owned(),
+        .None => fallback.clone(),
+    }
+}
+
+/// Required string value; fails [[ConfigError]] when the key is missing.
+pub fn Config.require(cfg: Config, key: str) -> str fails { ConfigError } {
+    match cfg.get_optional(key) {
+        .Some(value) => value,
+        .None => fail ConfigError { message: "missing required configuration key `$key`" },
+    }
+}
+
+/// Boolean value of `key` (`true/false`, `1/0`, `on/off`, `yes/no`), or `fallback` when missing or
+/// not parseable as a boolean.
+pub fn Config.bool(cfg: Config, key: str, fallback: bool) -> bool {
+    let found: Option<bool> = try { cfg.snapshot.get<bool>(key)? } catch { _ => return fallback }
+    found ?? fallback
+}
+
+/// Unsigned 16-bit value of `key`, or `fallback` when missing or out of range/not an integer.
+pub fn Config.u16(cfg: Config, key: str, fallback: u16) -> u16 {
+    let found: Option<u16> = try { cfg.snapshot.get<u16>(key)? } catch { _ => return fallback }
+    found ?? fallback
+}
+
+/// Unsigned 64-bit value of `key`, or `fallback` when missing or invalid.
+pub fn Config.u64(cfg: Config, key: str, fallback: u64) -> u64 {
+    let found: Option<u64> = try { cfg.snapshot.get<u64>(key)? } catch { _ => return fallback }
+    found ?? fallback
+}
+
+/// Signed 64-bit value of `key`, or `fallback` when missing or invalid.
+pub fn Config.i64(cfg: Config, key: str, fallback: i64) -> i64 {
+    let found: Option<i64> = try { cfg.snapshot.get<i64>(key)? } catch { _ => return fallback }
+    found ?? fallback
+}

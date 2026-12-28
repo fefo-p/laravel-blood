@@ -1,0 +1,61 @@
+/// Lightweight synchronous event dispatcher: listeners receive the event name and the current
+/// payload string and return the payload passed to the next listener (enabling deterministic
+/// chaining without captures/globals). The `Events` service wraps a shared dispatcher.
+namespace laravel
+
+/// A pure event dispatcher. Listeners run in registration order and can transform the payload.
+pub struct EventDispatcher {
+    priv listeners: Map<str, Vec<fn(str, str) -> str>>,
+}
+
+pub fn EventDispatcher.new() -> EventDispatcher {
+    EventDispatcher { listeners: Map.new<str, Vec<fn(str, str) -> str>>() }
+}
+
+pub fn EventDispatcher.listen(mut d: EventDispatcher, event: str, listener: fn(str, str) -> str) {
+    let list: Vec<fn(str, str) -> str> = d.listeners.lookup(event.clone()) ?? []
+    list.push(listener)
+    d.listeners.insert(event.clone(), list)
+}
+
+pub fn EventDispatcher.dispatch(d: EventDispatcher, event: str, payload: str) -> str {
+    let current: str = ""
+    current.push(payload)
+    let listeners: Vec<fn(str, str) -> str> = d.listeners.lookup(event.clone()) ?? []
+    for listener in listeners {
+        let call: fn(str, str) -> str = listener
+        current = call(event.clone(), current.clone())
+    }
+    current.clone()
+}
+
+pub fn EventDispatcher.forget(mut d: EventDispatcher, event: str) {
+    let _ = d.listeners.remove(event)
+}
+
+pub fn EventDispatcher.has_listeners(d: EventDispatcher, event: str) -> bool {
+    match d.listeners.lookup(event) {
+        .Some(list) => list.len() > 0,
+        .None => false,
+    }
+}
+
+pub fn EventDispatcher.listener_count(d: EventDispatcher, event: str) -> u64 {
+    match d.listeners.lookup(event) {
+        .Some(list) => list.len(),
+        .None => 0,
+    }
+}
+
+pub fn EventDispatcher.event_names(d: EventDispatcher) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in d.listeners.keys_view() {
+        out.push(name.clone())
+    }
+    out
+}
+
+pub fn EventDispatcher.clear(mut d: EventDispatcher) {
+    d.listeners.clear()
+}
+

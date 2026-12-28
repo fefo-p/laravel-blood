@@ -1,0 +1,541 @@
+/// A small MySQL/MariaDB `sql.Db` adapter written in Blood over a blocking TCP socket.
+/// It speaks the MySQL client/server protocol for `COM_QUERY` with `mysql_native_password`
+/// authentication (no TLS, no compression, no server-side prepared statements). Values are
+/// escaped and inlined into the query text before sending; identifiers and queries come from the
+/// framework's builders/repositories, never from raw request input.
+///
+/// Provide the `Mysql` layer to run `laravel.Migrator`, `SqlRepository`, `QueryBuilder`, and
+/// relationships against MySQL:
+///
+///     provide { std.sys.Host, laravel.Mysql(MysqlConfig { host: "127.0.0.1", port: 3306,
+///         user: "root", password: "secret", database: "app" }) } { ... }
+///
+/// Limits: MySQL 8 accounts using `caching_sha2_password` are not supported without TLS; create
+/// the account with `mysql_native_password` (or use MariaDB). Packet splitting above 16 MiB,
+/// `LOAD DATA LOCAL`, multi-statements, and `RETURNING` (MySQL has none) are not supported.
+/// Plain TCP only: terminate TLS at a trusted proxy or keep the listener private.
+namespace laravel
+
+/// Connection settings for the [[Mysql]] layer. `host` must be an IPv4 literal or `localhost`.
+pub struct MysqlConfig {
+    pub host: str = "127.0.0.1",
+    pub port: u16 = 3306,
+    pub user: str = "root",
+    pub password: str = "",
+    pub database: str = "",
+    pub charset: u8 = 45,
+}
+
+/// Creates a configuration with explicit `host`, `port`, `user`, `password`, and `database`.
+pub fn MysqlConfig.new(host: str, port: u16, user: str, password: str, database: str) -> MysqlConfig {
+    MysqlConfig { host: host.clone(), port, user: user.clone(), password: password.clone(), database: database.clone() }
+}
+
+/// The MySQL `sql.Db` service layer. Needs `std.sys.Net`; fails `sql.Error` if connecting or
+/// authenticating fails.
+pub layer Mysql(config: MysqlConfig): sql.Db needs { std.sys.Net } fails { sql.Error } {
+    let fd: std.os.Fd = mysql_connect(config)?
+    defer std.sys.Net.close_quiet(move fd)
+    let tx_ids: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0)
+
+    fn dialect() -> sql.Dialect { .Mysql }
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        let _ = tx
+        let _ = stmt_id
+        if kind is .Returning { fail sql.Error.Usage }
+        let bound: str = mysql_bind(s, params)?
+        let result: MysqlResult = mysql_query(fd, bound)?
+        if kind is .Exec {
+            return sql.BatchOut.Exec { changes: result.affected }
+        }
+        sql.BatchOut.Rows { rows: result.rows }
+    }
+
+    fn exec_script(s: str) fails { sql.Error } {
+        let statements: Vec<str> = split_statements(s, .Mysql)
+        for statement in statements {
+            let _ = mysql_query(fd, statement)?
+        }
+    }
+
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        let id: u64 = tx_ids.with(|mut n: u64| -> u64 {
+            n += 1
+            n
+        })
+        let statement: str = if mode is .ReadOnly { "START TRANSACTION READ ONLY" } else { "START TRANSACTION" }
+        let _ = mysql_query(fd, statement)?
+        id
+    }
+
+    fn commit(tx_id: u64) fails { sql.Error } {
+        let _ = tx_id
+        let _ = mysql_query(fd, "COMMIT")?
+    }
+
+    fn rollback(tx_id: u64) fails { sql.Error } {
+        let _ = tx_id
+        let _ = mysql_query(fd, "ROLLBACK")?
+    }
+}
+
+priv struct MysqlPacket {
+    priv payload: std.bytes.Bytes,
+    priv seq: u8,
+}
+
+priv struct MysqlColumn {
+    priv name: str,
+    priv col_type: u8,
+    priv flags: u16,
+    priv charset: u16,
+}
+
+priv struct MysqlResult {
+    priv affected: i64,
+    priv last_insert_id: i64,
+    priv rows: sql.Rows,
+}
+
+priv fn mysql_connect(config: MysqlConfig) -> std.os.Fd needs { std.sys.Net } fails { sql.Error } {
+    let host: str = config.host.trim().clone()
+    let ip: std.sys.Ipv4Addr = if host == "localhost" || host == "127.0.0.1" {
+        std.sys.Ipv4Addr.LOCALHOST
+    } else {
+        std.sys.Ipv4Addr.parse(host) catch { _ => fail sql.Error.Connection }
+    }
+    let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.v4(ip, config.port), .None) catch {
+        std.sys.IoError { .. } => fail sql.Error.Connection,
+    }
+    errdefer std.sys.Net.close_quiet(move fd)
+    mysql_authenticate(fd, config)?
+    fd
+}
+
+priv fn read_exact(fd: std.os.Fd, mut out: std.bytes.Bytes, want: u64) -> () needs { std.sys.Net } fails { sql.Error } {
+    let start: u64 = out.len()
+    while out.len() - start < want {
+        let have: u64 = out.len() - start
+        let got: u64 = std.sys.Net.recv_upto(fd, mut out, want - have) catch {
+            std.sys.IoError { .. } => fail sql.Error.Connection,
+        }
+        if got == 0 { fail sql.Error.Connection }
+    }
+}
+
+priv fn read_packet(fd: std.os.Fd) -> MysqlPacket needs { std.sys.Net } fails { sql.Error } {
+    let header: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4)
+    read_exact(fd, mut header, 4)?
+    let hb: [u8] = header.view_of()
+    let len: u64 = hb[0].to_u64() | (hb[1].to_u64() << 8) | (hb[2].to_u64() << 16)
+    let payload: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+    if len > 0 {
+        read_exact(fd, mut payload, len)?
+    }
+    MysqlPacket { payload, seq: hb[3] }
+}
+
+priv fn send_packet(fd: std.os.Fd, seq: u8, payload: [u8]) -> () needs { std.sys.Net } fails { sql.Error } {
+    let n: u64 = payload.len()
+    let frame: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + 4)
+    frame.push_byte((n & 0xff).to_u8())
+    frame.push_byte(((n >> 8) & 0xff).to_u8())
+    frame.push_byte(((n >> 16) & 0xff).to_u8())
+    frame.push_byte(seq)
+    frame.push_bytes(payload)
+    std.sys.Net.send(fd, frame.view_of()) catch {
+        std.sys.IoError { .. } => fail sql.Error.Connection,
+    }
+}
+
+priv fn send_command(fd: std.os.Fd, body: [u8]) -> () needs { std.sys.Net } fails { sql.Error } {
+    let payload: std.bytes.Bytes = std.bytes.Bytes.with_capacity(body.len() + 1)
+    payload.push_byte(3u8)
+    payload.push_bytes(body)
+    send_packet(fd, 0u8, payload.view_of())?
+}
+
+priv fn find_nul(data: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < data.len() && data[i] != 0u8 { i += 1 }
+    i
+}
+
+priv fn slice_owned(data: [u8], from: u64, to: u64) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(to - from)
+    out.push_bytes(data[from..to])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn mysql_native_auth(password: str, salt: [u8]) -> Vec<u8> {
+    if password.len() == 0 {
+        return Vec.new<u8>()
+    }
+    let pw: [u8] = password
+    let stage1: [u8; 20] = std.crypto.sha1(pw)
+    let stage2: [u8; 20] = std.crypto.sha1(stage1)
+    let input: std.bytes.Bytes = std.bytes.Bytes.with_capacity(salt.len() + 20)
+    input.push_bytes(salt)
+    input.push_bytes(stage2)
+    let stage3: [u8; 20] = std.crypto.sha1(input.view_of())
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20)
+    for i in 0..20 {
+        out.push_byte(stage1[i] ^ stage3[i])
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn mysql_authenticate(fd: std.os.Fd, config: MysqlConfig) -> () needs { std.sys.Net } fails { sql.Error } {
+    let first: MysqlPacket = read_packet(fd)?
+    let data: [u8] = first.payload.view_of()
+    if data.len() == 0 { fail sql.Error.Connection }
+    if data[0] == 0xff { fail mysql_error(data) }
+    if data[0] != 10u8 { fail sql.Error.Connection }
+    let pos0: u64 = 1
+    let ver_end: u64 = find_nul(data, pos0)
+    if ver_end >= data.len() { fail sql.Error.Connection }
+    let pos1: u64 = ver_end + 1
+    if pos1 + 4 + 8 + 1 + 2 > data.len() { fail sql.Error.Connection }
+    let pos2: u64 = pos1 + 4
+    let salt1: Vec<u8> = slice_owned(data, pos2, pos2 + 8)
+    let pos3: u64 = pos2 + 8 + 1
+    let cap_low: u64 = data[pos3].to_u64() | (data[pos3 + 1].to_u64() << 8)
+    let pos4: u64 = pos3 + 2
+    if pos4 + 1 + 2 + 2 + 1 + 10 > data.len() { fail sql.Error.Connection }
+    let pos5: u64 = pos4 + 1 + 2
+    let cap_high: u64 = data[pos5].to_u64() | (data[pos5 + 1].to_u64() << 8)
+    let server_caps: u64 = cap_low | (cap_high << 16)
+    let auth_len: u64 = data[pos5 + 2].to_u64()
+    let pos6: u64 = pos5 + 2 + 1 + 10
+    let salt2_len: u64 = if auth_len > 8 { std.num.min<u64>(auth_len - 8, 13) } else { 13 }
+    let salt2_end: u64 = std.num.min<u64>(pos6 + salt2_len, data.len())
+    let salt2: Vec<u8> = slice_owned(data, pos6, salt2_end)
+    let pos7: u64 = salt2_end
+    let plugin: str = if pos7 < data.len() && (server_caps & 0x00080000) != 0 {
+        let end: u64 = find_nul(data, pos7)
+        std.bytes.to_str(data[pos7..end]) ?? "mysql_native_password"
+    } else {
+        "mysql_native_password"
+    }
+    let salt: Vec<u8> = []
+    for b in salt1 { if salt.len() < 20 { salt.push(b) } }
+    for b in salt2 { if b != 0u8 && salt.len() < 20 { salt.push(b) } }
+
+    let caps: u32 = 0x000a2205u32
+    let caps: u32 = if config.database.len() > 0 { caps | 0x00000008u32 } else { caps }
+    let auth: Vec<u8> = if plugin == "mysql_native_password" {
+        mysql_native_auth(config.password, salt.view_of())
+    } else {
+        Vec.new<u8>()
+    }
+    let response: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128)
+    response.push_u32_le(caps)
+    response.push_u32_le(0x01000000u32)
+    response.push_byte(config.charset)
+    for _i in 0..23 { response.push_byte(0u8) }
+    response.push_str(config.user)
+    response.push_byte(0u8)
+    response.push_byte(auth.len().to_u8())
+    response.push_bytes(auth.view_of())
+    if config.database.len() > 0 {
+        response.push_str(config.database)
+        response.push_byte(0u8)
+    }
+    if (server_caps & 0x00080000) != 0 {
+        response.push_str(plugin)
+        response.push_byte(0u8)
+    }
+    send_packet(fd, 1u8, response.view_of())?
+
+    loop {
+        let reply: MysqlPacket = read_packet(fd)?
+        let d: [u8] = reply.payload.view_of()
+        if d.len() == 0 { fail sql.Error.Connection }
+        if d[0] == 0x00 { return }
+        if d[0] == 0xff { fail mysql_error(d) }
+        if d[0] == 0xfe {
+            let name_end: u64 = find_nul(d, 1)
+            if name_end >= d.len() { fail sql.Error.Connection }
+            let next_plugin: str = std.bytes.to_str(d[1..name_end]) ?? ""
+            if next_plugin != "mysql_native_password" { fail sql.Error.Connection }
+            let salt_end: u64 = d.len()
+            let switch_salt: Vec<u8> = slice_owned(d, name_end + 1, salt_end)
+            let native: Vec<u8> = mysql_native_auth(config.password, switch_salt.view_of())
+            send_packet(fd, reply.seq + 1u8, native.view_of())?
+            continue
+        }
+        fail sql.Error.Connection
+    }
+}
+
+priv fn read_lenenc_int(data: [u8], at: u64) -> (u64, u64) fails { sql.Error } {
+    if at >= data.len() { fail sql.Error.Connection }
+    let b: u8 = data[at]
+    if b < 0xfb {
+        (b.to_u64(), at + 1)
+    } else if b == 0xfc {
+        if at + 3 > data.len() { fail sql.Error.Connection }
+        (data[at + 1].to_u64() | (data[at + 2].to_u64() << 8), at + 3)
+    } else if b == 0xfd {
+        if at + 4 > data.len() { fail sql.Error.Connection }
+        (data[at + 1].to_u64() | (data[at + 2].to_u64() << 8) | (data[at + 3].to_u64() << 16), at + 4)
+    } else if b == 0xfe {
+        if at + 9 > data.len() { fail sql.Error.Connection }
+        let v: u64 = data[at + 1].to_u64() | (data[at + 2].to_u64() << 8) | (data[at + 3].to_u64() << 16) | (data[at + 4].to_u64() << 24) | (data[at + 5].to_u64() << 32) | (data[at + 6].to_u64() << 40) | (data[at + 7].to_u64() << 48) | (data[at + 8].to_u64() << 56)
+        (v, at + 9)
+    } else {
+        fail sql.Error.Connection
+    }
+}
+
+priv fn mysql_error(data: [u8]) -> sql.Error {
+    if data.len() < 3 { return sql.Error.Connection }
+    let code: u64 = data[1].to_u64() | (data[2].to_u64() << 8)
+    match code {
+        1062 | 1586 => sql.Error.UniqueViolation,
+        1216 | 1217 | 1451 | 1452 => sql.Error.ForeignKeyViolation,
+        1205 | 1213 => sql.Error.Busy,
+        1064 | 1149 => sql.Error.Syntax { at: 0 },
+        1040 | 1042 | 1043 | 1044 | 1045 | 1046 | 1047 | 1049 | 2002 | 2003 | 2006 | 2013 => sql.Error.Connection,
+        1054 | 1146 => sql.Error.NotFound,
+        1048 | 3819 | 4025 => sql.Error.Constraint,
+        1264 | 1366 | 1406 | 1292 => sql.Error.Decode,
+        _ => sql.Error.Internal,
+    }
+}
+
+priv fn mysql_query(fd: std.os.Fd, statement: str) -> MysqlResult needs { std.sys.Net } fails { sql.Error } {
+    let bytes: [u8] = statement
+    send_command(fd, bytes)?
+    let first: MysqlPacket = read_packet(fd)?
+    let data: [u8] = first.payload.view_of()
+    if data.len() == 0 { fail sql.Error.Connection }
+    if data[0] == 0xff { fail mysql_error(data) }
+    let empty_rows: sql.Rows = sql.Rows { columns: [], items: [] }
+    if data[0] == 0x00 {
+        let (affected, p1): (u64, u64) = read_lenenc_int(data, 1)?
+        let (insert_id, _p2): (u64, u64) = read_lenenc_int(data, p1)?
+        return MysqlResult { affected: affected.to_i64(), last_insert_id: insert_id.to_i64(), rows: empty_rows }
+    }
+    if data[0] == 0xfb { fail sql.Error.Usage }
+    let (col_count, _p): (u64, u64) = read_lenenc_int(data, 0)?
+    let columns: Vec<MysqlColumn> = []
+    let names: Vec<str> = []
+    for _i in 0..col_count {
+        let pkt: MysqlPacket = read_packet(fd)?
+        let def: [u8] = pkt.payload.view_of()
+        let col: MysqlColumn = parse_column(def)?
+        names.push(col.name.clone())
+        columns.push(col)
+    }
+    let _eof: MysqlPacket = read_packet(fd)?
+    let rows: Vec<sql.Record> = []
+    loop {
+        let pkt: MysqlPacket = read_packet(fd)?
+        let p: [u8] = pkt.payload.view_of()
+        if p.len() == 0 { fail sql.Error.Connection }
+        if p[0] == 0xff { fail mysql_error(p) }
+        if p[0] == 0xfe && p.len() < 9 { break }
+        rows.push(parse_row(p, columns)?)
+    }
+    MysqlResult { affected: 0, last_insert_id: 0, rows: sql.Rows { columns: names, items: rows } }
+}
+
+priv fn parse_column(data: [u8]) -> MysqlColumn fails { sql.Error } {
+    let pos0: u64 = 0
+    let (l0, p0): (u64, u64) = read_lenenc_int(data, pos0)?
+    let p1: u64 = p0 + l0
+    let (l1, p2): (u64, u64) = read_lenenc_int(data, p1)?
+    let p3: u64 = p2 + l1
+    let (l2, p4): (u64, u64) = read_lenenc_int(data, p3)?
+    let p5: u64 = p4 + l2
+    let (l3, p6): (u64, u64) = read_lenenc_int(data, p5)?
+    let p7: u64 = p6 + l3
+    let (l4, p8): (u64, u64) = read_lenenc_int(data, p7)?
+    if p8 + l4 > data.len() { fail sql.Error.Connection }
+    let name: str = std.bytes.to_str(data[p8..p8 + l4]) ?? ""
+    let pos: u64 = p8 + l4
+    let (l5, p9): (u64, u64) = read_lenenc_int(data, pos)?
+    let pos_fixed: u64 = p9 + l5
+    let (fixed_len, p10): (u64, u64) = read_lenenc_int(data, pos_fixed)?
+    if fixed_len < 12 || p10 + 10 > data.len() { fail sql.Error.Connection }
+    let charset: u16 = (data[p10].to_u64() | (data[p10 + 1].to_u64() << 8)).to_u16()
+    let col_type: u8 = data[p10 + 6]
+    let flags: u16 = (data[p10 + 7].to_u64() | (data[p10 + 8].to_u64() << 8)).to_u16()
+    MysqlColumn { name, col_type, flags, charset }
+}
+
+priv fn parse_row(data: [u8], columns: Vec<MysqlColumn>) -> sql.Record fails { sql.Error } {
+    let vals: Vec<sql.Val> = []
+    let pos: u64 = 0
+    for col in columns {
+        if pos >= data.len() { fail sql.Error.Connection }
+        if data[pos] == 0xfb {
+            vals.push(sql.null())
+            pos += 1
+            continue
+        }
+        let (len, p): (u64, u64) = read_lenenc_int(data, pos)?
+        if p + len > data.len() { fail sql.Error.Connection }
+        let cell: [u8] = data[p..p + len]
+        vals.push(decode_cell(cell, col)?)
+        pos = p + len
+    }
+    sql.Record { vals }
+}
+
+priv fn decode_cell(cell: [u8], col: MysqlColumn) -> sql.Val fails { sql.Error } {
+    let text: str = std.bytes.to_str(cell) ?? ""
+    match col.col_type {
+        1 | 2 | 3 | 8 | 9 | 13 => {
+            let n: i64 = std.num.parse_i64(text) catch { _ => fail sql.Error.Decode }
+            sql.int(n)
+        },
+        4 | 5 => {
+            let f: f64 = std.num.parse_f64(text) catch { _ => fail sql.Error.Decode }
+            sql.real(f)
+        },
+        0 | 246 => {
+            let f: f64 = std.num.parse_f64(text) catch { _ => fail sql.Error.Decode }
+            sql.real(f)
+        },
+        249 | 250 | 251 | 252 => {
+            if col.charset == 63u16 || (col.flags & 128u16) != 0 {
+                sql.bytes(cell)
+            } else {
+                let s: str = std.bytes.to_str(cell) catch { _ => fail sql.Error.Decode }
+                sql.text(s)
+            }
+        },
+        _ => {
+            if col.charset == 63u16 {
+                sql.bytes(cell)
+            } else {
+                let s: str = std.bytes.to_str(cell) catch { _ => fail sql.Error.Decode }
+                sql.text(s)
+            }
+        },
+    }
+}
+
+priv fn mysql_bind(statement: str, params: [sql.Val]) -> str fails { sql.Error } {
+    let bytes: [u8] = statement
+    let n: u64 = bytes.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n + params.len() * 8)
+    let next: u64 = 0
+    let i: u64 = 0
+    let quote: u8 = 0
+    while i < n {
+        let b: u8 = bytes[i]
+        if quote != 0 {
+            out.push_byte(b)
+            if b == 92u8 && quote != 96u8 && i + 1 < n {
+                i += 1
+                out.push_byte(bytes[i])
+            } else if b == quote {
+                quote = 0
+            }
+            i += 1
+            continue
+        }
+        if b == 39u8 || b == 34u8 || b == 96u8 {
+            quote = b
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if b == 35u8 || (b == 45u8 && i + 1 < n && bytes[i + 1] == 45u8) {
+            while i < n && bytes[i] != 10u8 {
+                out.push_byte(bytes[i])
+                i += 1
+            }
+            continue
+        }
+        if b == 47u8 && i + 1 < n && bytes[i + 1] == 42u8 {
+            out.push_byte(b)
+            out.push_byte(bytes[i + 1])
+            i += 2
+            while i < n {
+                if bytes[i] == 42u8 && i + 1 < n && bytes[i + 1] == 47u8 {
+                    out.push_byte(bytes[i])
+                    out.push_byte(bytes[i + 1])
+                    i += 2
+                    break
+                }
+                out.push_byte(bytes[i])
+                i += 1
+            }
+            continue
+        }
+        if b == 63u8 {
+            if next >= params.len() { fail sql.Error.Usage }
+            mysql_push_literal(mut out, params[next])?
+            next += 1
+            i += 1
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    if next != params.len() { fail sql.Error.Usage }
+    std.bytes.to_str(out.view_of()) catch { _ => fail sql.Error.Usage }
+}
+
+priv fn mysql_push_literal(mut out: std.bytes.Bytes, value: sql.Val) fails { sql.Error } {
+    match value {
+        .Null => out.push_str("NULL"),
+        .Bool(flag) => if flag { out.push_str("1") } else { out.push_str("0") },
+        .Int(number) => {
+            let text: str = ""
+            text.push_i64(number)
+            out.push_str(text)
+        },
+        .Real(number) => {
+            if number != number { fail sql.Error.Usage }
+            let text: str = "$number"
+            if text.contains("inf") || text.contains("NaN") { fail sql.Error.Usage }
+            out.push_str(text)
+        },
+        .Text(text) => mysql_push_quoted(mut out, text),
+        .Bytes(bytes) => {
+            out.push_str("X'")
+            for b in bytes {
+                out.push_str(hex_digit((b >> 4) & 15u8))
+                out.push_str(hex_digit(b & 15u8))
+            }
+            out.push_str("'")
+        },
+        .Ext { .. } => fail sql.Error.Usage,
+    }
+}
+
+priv fn mysql_push_quoted(mut out: std.bytes.Bytes, text: str) {
+    out.push_str("'")
+    let bytes: [u8] = text
+    for b in bytes {
+        if b == 0u8 {
+            out.push_str("\\0")
+        } else if b == 10u8 {
+            out.push_str("\\n")
+        } else if b == 13u8 {
+            out.push_str("\\r")
+        } else if b == 26u8 {
+            out.push_str("\\Z")
+        } else if b == 92u8 {
+            out.push_str("\\\\")
+        } else if b == 39u8 {
+            out.push_str("\\'")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_str("'")
+}
+
+priv fn hex_digit(n: u8) -> str {
+    match n {
+        0 => "0", 1 => "1", 2 => "2", 3 => "3", 4 => "4", 5 => "5", 6 => "6", 7 => "7",
+        8 => "8", 9 => "9", 10 => "a", 11 => "b", 12 => "c", 13 => "d", 14 => "e", _ => "f",
+    }
+}

@@ -1,0 +1,122 @@
+/// Lightweight schema introspection over the active `sql.Db` dialect (SQLite, PostgreSQL, MySQL).
+namespace laravel
+
+/// Basic column metadata returned by [[Schema.columns]].
+@derive(std.Json, Eq, Show)
+pub struct ColumnInfo {
+    pub name: str,
+    pub data_type: str,
+    pub nullable: bool,
+    pub primary_key: bool,
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct SqliteColumnRow {
+    priv name: str,
+    priv r#type: str,
+    priv notnull: i64,
+    priv pk: i64,
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct InfoColumnRow {
+    priv name: str,
+    priv data_type: str,
+    priv not_null: i64,
+    priv primary_key: i64,
+}
+
+/// Whether a table named `table` exists in the current schema.
+pub fn Schema.has_table(table: str) -> bool needs { sql.Db } fails { sql.Error } {
+    if table.len() == 0 { fail sql.Error.Usage }
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let found: Option<i64> = if dialect is .Sqlite {
+        sql.scalar_opt<i64>(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+            [sql.text(table)],
+        )?
+    } else {
+        sql.scalar_opt<i64>(
+            "SELECT 1 FROM information_schema.tables WHERE table_name = ? LIMIT 1",
+            [sql.text(table)],
+        )?
+    }
+    found is .Some(_)
+}
+
+/// Table names in the current schema, ordered alphabetically.
+pub fn Schema.tables() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let dialect: sql.Dialect = sql.Db.dialect()
+    if dialect is .Sqlite {
+        let rows: Vec<NameRow> = sql.query_as<NameRow>(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            [],
+        )?
+        let out: Vec<str> = []
+        for row in rows { out.push(row.name.clone()) }
+        return out
+    }
+    let rows: Vec<NameRow> = sql.query_as<NameRow>(
+        "SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() ORDER BY table_name",
+        [],
+    )?
+    let out: Vec<str> = []
+    for row in rows { out.push(row.name.clone()) }
+    out
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct NameRow {
+    priv name: str,
+}
+
+/// Columns of `table` with type/nullability/primary-key metadata, in definition order.
+pub fn Schema.columns(table: str) -> Vec<ColumnInfo> needs { sql.Db } fails { sql.Error } {
+    if table.len() == 0 { fail sql.Error.Usage }
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let out: Vec<ColumnInfo> = []
+    if dialect is .Sqlite {
+        let quoted: str = quote_ident_for(dialect, table)
+        let statement: str = "PRAGMA table_info($quoted)"
+        let rows: Vec<SqliteColumnRow> = sql.query_as<SqliteColumnRow>(statement, [])?
+        for row in rows {
+            out.push(ColumnInfo {
+                name: row.name.clone(),
+                data_type: row.r#type.clone(),
+                nullable: row.notnull == 0,
+                primary_key: row.pk > 0,
+            })
+        }
+        return out
+    }
+    let rows: Vec<InfoColumnRow> = sql.query_as<InfoColumnRow>(
+        "SELECT column_name AS name, data_type, CASE WHEN is_nullable = 'NO' THEN 1 ELSE 0 END AS not_null, 0 AS primary_key FROM information_schema.columns WHERE table_name = ? ORDER BY ordinal_position",
+        [sql.text(table)],
+    )?
+    for row in rows {
+        out.push(ColumnInfo {
+            name: row.name.clone(),
+            data_type: row.data_type.clone(),
+            nullable: row.not_null == 0,
+            primary_key: row.primary_key > 0,
+        })
+    }
+    out
+}
+
+/// Column names of `table` in definition order.
+pub fn Schema.column_names(table: str) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<str> = []
+    for column in Schema.columns(table)? {
+        out.push(column.name.clone())
+    }
+    out
+}
+
+/// Whether `table` has a column named `column`.
+pub fn Schema.has_column(table: str, column: str) -> bool needs { sql.Db } fails { sql.Error } {
+    for name in Schema.column_names(table)? {
+        if name == column { return true }
+    }
+    false
+}

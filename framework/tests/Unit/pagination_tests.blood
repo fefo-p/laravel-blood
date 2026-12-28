@@ -1,0 +1,85 @@
+namespace laravel
+
+@derive(Eq, Show)
+priv struct PagNote {
+    priv id: u64,
+    priv title: str,
+}
+
+priv fn pag_id(note: PagNote) -> u64 { note.id }
+priv fn pag_assign(move note: PagNote, id: u64) -> PagNote { PagNote { id, title: note.title.clone() } }
+priv fn pag_note(title: str) -> PagNote { PagNote { id: 0, title: title.clone() } }
+
+priv fn pag_repo() -> Repository<PagNote> {
+    let repo: Repository<PagNote> = Repository.new(pag_id, pag_assign)
+    for i in 1..6 {
+        let label: str = "note-$i"
+        repo.insert(pag_note(label))
+    }
+    repo
+}
+
+test "page metadata and navigation flags reflect current page bounds" {
+    let repo: Repository<PagNote> = pag_repo()
+    let page: Page<PagNote> = repo.paginate(2, 2)
+    let meta: PageMeta = page.meta()
+    assert meta.page == 2 && meta.per_page == 2 && meta.total == 5 && meta.last_page == 3
+    assert meta.from == .Some(3) && meta.to == .Some(4)
+    assert page.has_previous() && page.has_next()
+    assert page.previous_page() == .Some(1) && page.next_page() == .Some(3)
+    assert !page.is_empty()
+
+    let first: Page<PagNote> = repo.paginate(1, 2)
+    assert !first.has_previous() && first.previous_page() is .None
+    assert first.has_next() && first.next_page() == .Some(2)
+    let last: Page<PagNote> = repo.paginate(3, 2)
+    assert last.has_previous() && last.previous_page() == .Some(2)
+    assert !last.has_next() && last.next_page() is .None
+    assert last.meta().from == .Some(5) && last.meta().to == .Some(5)
+
+    let past: Page<PagNote> = repo.paginate(9, 2)
+    assert past.is_empty() && past.meta().from is .None && past.meta().to is .None
+    let none: Page<PagNote> = repo.paginate(1, 0)
+    assert none.last_page == 0 && !none.has_previous() && !none.has_next()
+    let one: Page<PagNote> = repo.paginate(1, 10)
+    assert one.last_page == 1 && !one.has_next()
+    let empty_repo: Repository<PagNote> = Repository.new(pag_id, pag_assign)
+    assert empty_repo.paginate(1, 10).meta().from is .None
+}
+
+test "pagination URLs preserve query strings, replace page, and encode values" {
+    assert Pagination.url("/posts", [], 2) == "/posts?page=2"
+    assert Pagination.url("/posts?sort=new", [], 3) == "/posts?sort=new&page=3"
+    assert Pagination.url("/posts", [("q", "rust lang"), ("page", "9"), ("tag", "a&b")], 2) == "/posts?q=rust+lang&tag=a%26b&page=2"
+    assert Pagination.url("/posts?q=old", [("tag", "x")], 1) == "/posts?q=old&tag=x&page=1"
+}
+
+test "pagination links list pages and HTML escapes navigation markup" {
+    let repo: Repository<PagNote> = pag_repo()
+    let page: Page<PagNote> = repo.paginate(2, 2)
+    let links: Vec<PageLink> = Pagination.links(page.clone(), "/posts", [("q", "a b")])
+    assert links.len() == 3
+    assert links[0].page == 1 && !links[0].current
+    assert links[0].url == "/posts?q=a+b&page=1"
+    assert links[1].page == 2 && links[1].current
+    assert links[2].page == 3 && !links[2].current
+
+    let html: str = Pagination.html(page, "/posts", [("q", "a b")])
+    assert html.starts_with(r#"<nav class="pagination" aria-label="Pagination">"#)
+    assert html.contains(r#"<a rel="prev" href="/posts?q=a+b&amp;page=1">&laquo; Previous</a>"#)
+    assert html.contains(r#"<span aria-current="page">2</span>"#)
+    assert html.contains(r#"<a href="/posts?q=a+b&amp;page=3">3</a>"#)
+    assert html.contains(r#"<a rel="next" href="/posts?q=a+b&amp;page=3">Next &raquo;</a>"#)
+    assert html.ends_with("</nav>")
+
+    let one: Page<PagNote> = repo.paginate(1, 10)
+    assert Pagination.html(one, "/posts", []) == ""
+    let links_single: Vec<PageLink> = Pagination.links(one, "/posts", [])
+    assert links_single.len() == 1 && links_single[0].current
+    let none: Page<PagNote> = repo.paginate(1, 0)
+    assert Pagination.links(none, "/posts", []).len() == 0
+
+    let meta: PageMeta = page.meta()
+    let encoded: str = std.json.encode(meta)
+    assert encoded.contains("\"page\":2") && encoded.contains("\"total\":5")
+}

@@ -1,0 +1,553 @@
+namespace laravel
+
+@derive(sql.Row, Eq, Show)
+priv struct RelUser { priv id: i64, priv name: str }
+
+@derive(sql.Row, Eq, Show)
+priv struct RelProfile { priv id: i64, priv user_id: i64, priv bio: str }
+
+@derive(sql.Row, Eq, Show)
+priv struct RelPost { priv id: i64, priv user_id: i64, priv title: str, priv published: bool }
+
+@derive(sql.Row, Eq, Show)
+priv struct RelComment { priv id: i64, priv post_id: i64, priv body: str }
+
+@derive(sql.Row, Eq, Show)
+priv struct RelTag { priv id: i64, priv name: str }
+
+priv struct RelPostComments { priv id: i64, priv title: str, priv comments: Vec<RelComment> }
+priv struct RelPostAuthor { priv id: i64, priv title: str, priv author: Option<RelUser> }
+priv struct RelUserProfile { priv id: i64, priv name: str, priv profile: Option<RelProfile> }
+priv struct RelPostTags { priv id: i64, priv title: str, priv tags: Vec<RelTag> }
+
+priv fn rel_user_id(u: RelUser) -> i64 { u.id }
+priv fn rel_user_values(u: RelUser) -> Vec<sql.Val> { [sql.text(u.name)] }
+priv fn rel_profile_id(p: RelProfile) -> i64 { p.id }
+priv fn rel_profile_values(p: RelProfile) -> Vec<sql.Val> { [sql.int(p.user_id), sql.text(p.bio)] }
+priv fn rel_profile_user(p: RelProfile) -> i64 { p.user_id }
+priv fn rel_post_id(p: RelPost) -> i64 { p.id }
+priv fn rel_post_values(p: RelPost) -> Vec<sql.Val> { [sql.int(p.user_id), sql.text(p.title), sql.bool(p.published)] }
+priv fn rel_post_user(p: RelPost) -> i64 { p.user_id }
+priv fn rel_comment_id(c: RelComment) -> i64 { c.id }
+priv fn rel_comment_values(c: RelComment) -> Vec<sql.Val> { [sql.int(c.post_id), sql.text(c.body)] }
+priv fn rel_comment_post(c: RelComment) -> i64 { c.post_id }
+priv fn rel_tag_id(t: RelTag) -> i64 { t.id }
+priv fn rel_tag_values(t: RelTag) -> Vec<sql.Val> { [sql.text(t.name)] }
+
+priv fn rel_users() -> SqlRepository<RelUser> {
+    SqlRepository.new<RelUser>("rel_users", "id", ["name"], rel_user_values, rel_user_id)
+}
+priv fn rel_profiles() -> SqlRepository<RelProfile> {
+    SqlRepository.new<RelProfile>("rel_profiles", "id", ["user_id", "bio"], rel_profile_values, rel_profile_id)
+}
+priv fn rel_posts() -> SqlRepository<RelPost> {
+    SqlRepository.new<RelPost>("rel_posts", "id", ["user_id", "title", "published"], rel_post_values, rel_post_id)
+}
+priv fn rel_comments() -> SqlRepository<RelComment> {
+    SqlRepository.new<RelComment>("rel_comments", "id", ["post_id", "body"], rel_comment_values, rel_comment_id)
+}
+priv fn rel_tags() -> SqlRepository<RelTag> {
+    SqlRepository.new<RelTag>("rel_tags", "id", ["name"], rel_tag_values, rel_tag_id)
+}
+
+priv fn comments_rel() -> HasMany<RelPost, RelComment> {
+    HasMany.new(rel_posts(), rel_comments(), "post_id", rel_post_id, rel_comment_post)
+}
+priv fn profile_rel() -> HasOne<RelUser, RelProfile> {
+    HasOne.new(rel_users(), rel_profiles(), "user_id", rel_user_id, rel_profile_user)
+}
+priv fn author_rel() -> BelongsTo<RelPost, RelUser> {
+    BelongsTo.new(rel_posts(), rel_users(), rel_post_user, rel_user_id, "id")
+}
+priv fn tags_rel() -> BelongsToMany<RelPost, RelTag> {
+    BelongsToMany.new(rel_posts(), rel_tags(), "rel_post_tags", "post_id", "tag_id", rel_post_id, rel_tag_id)
+}
+priv fn user_posts_rel() -> HasMany<RelUser, RelPost> {
+    HasMany.new(rel_users(), rel_posts(), "user_id", rel_user_id, rel_post_user)
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct RelSlugOwner { priv id: i64, priv slug: str, priv name: str }
+
+@derive(sql.Row, Eq, Show)
+priv struct RelSlugItem { priv id: i64, priv owner_slug: str, priv title: str }
+
+priv fn rel_slug_owner_id(o: RelSlugOwner) -> i64 { o.id }
+priv fn rel_slug_owner_values(o: RelSlugOwner) -> Vec<sql.Val> { [sql.text(o.slug), sql.text(o.name)] }
+priv fn rel_slug_owner_slug(o: RelSlugOwner) -> str { o.slug.clone() }
+priv fn rel_slug_item_id(i: RelSlugItem) -> i64 { i.id }
+priv fn rel_slug_item_values(i: RelSlugItem) -> Vec<sql.Val> { [sql.text(i.owner_slug), sql.text(i.title)] }
+priv fn rel_slug_item_owner(i: RelSlugItem) -> str { i.owner_slug.clone() }
+
+priv fn rel_slug_owners() -> SqlRepository<RelSlugOwner> {
+    SqlRepository.new<RelSlugOwner>("rel_slug_owners", "id", ["slug", "name"], rel_slug_owner_values, rel_slug_owner_id)
+}
+priv fn rel_slug_items() -> SqlRepository<RelSlugItem> {
+    SqlRepository.new<RelSlugItem>("rel_slug_items", "id", ["owner_slug", "title"], rel_slug_item_values, rel_slug_item_id)
+}
+priv fn slug_items_rel() -> HasManyStr<RelSlugOwner, RelSlugItem> {
+    HasManyStr.new(rel_slug_owners(), rel_slug_items(), "owner_slug", rel_slug_owner_slug, rel_slug_item_owner)
+}
+priv fn slug_owner_rel() -> BelongsToStr<RelSlugItem, RelSlugOwner> {
+    BelongsToStr.new(rel_slug_items(), rel_slug_owners(), rel_slug_item_owner, rel_slug_owner_slug, "slug")
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct RelMorphComment { priv id: i64, priv commentable_type: str, priv commentable_id: i64, priv body: str }
+
+priv fn rel_morph_comment_id(c: RelMorphComment) -> i64 { c.id }
+priv fn rel_morph_comment_values(c: RelMorphComment) -> Vec<sql.Val> { [sql.text(c.commentable_type), sql.int(c.commentable_id), sql.text(c.body)] }
+priv fn rel_morph_comment_type(c: RelMorphComment) -> str { c.commentable_type.clone() }
+priv fn rel_morph_comment_parent(c: RelMorphComment) -> i64 { c.commentable_id }
+priv fn morph_comments_to() -> MorphTo<RelMorphComment> {
+    MorphTo.new(rel_morph_comment_type, rel_morph_comment_parent)
+}
+priv fn rel_morph_comments() -> SqlRepository<RelMorphComment> {
+    SqlRepository.new<RelMorphComment>("rel_morph_comments", "id", ["commentable_type", "commentable_id", "body"], rel_morph_comment_values, rel_morph_comment_id)
+}
+priv fn morphed_comments_rel() -> MorphMany<RelPost, RelMorphComment> {
+    MorphMany.new(rel_posts(), rel_morph_comments(), "post", "commentable_type", "commentable_id", rel_post_id, rel_morph_comment_parent)
+}
+
+priv struct RelNestedUser {
+    priv id: i64,
+    priv name: str,
+    priv posts: Vec<RelPost>,
+    priv comments: EagerMany<RelComment>,
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct RelSlugView { priv id: i64, priv title: str, priv owner_name: str }
+
+priv fn rel_seed() -> () needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE rel_users (id INTEGER PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE rel_profiles (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, bio TEXT NOT NULL); CREATE TABLE rel_posts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0); CREATE TABLE rel_comments (id INTEGER PRIMARY KEY, post_id INTEGER NOT NULL, body TEXT NOT NULL); CREATE TABLE rel_tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE rel_post_tags (post_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, role TEXT, PRIMARY KEY (post_id, tag_id))")?
+    let _ = SqlRepository.insert(rel_users(), RelUser { id: 0, name: "Ada" })?
+    let _ = SqlRepository.insert(rel_users(), RelUser { id: 0, name: "Grace" })?
+    let _ = SqlRepository.insert(rel_users(), RelUser { id: 0, name: "Linus" })?
+    let _ = SqlRepository.insert(rel_profiles(), RelProfile { id: 0, user_id: 1, bio: "pioneer" })?
+    let _ = SqlRepository.insert(rel_profiles(), RelProfile { id: 0, user_id: 2, bio: "compiler" })?
+    let _ = SqlRepository.insert(rel_posts(), RelPost { id: 0, user_id: 1, title: "Alpha", published: true })?
+    let _ = SqlRepository.insert(rel_posts(), RelPost { id: 0, user_id: 1, title: "Beta", published: false })?
+    let _ = SqlRepository.insert(rel_posts(), RelPost { id: 0, user_id: 2, title: "Gamma", published: true })?
+    let _ = SqlRepository.insert(rel_posts(), RelPost { id: 0, user_id: 2, title: "Delta", published: true })?
+    let _ = SqlRepository.insert(rel_posts(), RelPost { id: 0, user_id: 3, title: "Epsilon", published: false })?
+    let _ = SqlRepository.insert(rel_posts(), RelPost { id: 0, user_id: 99, title: "Orphan", published: false })?
+    let comment_seed: [(i64, str); 6] = [(1, "c1"), (1, "c2"), (1, "c3"), (3, "c4"), (3, "c5"), (4, "c6")]
+    for (post_id, body) in comment_seed {
+        let _ = SqlRepository.insert(rel_comments(), RelComment { id: 0, post_id, body: body.clone() })?
+    }
+    let _ = SqlRepository.insert(rel_tags(), RelTag { id: 0, name: "rust" })?
+    let _ = SqlRepository.insert(rel_tags(), RelTag { id: 0, name: "blood" })?
+    let _ = SqlRepository.insert(rel_tags(), RelTag { id: 0, name: "sql" })?
+    let _ = SqlRepository.insert(rel_tags(), RelTag { id: 0, name: "web" })?
+    let tr: BelongsToMany<RelPost, RelTag> = tags_rel()
+    let p1: RelPost = SqlRepository.find(rel_posts(), 1)? ?? RelPost { id: 1, user_id: 1, title: "", published: false }
+    let p2: RelPost = SqlRepository.find(rel_posts(), 2)? ?? RelPost { id: 2, user_id: 1, title: "", published: false }
+    let p3: RelPost = SqlRepository.find(rel_posts(), 3)? ?? RelPost { id: 3, user_id: 2, title: "", published: false }
+    let p4: RelPost = SqlRepository.find(rel_posts(), 4)? ?? RelPost { id: 4, user_id: 2, title: "", published: false }
+    let links: [(RelPost, i64); 7] = [(p1.clone(), 1), (p1, 2), (p2, 2), (p3, 3), (p4.clone(), 1), (p4.clone(), 3), (p4, 4)]
+    for (post, tag_id) in links {
+        let tag: RelTag = SqlRepository.find(rel_tags(), tag_id)? ?? RelTag { id: tag_id, name: "" }
+        let _ = BelongsToMany.attach(tr.clone(), post.clone(), tag)?
+    }
+}
+
+priv fn rel_all_posts() -> Vec<RelPost> needs { sql.Db } fails { sql.Error } {
+    QueryBuilder.table("rel_posts").select(["id", "user_id", "title", "published"]).order_by_asc("id").get<RelPost>()?
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct RelTreeFolder { priv id: i64, priv slug: str, priv name: str }
+
+@derive(sql.Row, Eq, Show)
+priv struct RelTreeNote { priv id: i64, priv folder_slug: str, priv slug: str, priv title: str }
+
+@derive(sql.Row, Eq, Show)
+priv struct RelTreeTag { priv id: i64, priv note_slug: str, priv label: str }
+
+priv fn rel_tree_folder_id(o: RelTreeFolder) -> i64 { o.id }
+priv fn rel_tree_folder_values(o: RelTreeFolder) -> Vec<sql.Val> { [sql.text(o.slug), sql.text(o.name)] }
+priv fn rel_tree_folder_slug(o: RelTreeFolder) -> str { o.slug.clone() }
+priv fn rel_tree_note_id(n: RelTreeNote) -> i64 { n.id }
+priv fn rel_tree_note_values(n: RelTreeNote) -> Vec<sql.Val> { [sql.text(n.folder_slug), sql.text(n.slug), sql.text(n.title)] }
+priv fn rel_tree_note_folder(n: RelTreeNote) -> str { n.folder_slug.clone() }
+priv fn rel_tree_note_slug(n: RelTreeNote) -> str { n.slug.clone() }
+priv fn rel_tree_tag_id(t: RelTreeTag) -> i64 { t.id }
+priv fn rel_tree_tag_values(t: RelTreeTag) -> Vec<sql.Val> { [sql.text(t.note_slug), sql.text(t.label)] }
+priv fn rel_tree_tag_note(t: RelTreeTag) -> str { t.note_slug.clone() }
+
+priv fn rel_tree_folders() -> SqlRepository<RelTreeFolder> {
+    SqlRepository.new<RelTreeFolder>("rel_tree_folders", "id", ["slug", "name"], rel_tree_folder_values, rel_tree_folder_id)
+}
+priv fn rel_tree_notes() -> SqlRepository<RelTreeNote> {
+    SqlRepository.new<RelTreeNote>("rel_tree_notes", "id", ["folder_slug", "slug", "title"], rel_tree_note_values, rel_tree_note_id)
+}
+priv fn rel_tree_tags() -> SqlRepository<RelTreeTag> {
+    SqlRepository.new<RelTreeTag>("rel_tree_tags", "id", ["note_slug", "label"], rel_tree_tag_values, rel_tree_tag_id)
+}
+priv fn tree_notes_rel() -> HasManyStr<RelTreeFolder, RelTreeNote> {
+    HasManyStr.new(rel_tree_folders(), rel_tree_notes(), "folder_slug", rel_tree_folder_slug, rel_tree_note_folder)
+}
+priv fn tree_tags_rel() -> HasManyStr<RelTreeNote, RelTreeTag> {
+    HasManyStr.new(rel_tree_notes(), rel_tree_tags(), "note_slug", rel_tree_note_slug, rel_tree_tag_note)
+}
+
+priv struct RelTreeView {
+    priv id: i64,
+    priv notes: Vec<RelTreeNote>,
+    priv tags: EagerManyStr<RelTreeTag>,
+}
+
+test "has-many and has-one lazy accessors load related rows" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        rel_seed()?
+        let posts: Vec<RelPost> = rel_all_posts()?
+        let comments: Vec<RelComment> = HasMany.get(comments_rel(), posts[0].clone())?
+        assert comments.len() == 3 && comments[0].body == "c1" && comments[2].body == "c3"
+        assert HasMany.get(comments_rel(), posts[1].clone())?.len() == 0
+
+        let users: Vec<RelUser> = QueryBuilder.table("rel_users").select(["id", "name"]).order_by_asc("id").get<RelUser>()?
+        let ada_profile: Option<RelProfile> = HasOne.get(profile_rel(), users[0].clone())?
+        assert (ada_profile ?? RelProfile { id: 0, user_id: 0, bio: "" }).bio == "pioneer"
+        assert (HasOne.get(profile_rel(), users[2].clone())?) is .None
+    }
+}
+
+test "belongs-to and belongs-to-many lazy accessors plus attach, detach, and sync" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        rel_seed()?
+        let posts: Vec<RelPost> = rel_all_posts()?
+        let author: Option<RelUser> = BelongsTo.get(author_rel(), posts[2].clone())?
+        assert (author ?? RelUser { id: 0, name: "" }).name == "Grace"
+        assert (BelongsTo.get(author_rel(), posts[5].clone())?) is .None
+
+        let tags: Vec<RelTag> = BelongsToMany.get(tags_rel(), posts[3].clone())?
+        assert tags.len() == 3 && tags[0].name == "rust" && tags[1].name == "sql" && tags[2].name == "web"
+        assert BelongsToMany.get(tags_rel(), posts[4].clone())?.len() == 0
+
+        let tr: BelongsToMany<RelPost, RelTag> = tags_rel()
+        let web: RelTag = RelTag { id: 4, name: "web" }
+        assert BelongsToMany.attach(tr.clone(), posts[4].clone(), web.clone())?
+        assert !BelongsToMany.attach(tr.clone(), posts[4].clone(), web.clone())?
+        assert BelongsToMany.get(tr.clone(), posts[4].clone())?.len() == 1
+        assert BelongsToMany.detach(tr.clone(), posts[4].clone(), web)?
+        assert !BelongsToMany.detach(tr.clone(), posts[4].clone(), web)?
+        assert BelongsToMany.get(tr.clone(), posts[4].clone())?.len() == 0
+
+        // Post 2 starts with only tag 2 ("blood"); sync to [1, 4] adds two links.
+        assert BelongsToMany.sync(tr.clone(), posts[1].clone(), [1, 4])? == 2
+        let synced: Vec<RelTag> = BelongsToMany.get(tr.clone(), posts[1].clone())?
+        assert synced.len() == 2 && synced[0].name == "rust" && synced[1].name == "web"
+        assert BelongsToMany.sync(tr.clone(), posts[1].clone(), [4, 1])? == 0
+        assert BelongsToMany.sync(tr, posts[1].clone(), [2])? == 1
+        let back: Vec<RelTag> = BelongsToMany.get(tags_rel(), posts[1].clone())?
+        assert back.len() == 1 && back[0].name == "blood"
+    }
+}
+
+test "eager loading batches has-many, has-one, belongs-to, and belongs-to-many" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        rel_seed()?
+        let posts: Vec<RelPost> = rel_all_posts()?
+        let comments: EagerMany<RelComment> = HasMany.eager_load(comments_rel(), posts.clone())?
+        assert EagerMany.len(comments) == 3
+        assert EagerMany.get(comments, 1).len() == 3
+        assert !EagerMany.contains(comments, 2)
+        assert EagerMany.get(comments, 3).len() == 2
+        assert EagerMany.get(comments, 4)[0].body == "c6"
+
+        let users: Vec<RelUser> = QueryBuilder.table("rel_users").select(["id", "name"]).order_by_asc("id").get<RelUser>()?
+        let profiles: EagerOne<RelProfile> = HasOne.eager_load(profile_rel(), users)?
+        assert EagerOne.len(profiles) == 2
+        assert (EagerOne.get(profiles, 1) ?? RelProfile { id: 0, user_id: 0, bio: "" }).bio == "pioneer"
+        assert EagerOne.get(profiles, 3) is .None
+
+        let authors: EagerOne<RelUser> = BelongsTo.eager_load(author_rel(), posts.clone())?
+        assert EagerOne.len(authors) == 3
+        assert (EagerOne.get(authors, 1) ?? RelUser { id: 0, name: "" }).name == "Ada"
+        assert (EagerOne.get(authors, 2) ?? RelUser { id: 0, name: "" }).name == "Grace"
+        assert EagerOne.get(authors, 99) is .None
+
+        let tags: EagerMany<RelTag> = BelongsToMany.eager_load(tags_rel(), posts)?
+        assert EagerMany.len(tags) == 4
+        assert EagerMany.get(tags, 1).len() == 2
+        assert EagerMany.get(tags, 4).len() == 3
+        assert EagerMany.get(tags, 5).len() == 0
+    }
+}
+
+test "eager_load_with maps parents and loaded relations into DTOs" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        rel_seed()?
+        let posts: Vec<RelPost> = rel_all_posts()?
+        let views: Vec<RelPostComments> = HasMany.eager_load_with(comments_rel(), posts.clone(), |move post: RelPost, move comments: Vec<RelComment>| -> RelPostComments {
+            RelPostComments { id: post.id, title: post.title, comments }
+        })?
+        assert views.len() == 6
+        assert views[0].title == "Alpha" && views[0].comments.len() == 3
+        assert views[1].comments.len() == 0 && views[3].comments[0].body == "c6"
+
+        let authors: Vec<RelPostAuthor> = BelongsTo.eager_load_with(author_rel(), posts.clone(), |move post: RelPost, move author: Option<RelUser>| -> RelPostAuthor {
+            RelPostAuthor { id: post.id, title: post.title, author }
+        })?
+        assert authors.len() == 6
+        assert (authors[2].author ?? RelUser { id: 0, name: "" }).name == "Grace"
+        assert authors[5].author is .None
+
+        let users: Vec<RelUser> = QueryBuilder.table("rel_users").select(["id", "name"]).order_by_asc("id").get<RelUser>()?
+        let with_profiles: Vec<RelUserProfile> = HasOne.eager_load_with(profile_rel(), users, |move user: RelUser, move profile: Option<RelProfile>| -> RelUserProfile {
+            RelUserProfile { id: user.id, name: user.name, profile }
+        })?
+        assert with_profiles.len() == 3
+        assert (with_profiles[0].profile ?? RelProfile { id: 0, user_id: 0, bio: "" }).bio == "pioneer"
+        assert with_profiles[2].profile is .None
+
+        let tagged: Vec<RelPostTags> = BelongsToMany.eager_load_with(tags_rel(), posts, |move post: RelPost, move tags: Vec<RelTag>| -> RelPostTags {
+            RelPostTags { id: post.id, title: post.title, tags }
+        })?
+        assert tagged.len() == 6
+        assert tagged[3].tags.len() == 3 && tagged[3].tags[2].name == "web"
+        assert tagged[5].tags.len() == 0
+    }
+}
+
+priv service RelQueryCount {
+    fn calls() -> u64;
+    fn reset()
+}
+
+priv layer RelCountingDb: sql.Db, RelQueryCount needs { sql.Db } {
+    let count: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0)
+
+    fn dialect() -> sql.Dialect { sql.Db.dialect() }
+
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        count.with(|mut c: u64| -> () { c += 1 })
+        sql.Db.run(tx, kind, s, params, stmt_id)?
+    }
+
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        count.with(|mut c: u64| -> () { c += ops.len() })
+        sql.Db.run_batch(tx, ops)?
+    }
+
+    fn exec_script(s: str) fails { sql.Error } {
+        count.with(|mut c: u64| -> () { c += 1 })
+        sql.Db.exec_script(s)?
+    }
+
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { sql.Db.begin(mode)? }
+    fn commit(tx_id: u64) fails { sql.Error } { sql.Db.commit(tx_id)? }
+    fn rollback(tx_id: u64) fails { sql.Error } { sql.Db.rollback(tx_id)? }
+
+    fn calls() -> u64 {
+        count.with(|mut c: u64| -> u64 { c })
+    }
+
+    fn reset() {
+        count.with(|mut c: u64| -> () { c = 0 })
+    }
+}
+
+test "eager loading runs a fixed number of queries instead of one per parent" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, RelCountingDb } {
+        rel_seed()?
+        let posts: Vec<RelPost> = rel_all_posts()?
+        let users: Vec<RelUser> = QueryBuilder.table("rel_users").select(["id", "name"]).order_by_asc("id").get<RelUser>()?
+
+        RelQueryCount.reset()
+        let _comments: EagerMany<RelComment> = HasMany.eager_load(comments_rel(), posts.clone())?
+        assert RelQueryCount.calls() == 1
+
+        RelQueryCount.reset()
+        for post in posts.clone() {
+            let _ = HasMany.get(comments_rel(), post)?
+        }
+        assert RelQueryCount.calls() == 6
+
+        RelQueryCount.reset()
+        let _authors: EagerOne<RelUser> = BelongsTo.eager_load(author_rel(), posts.clone())?
+        assert RelQueryCount.calls() == 1
+
+        RelQueryCount.reset()
+        let _profiles: EagerOne<RelProfile> = HasOne.eager_load(profile_rel(), users)?
+        assert RelQueryCount.calls() == 1
+
+        RelQueryCount.reset()
+        let _tags: EagerMany<RelTag> = BelongsToMany.eager_load(tags_rel(), posts)?
+        assert RelQueryCount.calls() == 2
+    }
+}
+
+test "belongs-to-many pivot payload columns attach and read values" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        rel_seed()?
+        let posts: Vec<RelPost> = rel_all_posts()?
+        let tr: BelongsToMany<RelPost, RelTag> = tags_rel().with_pivot(["role"])
+        let p5: RelPost = posts[4].clone()
+        let rust: RelTag = SqlRepository.find(rel_tags(), 1)? ?? RelTag { id: 1, name: "" }
+        assert BelongsToMany.attach_with(tr.clone(), p5.clone(), rust.clone(), [("role", "editor")])?
+        assert !BelongsToMany.attach_with(tr.clone(), p5.clone(), rust.clone(), [("role", "viewer")])?
+        assert BelongsToMany.pivot_value(tr.clone(), p5.clone(), rust.clone(), "role")? == .Some("editor")
+        let values: Vec<(str, str)> = BelongsToMany.pivot_values(tr.clone(), p5.clone(), rust.clone())?
+        assert values == [("role", "editor")]
+        let bad_value: Result<Option<str>, sql.Error> = try BelongsToMany.pivot_value(tr.clone(), p5.clone(), rust.clone(), "missing")
+        assert bad_value == Result.Err { error: sql.Error.Usage }
+        let bad_attach: Result<bool, sql.Error> = try BelongsToMany.attach_with(tr, p5, rust, [("missing", "x")])
+        assert bad_attach == Result.Err { error: sql.Error.Usage }
+        let tags: Vec<RelTag> = BelongsToMany.get(tags_rel(), p5)?
+        assert tags.len() == 1 && tags[0].name == "rust"
+    }
+}
+
+test "string-key relations support has-many, belongs-to, eager loading, and eagers with DTOs" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE rel_slug_owners (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL); CREATE TABLE rel_slug_items (id INTEGER PRIMARY KEY, owner_slug TEXT NOT NULL, title TEXT NOT NULL)")?
+        let _ = SqlRepository.insert(rel_slug_owners(), RelSlugOwner { id: 0, slug: "ada", name: "Ada" })?
+        let _ = SqlRepository.insert(rel_slug_owners(), RelSlugOwner { id: 0, slug: "grace", name: "Grace" })?
+        let _ = SqlRepository.insert(rel_slug_items(), RelSlugItem { id: 0, owner_slug: "ada", title: "Engines" })?
+        let _ = SqlRepository.insert(rel_slug_items(), RelSlugItem { id: 0, owner_slug: "ada", title: "Notes" })?
+        let _ = SqlRepository.insert(rel_slug_items(), RelSlugItem { id: 0, owner_slug: "grace", title: "Compilers" })?
+
+        let ada: RelSlugOwner = QueryBuilder.table("rel_slug_owners").select(["id", "slug", "name"]).where_eq("slug", sql.text("ada")).first<RelSlugOwner>()? ?? RelSlugOwner { id: 0, slug: "", name: "" }
+        let items: Vec<RelSlugItem> = HasManyStr.get(slug_items_rel(), ada.clone())?
+        assert items.len() == 2 && items[0].title == "Engines" && items[1].title == "Notes"
+        let owners: Vec<RelSlugOwner> = QueryBuilder.table("rel_slug_owners").select(["id", "slug", "name"]).order_by_asc("id").get<RelSlugOwner>()?
+        let grouped: EagerManyStr<RelSlugItem> = HasManyStr.eager_load(slug_items_rel(), owners.clone())?
+        assert EagerManyStr.len(grouped) == 2
+        assert EagerManyStr.get(grouped, "ada").len() == 2 && EagerManyStr.get(grouped, "grace").len() == 1
+        assert !EagerManyStr.contains(grouped, "missing")
+
+        let all_items: Vec<RelSlugItem> = QueryBuilder.table("rel_slug_items").select(["id", "owner_slug", "title"]).order_by_asc("id").get<RelSlugItem>()?
+        let owner: Option<RelSlugOwner> = BelongsToStr.get(slug_owner_rel(), all_items[2].clone())?
+        assert (owner ?? RelSlugOwner { id: 0, slug: "", name: "" }).name == "Grace"
+        let eager_owners: EagerOneStr<RelSlugOwner> = BelongsToStr.eager_load(slug_owner_rel(), all_items.clone())?
+        assert EagerOneStr.len(eager_owners) == 2 && (EagerOneStr.get(eager_owners, "ada") ?? RelSlugOwner { id: 0, slug: "", name: "" }).name == "Ada"
+        let views: Vec<RelSlugView> = BelongsToStr.eager_load_with(slug_owner_rel(), all_items, |move item: RelSlugItem, move owner: Option<RelSlugOwner>| -> RelSlugView {
+            RelSlugView { id: item.id, title: item.title, owner_name: match owner { .Some(o) => o.name, .None => "" } }
+        })?
+        assert views.len() == 3 && views[0].owner_name == "Ada" && views[2].owner_name == "Grace"
+        let missing: RelSlugItem = RelSlugItem { id: 0, owner_slug: "nobody", title: "Orphan" }
+        assert (BelongsToStr.get(slug_owner_rel(), missing)?) is .None
+    }
+}
+
+test "nested eager loading chains parents, children, and grandchildren in two queries" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, RelCountingDb } {
+        rel_seed()?
+        let users: Vec<RelUser> = QueryBuilder.table("rel_users").select(["id", "name"]).order_by_asc("id").get<RelUser>()?
+        RelQueryCount.reset()
+        let nested: Vec<RelNestedUser> = HasMany.eager_load_with_nested(user_posts_rel(), comments_rel(), users, |move user: RelUser, move posts: Vec<RelPost>, move comments: EagerMany<RelComment>| -> RelNestedUser {
+            RelNestedUser { id: user.id, name: user.name, posts, comments }
+        })?
+        assert RelQueryCount.calls() == 2
+        assert nested.len() == 3
+        assert nested[0].name == "Ada" && nested[0].posts.len() == 2
+        assert EagerMany.get(nested[0].comments.clone(), 1).len() == 3
+        assert nested[2].posts.len() == 1 && EagerMany.get(nested[2].comments.clone(), 5).len() == 0
+    }
+}
+
+test "morph-many loads only rows matching the parent type and id" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        rel_seed()?
+        sql.exec_script("CREATE TABLE rel_morph_comments (id INTEGER PRIMARY KEY, commentable_type TEXT NOT NULL, commentable_id INTEGER NOT NULL, body TEXT NOT NULL)")?
+        let _ = SqlRepository.insert(rel_morph_comments(), RelMorphComment { id: 0, commentable_type: "post", commentable_id: 1, body: "p1a" })?
+        let _ = SqlRepository.insert(rel_morph_comments(), RelMorphComment { id: 0, commentable_type: "post", commentable_id: 1, body: "p1b" })?
+        let _ = SqlRepository.insert(rel_morph_comments(), RelMorphComment { id: 0, commentable_type: "user", commentable_id: 1, body: "u1" })?
+        let _ = SqlRepository.insert(rel_morph_comments(), RelMorphComment { id: 0, commentable_type: "post", commentable_id: 2, body: "p2" })?
+        let posts: Vec<RelPost> = rel_all_posts()?
+        let comments: Vec<RelMorphComment> = MorphMany.get(morphed_comments_rel(), posts[0].clone())?
+        assert comments.len() == 2 && comments[0].body == "p1a" && comments[1].body == "p1b"
+        let groups: EagerMany<RelMorphComment> = MorphMany.eager_load(morphed_comments_rel(), posts.clone())?
+        assert EagerMany.len(groups) == 2
+        assert EagerMany.get(groups, 1).len() == 2 && EagerMany.get(groups, 2).len() == 1
+        let views: Vec<RelPostComments> = MorphMany.eager_load_with(morphed_comments_rel(), posts, |move post: RelPost, move _comments: Vec<RelMorphComment>| -> RelPostComments {
+            RelPostComments { id: post.id, title: post.title, comments: [] }
+        })?
+        assert views.len() == 6 && views[0].id == 1
+    }
+}
+
+test "morph-to resolves heterogeneous type/id references and batches one query per target type" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, RelCountingDb } {
+        rel_seed()?
+        sql.exec_script("CREATE TABLE rel_morph_comments (id INTEGER PRIMARY KEY, commentable_type TEXT NOT NULL, commentable_id INTEGER NOT NULL, body TEXT NOT NULL)")?
+        let _ = SqlRepository.insert(rel_morph_comments(), RelMorphComment { id: 0, commentable_type: "post", commentable_id: 1, body: "p1" })?
+        let _ = SqlRepository.insert(rel_morph_comments(), RelMorphComment { id: 0, commentable_type: "post", commentable_id: 2, body: "p2" })?
+        let _ = SqlRepository.insert(rel_morph_comments(), RelMorphComment { id: 0, commentable_type: "user", commentable_id: 1, body: "u1" })?
+        let _ = SqlRepository.insert(rel_morph_comments(), RelMorphComment { id: 0, commentable_type: "post", commentable_id: 1, body: "p1b" })?
+        let comments: Vec<RelMorphComment> = QueryBuilder.table("rel_morph_comments").select(["id", "commentable_type", "commentable_id", "body"]).order_by_asc("id").get<RelMorphComment>()?
+
+        let first: MorphRef = MorphTo.ref(morph_comments_to(), comments[0].clone())
+        assert first.type_name == "post" && first.id == 1
+        let grouped: Map<str, Vec<i64>> = MorphTo.groups(morph_comments_to(), comments.clone())
+        assert grouped.lookup("post") == .Some([1, 2])
+        assert grouped.lookup("user") == .Some([1])
+
+        let post_owner: Option<RelPost> = MorphTo.get(morph_comments_to(), comments[0].clone(), "post", rel_posts(), rel_post_id, "id")?
+        assert (post_owner ?? RelPost { id: 0, user_id: 0, title: "", published: false }).title == "Alpha"
+        let mismatch: Option<RelUser> = MorphTo.get(morph_comments_to(), comments[0].clone(), "user", rel_users(), rel_user_id, "id")?
+        assert mismatch is .None
+        let user_owner: Option<RelUser> = MorphTo.get(morph_comments_to(), comments[2].clone(), "user", rel_users(), rel_user_id, "id")?
+        assert (user_owner ?? RelUser { id: 0, name: "" }).name == "Ada"
+
+        RelQueryCount.reset()
+        let post_owners: EagerOne<RelPost> = MorphTo.eager_load(morph_comments_to(), comments.clone(), "post", rel_posts(), rel_post_id, "id")?
+        assert RelQueryCount.calls() == 1
+        assert EagerOne.len(post_owners) == 2
+        assert (EagerOne.get(post_owners, 1) ?? RelPost { id: 0, user_id: 0, title: "", published: false }).title == "Alpha"
+        RelQueryCount.reset()
+        let user_owners: EagerOne<RelUser> = MorphTo.eager_load(morph_comments_to(), comments, "user", rel_users(), rel_user_id, "id")?
+        assert RelQueryCount.calls() == 1 && EagerOne.len(user_owners) == 1
+    }
+}
+
+test "belongs-to-many eager loading hydrates pivot payloads in two queries" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, RelCountingDb } {
+        rel_seed()?
+        let posts: Vec<RelPost> = rel_all_posts()?
+        let tr: BelongsToMany<RelPost, RelTag> = tags_rel().with_pivot(["role"])
+        let p5: RelPost = posts[4].clone()
+        let rust: RelTag = SqlRepository.find(rel_tags(), 1)? ?? RelTag { id: 1, name: "" }
+        let blood: RelTag = SqlRepository.find(rel_tags(), 2)? ?? RelTag { id: 2, name: "" }
+        assert BelongsToMany.attach_with(tr.clone(), p5.clone(), rust, [("role", "editor")])?
+        assert BelongsToMany.attach_with(tr.clone(), p5.clone(), blood, [("role", "viewer")])?
+
+        let lazy: Vec<PivotAttachment<RelTag>> = BelongsToMany.get_with_pivot(tr.clone(), p5.clone())?
+        assert lazy.len() == 2 && lazy[0].related.name == "rust" && lazy[0].payload.lookup("role") == .Some("editor")
+        assert lazy[1].payload.lookup("role") == .Some("viewer")
+
+        RelQueryCount.reset()
+        let eager: EagerPivot<RelTag> = BelongsToMany.eager_load_with_pivot(tr, posts)?
+        assert RelQueryCount.calls() == 2
+        assert EagerPivot.len(eager) == 5
+        let hydrated: Vec<PivotAttachment<RelTag>> = EagerPivot.get(eager.clone(), 5)
+        assert hydrated.len() == 2 && hydrated[0].related.name == "rust" && hydrated[0].payload.lookup("role") == .Some("editor")
+        assert hydrated[1].payload.lookup("role") == .Some("viewer")
+        assert EagerPivot.contains(eager.clone(), 2) && !EagerPivot.contains(eager, 6)
+    }
+}
+
+test "nested string-key eager loading chains folders, notes, and tags in two queries" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory, RelCountingDb } {
+        sql.exec_script("CREATE TABLE rel_tree_folders (id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL); CREATE TABLE rel_tree_notes (id INTEGER PRIMARY KEY, folder_slug TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL); CREATE TABLE rel_tree_tags (id INTEGER PRIMARY KEY, note_slug TEXT NOT NULL, label TEXT NOT NULL)")?
+        let _ = SqlRepository.insert(rel_tree_folders(), RelTreeFolder { id: 0, slug: "docs", name: "Docs" })?
+        let _ = SqlRepository.insert(rel_tree_notes(), RelTreeNote { id: 0, folder_slug: "docs", slug: "intro", title: "Intro" })?
+        let _ = SqlRepository.insert(rel_tree_notes(), RelTreeNote { id: 0, folder_slug: "docs", slug: "api", title: "API" })?
+        let _ = SqlRepository.insert(rel_tree_tags(), RelTreeTag { id: 0, note_slug: "intro", label: "beginner" })?
+        let _ = SqlRepository.insert(rel_tree_tags(), RelTreeTag { id: 0, note_slug: "api", label: "reference" })?
+        let _ = SqlRepository.insert(rel_tree_tags(), RelTreeTag { id: 0, note_slug: "api", label: "http" })?
+        let folders: Vec<RelTreeFolder> = QueryBuilder.table("rel_tree_folders").select(["id", "slug", "name"]).order_by_asc("id").get<RelTreeFolder>()?
+
+        RelQueryCount.reset()
+        let views: Vec<RelTreeView> = HasManyStr.eager_load_with_nested(tree_notes_rel(), tree_tags_rel(), folders, |move folder: RelTreeFolder, move notes: Vec<RelTreeNote>, move tags: EagerManyStr<RelTreeTag>| -> RelTreeView {
+            RelTreeView { id: folder.id, notes, tags }
+        })?
+        assert RelQueryCount.calls() == 2
+        assert views.len() == 1 && views[0].notes.len() == 2
+        assert EagerManyStr.get(views[0].tags.clone(), "intro").len() == 1
+        assert EagerManyStr.get(views[0].tags.clone(), "api").len() == 2
+        assert EagerManyStr.get(views[0].tags, "missing").len() == 0
+    }
+}

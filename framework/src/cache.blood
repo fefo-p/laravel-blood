@@ -1,0 +1,110 @@
+/// In-process key/value cache with per-entry TTL. Time is supplied by the caller (`now_ms`), which
+/// keeps expiry deterministic in tests. Values are strings; use `increment` for counters.
+namespace laravel
+
+priv struct CacheEntry {
+    priv value: str,
+    priv expires_at_ms: Option<u64>,
+}
+
+/// A string-keyed cache with optional expiry. Wrap it in `Shared<Mutex<...>>` to share it across
+/// handlers.
+pub struct Cache {
+    priv entries: Map<str, CacheEntry>,
+}
+
+/// Creates an empty cache.
+pub fn Cache.new() -> Cache {
+    Cache { entries: Map.new<str, CacheEntry>() }
+}
+
+/// Stores `value` under `key`. When `ttl_ms` is `Some(ms)`, the entry expires after `ms`
+/// milliseconds; `None` stores it indefinitely.
+pub fn Cache.put(mut cache: Cache, key: str, value: str, ttl_ms: Option<u64>, now_ms: u64) {
+    let expires: Option<u64> = match ttl_ms {
+        .Some(ms) => .Some(now_ms + ms),
+        .None => .None,
+    }
+    cache.entries.insert(key.clone(), CacheEntry { value: value.clone(), expires_at_ms: expires })
+}
+
+/// Stores `value` without an expiry.
+pub fn Cache.forever(mut cache: Cache, key: str, value: str) {
+    cache.put(key, value, .None, 0)
+}
+
+/// Looks up `key`, returning `None` and evicting the entry when it has expired.
+pub fn Cache.get(mut cache: Cache, key: str, now_ms: u64) -> Option<str> {
+    let .Some(entry) = cache.entries.lookup(key) else { return .None }
+    if entry_expired(entry, now_ms) {
+        let _ = cache.entries.remove(key.clone())
+        return .None
+    }
+    .Some(entry.value)
+}
+
+/// Whether `key` exists and has not expired.
+pub fn Cache.has(mut cache: Cache, key: str, now_ms: u64) -> bool {
+    cache.get(key, now_ms) is .Some(_)
+}
+
+/// Removes `key`, returning whether it was present (even if expired).
+pub fn Cache.forget(mut cache: Cache, key: str) -> bool {
+    match cache.entries.remove(key.clone()) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+/// Removes every entry.
+pub fn Cache.flush(mut cache: Cache) {
+    cache.entries.clear()
+}
+
+/// Number of entries currently stored, including expired entries not yet collected.
+pub fn Cache.len(cache: Cache) -> u64 {
+    cache.entries.len()
+}
+
+/// Evicts expired entries and returns how many were removed.
+pub fn Cache.gc(mut cache: Cache, now_ms: u64) -> u64 {
+    let expired: Vec<str> = []
+    for key in cache.entries.keys_view() {
+        let .Some(entry) = cache.entries.lookup(key) else { continue }
+        if entry_expired(entry, now_ms) {
+            expired.push(key.clone())
+        }
+    }
+    let removed: u64 = 0
+    for key in expired {
+        let _ = cache.entries.remove(key)
+        removed += 1
+    }
+    removed
+}
+
+/// Atomically adds `delta` to the signed integer stored at `key` and returns the new value.
+/// Missing or expired keys start at zero; an existing expiry is preserved.
+pub fn Cache.increment(mut cache: Cache, key: str, delta: i64, now_ms: u64) -> i64 {
+    let current: i64 = 0
+    let expiry: Option<u64> = .None
+    if cache.entries.lookup(key) is .Some(entry) {
+        if !entry_expired(entry, now_ms) {
+            let parsed: i64 = std.num.parse_i64(entry.value.trim()) catch { _ => 0 }
+            current = parsed
+            expiry = entry.expires_at_ms
+        }
+    }
+    let next: i64 = current + delta
+    let text: str = ""
+    text.push_i64(next)
+    cache.entries.insert(key.clone(), CacheEntry { value: text, expires_at_ms: expiry })
+    next
+}
+
+priv fn entry_expired(entry: CacheEntry, now_ms: u64) -> bool {
+    match entry.expires_at_ms {
+        .Some(expires) => now_ms >= expires,
+        .None => false,
+    }
+}

@@ -1,0 +1,287 @@
+namespace laravel
+
+priv fn rt_home(_req: Request, _state: ()) -> Response { Response.text(200, "home") }
+priv fn rt_user(_req: Request, _state: ()) -> Response { Response.text(200, "user") }
+priv fn rt_me(_req: Request, _state: ()) -> Response { Response.text(200, "me") }
+priv fn rt_create(_req: Request, _state: ()) -> Response { Response.text(201, "created") }
+priv fn rt_submit(_req: Request, _state: ()) -> Response { Response.text(200, "submitted") }
+priv fn rt_files(_req: Request, _state: ()) -> Response { Response.text(200, "files") }
+priv fn rt_archive(_req: Request, _state: ()) -> Response { Response.text(200, "archive") }
+priv fn rt_any(_req: Request, _state: ()) -> Response { Response.text(200, "any") }
+
+priv fn rt_index(outcome: MatchOutcome) -> u64 {
+    outcome.route_index ?? 999u64
+}
+
+test "router matches static routes and reports 404 for unknown paths" {
+    let r: Router<()> = Router.new()
+    r.get("/", rt_home)
+    r.get("/users", rt_user)
+    let home: MatchOutcome = r.resolve(.Get, "/")
+    assert home.status == 200 && rt_index(home) == 0
+    let users: MatchOutcome = r.resolve(.Get, "/users")
+    assert users.status == 200 && rt_index(users) == 1
+    let missing: MatchOutcome = r.resolve(.Get, "/nope")
+    assert missing.status == 404
+    assert missing.route_index is .None
+    assert missing.allowed.len() == 0
+}
+
+test "router captures decoded path parameters and prefers static segments" {
+    let r: Router<()> = Router.new()
+    r.get("/users/{id}", rt_user)
+    r.get("/users/me", rt_me)
+    let me: MatchOutcome = r.resolve(.Get, "/users/me")
+    assert rt_index(me) == 1
+    let one: MatchOutcome = r.resolve(.Get, "/users/ada%20lovelace")
+    assert rt_index(one) == 0
+    assert one.params.lookup("id") == .Some("ada lovelace")
+}
+
+test "router supports optional parameters and terminal wildcards" {
+    let r: Router<()> = Router.new()
+    r.get("/archive/{year}/{month?}", rt_archive)
+    r.get("/files/*path", rt_files)
+    let no_month: MatchOutcome = r.resolve(.Get, "/archive/2026")
+    assert rt_index(no_month) == 0 && no_month.params.lookup("year") == .Some("2026")
+    assert no_month.params.lookup("month") is .None
+    let with_month: MatchOutcome = r.resolve(.Get, "/archive/2026/12")
+    assert with_month.params.lookup("month") == .Some("12")
+    let deep: MatchOutcome = r.resolve(.Get, "/files/a/b/c.txt")
+    assert rt_index(deep) == 1
+    assert deep.params.lookup("path") == .Some("a/b/c.txt")
+    let empty: MatchOutcome = r.resolve(.Get, "/files")
+    assert rt_index(empty) == 1 && empty.params.lookup("path") == .Some("")
+    let files_static: MatchOutcome = r.resolve(.Get, "/files")
+    assert files_static.status == 200
+}
+
+test "router gives parameters precedence over wildcards and static over parameters" {
+    let r: Router<()> = Router.new()
+    r.get("/x/*rest", rt_files)
+    r.get("/x/{id}", rt_user)
+    r.get("/x/fixed", rt_me)
+    assert rt_index(r.resolve(.Get, "/x/fixed")) == 2
+    assert rt_index(r.resolve(.Get, "/x/other")) == 1
+    assert rt_index(r.resolve(.Get, "/x/a/b")) == 0
+}
+
+test "router returns 405 with canonical Allow and handles HEAD and OPTIONS automatically" {
+    let r: Router<()> = Router.new()
+    r.get("/posts", rt_home)
+    r.post("/posts", rt_create)
+    r.post("/submit", rt_submit)
+
+    let wrong: MatchOutcome = r.resolve(.Delete, "/posts")
+    assert wrong.status == 405
+    assert allow_header(wrong.allowed) == "GET, HEAD, POST, OPTIONS"
+
+    let submit_get: MatchOutcome = r.resolve(.Get, "/submit")
+    assert submit_get.status == 405
+    assert allow_header(submit_get.allowed) == "POST, OPTIONS"
+
+    let head: MatchOutcome = r.resolve(.Head, "/posts")
+    assert head.status == 200 && rt_index(head) == 0
+
+    let options: MatchOutcome = r.resolve(.Options, "/posts")
+    assert options.status == 204
+    assert allow_header(options.allowed) == "GET, HEAD, POST, OPTIONS"
+}
+
+test "explicit HEAD and OPTIONS routes take precedence over automatic behavior" {
+    let r: Router<()> = Router.new()
+    r.get("/thing", rt_home)
+    r.head("/thing", rt_me)
+    r.options("/thing", rt_any)
+    let head: MatchOutcome = r.resolve(.Head, "/thing")
+    assert rt_index(head) == 1
+    let options: MatchOutcome = r.resolve(.Options, "/thing")
+    assert rt_index(options) == 2
+}
+
+test "any route answers every method and advertises every method" {
+    let r: Router<()> = Router.new()
+    r.any("/hook", rt_any)
+    assert rt_index(r.resolve(.Get, "/hook")) == 0
+    assert rt_index(r.resolve(.Post, "/hook")) == 0
+    assert rt_index(r.resolve(.Patch, "/hook")) == 0
+    let wrong: MatchOutcome = r.resolve(.Get, "/missing")
+    assert wrong.status == 404
+    let wrong2: MatchOutcome = Router.new<()>().resolve(.Get, "/x")
+    assert wrong2.status == 404
+    let allow: MatchOutcome = r.resolve(.Head, "/hook")
+    assert rt_index(allow) == 0
+}
+
+test "groups apply prefixes, scoped middleware, and nested state is restored" {
+    let r: Router<()> = Router.new()
+    r.get("/", rt_home)
+    r.group("/api", |mut g: Router<()>| {
+        g.with(Middleware.SecurityHeaders, |mut s: Router<()>| {
+            s.group("/v1", |mut v: Router<()>| {
+                v.get("/users/{id}", rt_user)
+                v.name("users.show")
+            })
+        })
+        g.get("/health", rt_any)
+    })
+    r.get("/after", rt_me)
+    assert r.routes.len() == 4
+    assert r.routes[0].path == "/"
+    assert r.routes[1].path == "/api/v1/users/{id}"
+    assert r.routes[1].name == "users.show"
+    assert r.routes[1].middleware.len() == 1
+    assert r.routes[2].path == "/api/health"
+    assert r.routes[2].middleware.len() == 0
+    assert r.routes[3].path == "/after"
+    assert rt_index(r.resolve(.Get, "/api/v1/users/42")) == 1
+    assert rt_index(r.resolve(.Get, "/api/health")) == 2
+    assert rt_index(r.resolve(.Get, "/after")) == 3
+}
+
+test "name groups prefix route names" {
+    let r: Router<()> = Router.new()
+    r.name_group("admin.", |mut g: Router<()>| {
+        g.get("/admin/users", rt_user)
+        g.name("users.index")
+        g.scope("/admin", "reports.", |mut s: Router<()>| {
+            s.get("/reports/{id}", rt_any)
+            s.name("show")
+        })
+    })
+    assert r.routes[0].name == "admin.users.index"
+    assert r.routes[0].path == "/admin/users"
+    assert r.routes[1].name == "admin.reports.show"
+    assert r.routes[1].path == "/admin/reports/{id}"
+    assert r.has_route("admin.users.index")
+    assert !r.has_route("missing")
+    assert r.route_names() == ["admin.users.index", "admin.reports.show"]
+}
+
+test "named URL generation encodes parameters and appends leftovers as query" {
+    let r: Router<()> = Router.new()
+    r.get("/users/{id}", rt_user)
+    r.name("users.show")
+    r.get("/archive/{year}/{month?}", rt_archive)
+    r.name("archive")
+    r.get("/files/*path", rt_files)
+    r.name("files")
+    r.get("/search", rt_home)
+    r.name("search")
+
+    assert r.url("users.show", [("id", "ada lovelace")]) == .Some("/users/ada%20lovelace")
+    assert r.url("users.show", [("id", "7"), ("tab", "posts")]) == .Some("/users/7?tab=posts")
+    assert r.url("users.show", []) is .None
+    assert r.url("archive", [("year", "2026")]) == .Some("/archive/2026")
+    assert r.url("archive", [("year", "2026"), ("month", "12")]) == .Some("/archive/2026/12")
+    assert r.url("files", [("path", "docs/a b.txt")]) == .Some("/files/docs/a%20b.txt")
+    assert r.url("files", []) == .Some("/files")
+    assert r.url("search", [("q", "rust lang")]) == .Some("/search?q=rust+lang")
+    assert r.url("missing", []) is .None
+}
+
+test "duplicate routes and malformed patterns are reported" {
+    let r: Router<()> = Router.new()
+    r.get("/users/{id}", rt_user)
+    r.get("/users/{name}", rt_me)
+    assert r.error() is .Some("duplicate route: GET /users/{name}")
+    assert r.routes.len() == 1
+
+    let bad: Router<()> = Router.new()
+    bad.get("/a/{id}/b/{id}", rt_user)
+    assert bad.error() is .Some("invalid route `/a/{id}/b/{id}`: repeated parameter `id`")
+    assert bad.routes.len() == 0
+
+    let wild: Router<()> = Router.new()
+    wild.get("/*rest/more", rt_files)
+    assert (wild.error() ?? "").contains("must be the final segment")
+}
+
+test "trailing and duplicate slashes normalize consistently" {
+    let r: Router<()> = Router.new()
+    r.get("users/", rt_user)
+    assert r.routes[0].path == "/users"
+    assert rt_index(r.resolve(.Get, "/users")) == 0
+    assert rt_index(r.resolve(.Get, "//users//")) == 0
+}
+
+test "URL generation uses the first route from the end when duplicate names exist" {
+    let r: Router<()> = Router.new()
+    r.get("/old", rt_home)
+    r.name("page")
+    r.get("/new", rt_me)
+    r.name("page")
+    assert r.url("page", []) == .Some("/new")
+}
+
+test "resource registers configured RESTful action routes with names and precedence" {
+    let r: Router<()> = Router.new()
+    r.resource("/posts", ResourceActions {
+        index: 1,
+        create: 2,
+        store: 3,
+        show: 4,
+        edit: 5,
+        update: 6,
+        destroy: 7,
+    })
+    assert r.error() is .None
+    assert r.routes.len() == 8
+    assert r.routes[0].handler is .Action(1)
+    assert r.routes[1].handler is .Action(2)
+    assert r.url("posts.index", []) == .Some("/posts")
+    assert r.url("posts.create", []) == .Some("/posts/create")
+    assert r.url("posts.store", []) == .Some("/posts")
+    assert r.url("posts.show", [("id", "7")]) == .Some("/posts/7")
+    assert r.url("posts.edit", [("id", "7")]) == .Some("/posts/7/edit")
+    assert r.url("posts.update", [("id", "7")]) == .Some("/posts/7")
+    assert r.url("posts.destroy", [("id", "7")]) == .Some("/posts/7")
+
+    let index: MatchOutcome = r.resolve(.Get, "/posts")
+    assert index.status == 200 && rt_index(index) == 0
+    let create: MatchOutcome = r.resolve(.Get, "/posts/create")
+    assert rt_index(create) == 1
+    let show: MatchOutcome = r.resolve(.Get, "/posts/7")
+    assert rt_index(show) == 3 && show.params.lookup("id") == .Some("7")
+    let edit: MatchOutcome = r.resolve(.Get, "/posts/7/edit")
+    assert rt_index(edit) == 4
+    let patch: MatchOutcome = r.resolve(.Patch, "/posts/7")
+    assert rt_index(patch) == 5
+    let put: MatchOutcome = r.resolve(.Put, "/posts/7")
+    assert rt_index(put) == 6
+    let destroy: MatchOutcome = r.resolve(.Delete, "/posts/7")
+    assert rt_index(destroy) == 7
+
+    let partial: Router<()> = Router.new()
+    partial.resource("/tags", ResourceActions { index: 10, show: 11 })
+    assert partial.routes.len() == 2
+    assert partial.url("tags.index", []) == .Some("/tags")
+    assert partial.url("tags.show", [("id", "3")]) == .Some("/tags/3")
+    assert partial.resolve(.Post, "/tags").status == 405
+
+    let nested: Router<()> = Router.new()
+    nested.group("/admin", |mut g: Router<()>| {
+        g.resource("/users", ResourceActions { index: 1 })
+    })
+    assert nested.routes[0].path == "/admin/users"
+    assert nested.routes[0].name == "users.index"
+}
+
+test "redirect routes and application wrappers answer with Location headers" {
+    let app: Application<()> = Application.new()
+    app.redirect("/old", "/new")
+    app.redirect_permanent("/legacy", "/v2")
+    app.resource("/notes", ResourceActions { index: 9, show: 10 })
+    assert app.url("notes.show", [("id", "4")]) == .Some("/notes/4")
+
+    let moved: Response = app.handle(Request.get("/old"), ())
+    assert moved.status == 302 && moved.header("Location") == .Some("/new")
+    let permanent: Response = app.handle(Request.get("/legacy"), ())
+    assert permanent.status == 301 && permanent.header("Location") == .Some("/v2")
+
+    let r: Router<()> = Router.new()
+    r.redirect("/go", "/target")
+    let outcome: MatchOutcome = r.resolve(.Get, "/go")
+    assert outcome.status == 200 && rt_index(outcome) == 0
+    assert r.resolve(.Post, "/go").status == 405
+}

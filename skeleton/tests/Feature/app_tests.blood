@@ -1,0 +1,73 @@
+namespace laravel
+
+test "home, health, API health, and compiled CSS respond" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Log.Memory,
+        app.AppActions(AppSettings.default()),
+        app.Http(AppSettings.default()),
+    } {
+        assert db_connection(Config.from_pairs([])) == "sqlite"
+        assert db_database(Config.from_pairs([]), "sqlite") == "database.db"
+        let application: laravel.Application<()> = laravel.build_app()
+        let client: laravel.TestClient = laravel.TestClient.new()
+
+        let home: laravel.TestResponse = client.get(application, "/")
+        assert home.status_is(200)
+        assert home.see("Hello, world.")
+        assert home.see("Laravel Bloodline App")
+        assert home.has_header_value("X-Frame-Options", "DENY")
+        assert home.cookie("laravel_session") is .Some(_)
+        assert home.see("href=\"/docs\"")
+        assert home.see("<title>Home · Laravel Bloodline App</title>")
+        assert !home.see(r#"$title"#)
+
+        let css: laravel.TestResponse = client.get(application, "/assets/app.css")
+        assert css.status_is(200)
+        assert (css.header("content-type") ?? "").contains("text/css")
+        assert (css.text() ?? "").contains(".dark")
+        assert (css.text() ?? "").contains(".markdown-body")
+
+        let health: laravel.TestResponse = client.get(application, "/health")
+        assert health.status_is(200)
+        let parsed: app.Health = health.json<app.Health>()?
+        assert parsed.status == "ok"
+
+        let api_health: laravel.TestResponse = client.get(application, "/api/health")
+        assert api_health.status_is(200)
+        assert (api_health.text() ?? "").contains("\"status\":\"ok\"")
+
+        let docs_redirect: laravel.TestResponse = client.get(application, "/docs")
+        assert docs_redirect.status_is(302)
+        assert docs_redirect.location() == .Some("/docs/README.md")
+
+        let docs: laravel.TestResponse = client.get(application, "/docs/README.md")
+        assert docs.status_is(200)
+        assert (docs.header("content-type") ?? "").contains("text/html")
+        assert docs.see("<article class=\"markdown-body\">")
+        assert docs.see("<h1 id=\"laravel-bloodline-guide\">Laravel Bloodline Guide</h1>")
+        assert docs.see("href=\"01-hello-world.md\"")
+        assert docs.see("<code>")
+        assert docs.see("<title>Laravel Bloodline Guide · Laravel Bloodline App</title>")
+        assert !docs.see(r#"$title"#)
+
+        let chapter: laravel.TestResponse = client.get(application, "/docs/01-hello-world.md")
+        assert chapter.status_is(200)
+        assert chapter.see("Hello, world")
+
+        let missing_doc: laravel.TestResponse = client.get(application, "/docs/missing.md")
+        assert missing_doc.status_is(404)
+        assert missing_doc.see("Documentation page not found")
+
+        assert application.url("home", []) == .Some("/")
+        assert application.url("api.health", []) == .Some("/api/health")
+        assert application.url("docs", []) == .Some("/docs")
+        assert application.url("docs.page", [("file", "README.md")]) == .Some("/docs/README.md")
+    }
+}

@@ -1,0 +1,74 @@
+namespace laravel
+
+/// Loads `.env` on every start (real environment variables override listed keys), applies
+/// Laravel-style defaults for missing keys, and serves the application on `APP_HOST:APP_PORT`.
+///
+/// `DB_CONNECTION` selects `sqlite` (default, file `DB_DATABASE` = `database.db`), `mysql`
+/// (`laravel.Mysql`), or `pgsql` (`sql.pg` pool). Production layers are database-backed:
+/// `Sessions.Database`, `CacheStore.Database`, `Log.Json`, `Mail.Log`, `app.AppActions`, and
+/// `app.Http`. See `.env.example` for every key.
+pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, laravel.ConfigError, std.os.Errno } {
+    provide { std.sys.Host } {
+        let config: laravel.Config = laravel.Config.load(".env", config_keys())?
+        let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
+        let connection: str = db_connection(config)
+        if connection == "mysql" {
+            let mysql_config: laravel.MysqlConfig = laravel.MysqlConfig {
+                host: db_host(config),
+                port: db_port(config, connection),
+                user: db_username(config, connection),
+                password: db_password(config),
+                database: db_database(config, connection),
+            }
+            provide {
+                laravel.Mysql(mysql_config),
+                laravel.Sessions.Database,
+                laravel.CacheStore.Database,
+                laravel.Log.Json,
+                laravel.Mail.Log,
+                app.AppActions(settings.clone()),
+                app.Http(settings.clone()),
+            } {
+                app.serve_app(config, settings, connection)?
+            }
+        } else if connection == "pgsql" || connection == "postgres" {
+            let pg_config: pg.Config = pg.Config {
+                host: db_host(config),
+                port: db_port(config, "pgsql"),
+                user: db_username(config, "pgsql"),
+                password: db_password(config),
+                database: db_database(config, "pgsql"),
+            }
+            let pool: sql.pg.Pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(pg_config))?
+            defer sql.pg.Pool.close(pool)
+            provide {
+                sql.pg.Pooled(pool),
+                laravel.Sessions.Database,
+                laravel.CacheStore.Database,
+                laravel.Log.Json,
+                laravel.Mail.Log,
+                app.AppActions(settings.clone()),
+                app.Http(settings.clone()),
+            } {
+                app.serve_app(config, settings, "pgsql")?
+            }
+        } else if connection == "sqlite" {
+            let db_path: str = db_database(config, connection)
+            provide {
+                sql.sqlite.Open(db_path, .{}),
+                laravel.Sessions.Database,
+                laravel.CacheStore.Database,
+                laravel.Log.Json,
+                laravel.Mail.Log,
+                app.AppActions(settings.clone()),
+                app.Http(settings.clone()),
+            } {
+                app.serve_app(config, settings, connection)?
+            }
+        } else {
+            let message: str = "Unsupported DB_CONNECTION `$connection`; use sqlite, mysql, or pgsql"
+            fail laravel.ConfigError { message }
+        }
+    }
+    0
+}

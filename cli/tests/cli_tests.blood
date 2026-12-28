@@ -1,0 +1,165 @@
+namespace cli
+
+test "install_from_source projects skeleton, vendored framework, markdown, and docs" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-blood-cli")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let target: str = std.path.join(std.r#test.TempDir.path(dir), "my-app")
+        let count: u64 = install_from_source(".", target)?
+        assert count > 50
+        assert std.sys.Fs.exists(std.path.join(target, "package.blood"))?
+        assert std.sys.Fs.exists(std.path.join(target, "workspace.blood"))?
+        assert std.sys.Fs.exists(std.path.join(target, "package.lock"))?
+        assert std.sys.Fs.exists(std.path.join(target, ".env.example"))?
+        assert std.sys.Fs.exists(std.path.join(target, "app/Http/Kernel.blood"))?
+        assert std.sys.Fs.exists(std.path.join(target, "resources/css/compiled.blood"))?
+        assert std.sys.Fs.exists(std.path.join(target, "tests/Feature/app_tests.blood"))?
+        assert std.sys.Fs.exists(std.path.join(target, "vendor/laravel_bloodline/package.blood"))?
+        assert std.sys.Fs.exists(std.path.join(target, "vendor/laravel_bloodline/src/http.blood"))?
+        assert std.sys.Fs.exists(std.path.join(target, "vendor/laravel_bloodline/src/application.blood"))?
+        assert std.sys.Fs.exists(std.path.join(target, "vendor/laravel_markdown/package.blood"))?
+        assert std.sys.Fs.exists(std.path.join(target, "vendor/laravel_markdown/src/markdown.blood"))?
+        let docs_index: str = std.sys.Fs.read_text(std.path.join(target, "docs/README.md"))?
+        assert docs_index.contains("Laravel Bloodline Guide")
+        let manifest: str = std.sys.Fs.read_text(std.path.join(target, "package.blood"))?
+        assert manifest.contains("./vendor/laravel_bloodline")
+        assert manifest.contains("entry: \"laravel.main\"")
+        let framework_manifest: str = std.sys.Fs.read_text(std.path.join(target, "vendor/laravel_bloodline/package.blood"))?
+        assert framework_manifest.contains("name: \"laravel_bloodline\"")
+    }
+}
+
+test "validate_source rejects a source tree missing required files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-blood-invalid")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let source: str = std.r#test.TempDir.path(dir)
+        let result: Result<(), InstallerError> = try {
+            validate_source(source)?
+            .Ok(())
+        } catch {
+            InstallerError { message } => .Err(InstallerError { message }),
+            _ => ?,
+        }
+        assert result is .Err(_)
+    }
+}
+
+test "cli options parse version, generate-key, help, and errors" {
+    let version: CliOptions = parse_args(["-v"])
+    assert version.version && version.directory is .None && !version.generate_key && !version.help
+    assert parse_args(["--version"]).version
+    let short: CliOptions = parse_args(["-k", "my-app"])
+    assert short.generate_key && short.directory == .Some("my-app")
+    let reordered: CliOptions = parse_args(["my-app", "--generate-key"])
+    assert reordered.generate_key && reordered.directory == .Some("my-app")
+    assert parse_args(["-h"]).help
+    assert parse_args(["--help"]).help
+    assert parse_args(["--nope"]).error is .Some(_)
+    assert parse_args(["one", "two"]).error is .Some(_)
+    let line: str = version_line()
+    assert line.contains("laravel-blood") && line.contains(VERSION) && line.contains("Laravel Bloodline")
+}
+
+test "repository and tag overrides resolve to the public repository defaults" {
+    provide { std.sys.Env.Empty } {
+        assert resolve_repo_url() == DEFAULT_REPO_URL
+        assert resolve_source_tag() == "v$VERSION"
+    }
+}
+
+test "generated APP_KEY is standard base64 and upserts into .env" {
+    provide { std.sys.Random.Fixed } {
+        let key: str = generate_key()?
+        assert key.starts_with("base64:")
+        assert key.len() == 51
+        let encoded: str = key[7..].clone()
+        let decoded: Vec<u8> = std.enc.base64_decode_vec_with(std.bytes.of_str(encoded), .Standard, .Strict)?
+        assert decoded.len() == 32
+    }
+    let found: Option<str> = find_app_key("# comment\nAPP_KEY=old-value\nOTHER=1\n")
+    assert found == .Some("old-value")
+    let replaced: str = upsert_app_key("APP_NAME=\"X\"\nAPP_KEY=old-value\nOTHER=1\n", "base64:new")
+    assert replaced == "APP_NAME=\"X\"\nAPP_KEY=base64:new\nOTHER=1\n"
+    let appended: str = upsert_app_key("APP_NAME=\"X\"\n", "base64:new")
+    assert appended == "APP_NAME=\"X\"\nAPP_KEY=base64:new\n"
+    assert find_app_key("OTHER=1\n") is .None
+    assert is_yes("Y\n") && is_yes(" yes ") && !is_yes("n") && !is_yes("")
+}
+
+test "apply_generated_key creates .env and warns before replacing an existing key" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-blood-key")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let target: str = std.path.join(std.r#test.TempDir.path(dir), "my-app")
+        std.sys.Fs.make_dir_all(target)?
+        let example_path: str = std.path.join(target, ".env.example")
+        let env_path: str = std.path.join(target, ".env")
+        std.sys.write_text(example_path, "APP_NAME=\"Demo\"\nAPP_KEY=placeholder\n")?
+
+        apply_generated_key(target)?
+        let env1: str = std.sys.Fs.read_text(env_path)?
+        assert env1.contains("APP_NAME=\"Demo\"")
+        assert env1.contains("APP_KEY=base64:")
+        let first: str = find_app_key(env1) ?? ""
+        assert first.starts_with("base64:")
+        let created_out: str = std.sys.Stdio.Capture.stderr_text()?
+        assert created_out.contains("created .env with generated APP_KEY")
+
+        std.sys.write_text(env_path, "APP_NAME=\"Demo\"\nAPP_KEY=base64:old-existing\n")?
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Stdio.Capture.feed_text("y\n")
+        apply_generated_key(target)?
+        let replaced_out: str = std.sys.Stdio.Capture.stderr_text()?
+        assert replaced_out.contains("warning: APP_KEY already exists in .env")
+        assert replaced_out.contains("current APP_KEY: base64:old-existing")
+        assert replaced_out.contains("Replace existing APP_KEY with a newly generated value? [y/N]")
+        assert replaced_out.contains("replaced APP_KEY in .env")
+        let env2: str = std.sys.Fs.read_text(env_path)?
+        let second: str = find_app_key(env2) ?? ""
+        assert second.starts_with("base64:") && second != "base64:old-existing"
+
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Stdio.Capture.feed_text("n\n")
+        apply_generated_key(target)?
+        let kept_out: str = std.sys.Stdio.Capture.stderr_text()?
+        assert kept_out.contains("warning: APP_KEY already exists in .env")
+        assert kept_out.contains("kept existing APP_KEY in .env")
+        let env3: str = std.sys.Fs.read_text(env_path)?
+        assert find_app_key(env3) == .Some(second)
+    }
+}
+
+test "default installation derives APP_NAME and generates APP_KEY from .env.example" {
+    assert directory_basename("/tmp/My Project/") == "My Project"
+    assert directory_basename("my-app") == "my-app"
+    assert directory_basename("/") == ""
+    assert humanize_app_name("my-cool_app") == "My Cool App"
+    assert humanize_app_name("HelloWorld") == "HelloWorld"
+    assert app_name_for("/tmp/My Project/") == "My Project"
+    assert app_name_for(".") == "Laravel Bloodline App"
+    assert is_placeholder_key("laravel-bloodline-dev-key-change-me")
+    assert !is_placeholder_key("base64:abc")
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-blood-default")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let target: str = std.path.join(std.r#test.TempDir.path(dir), "my-cool_app")
+        let _count: u64 = install_from_source(".", target)?
+        prepare_env_file(target)?
+        apply_generated_key(target)?
+        let env_path: str = std.path.join(target, ".env")
+        let example_path: str = std.path.join(target, ".env.example")
+        assert std.sys.Fs.exists(env_path)?
+        assert std.sys.Fs.exists(example_path)?
+        let env_text: str = std.sys.Fs.read_text(env_path)?
+        assert env_text.contains("APP_NAME=\"My Cool App\"")
+        assert env_text.contains("DB_DATABASE=database.db")
+        assert env_text.contains("APP_KEY=base64:")
+        assert !env_text.contains("laravel-bloodline-dev-key-change-me")
+        let key: str = find_app_key(env_text) ?? ""
+        assert key.len() == 51
+        let out: str = std.sys.Stdio.Capture.stderr_text()?
+        assert out.contains("generated APP_KEY in .env")
+        assert !out.contains("warning: APP_KEY already exists")
+    }
+}

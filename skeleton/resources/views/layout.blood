@@ -1,0 +1,58 @@
+namespace laravel
+
+pub fn layout_template() -> str {
+    r#"<!doctype html>
+<html lang="en" class="scroll-smooth">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ section.title }} · {{ app_name }}</title>
+  <link rel="stylesheet" href="{{ css_url }}">
+  <script>
+    (function () {
+      var stored = localStorage.getItem('theme');
+      var dark = stored ? stored === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+      if (dark) document.documentElement.classList.add('dark');
+    })();
+  </script>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-900 antialiased selection:bg-indigo-200 dark:bg-slate-950 dark:text-slate-100">
+  {{> header }}
+  <main class="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6">
+    {{#if flash}}<div class="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200">{{ flash }}</div>{{/if}}
+    {{{ content }}}
+  </main>
+  {{> footer }}
+  <script>
+    (function () {
+      var btn = document.getElementById('theme-toggle');
+      if (!btn) return;
+      btn.addEventListener('click', function () {
+        var dark = document.documentElement.classList.toggle('dark');
+        localStorage.setItem('theme', dark ? 'dark' : 'light');
+      });
+    })();
+  </script>
+</body>
+</html>"#
+}
+
+pub struct ShellPage {
+    pub title: str,
+    pub content: str,
+    pub flash: str,
+    pub csrf: str,
+}
+
+pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
+    let data: Input = Input.new()
+    data.set("app_name", settings.app_name)
+    data.set("app_env", settings.app_env)
+    data.set("flash", page.flash)
+    data.set("csrf_token", page.csrf)
+    data.set("css_url", Asset.versioned(Asset.url("/assets", "app.css"), "0.2.0"))
+    let template: str = r#"{{#section title}}{{ page_title }}{{/section}}{{{ content }}}"#
+    data.set("page_title", page.title)
+    data.set("content", page.content)
+    View.render_sections(layout_template(), template, data, base_partials())
+}

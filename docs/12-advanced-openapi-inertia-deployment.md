@@ -1,0 +1,117 @@
+# 12 — Advanced patterns and shipping
+
+This final chapter collects cross-cutting patterns and practical deployment notes.
+
+## Pagination
+
+`SqlRepository.paginate`, `QueryBuilder.paginate`, and `Repository.paginate` all return `Page<T>`:
+
+```blood
+let page: laravel.Page<Note> = laravel.QueryBuilder.table("notes")
+    .select(["id", "title", "body", "pinned", "views"])
+    .order_by_desc("id")
+    .paginate<Note>(current_page, 10)?
+
+let meta: laravel.PageMeta = page.meta() // { page, per_page, total, last_page, from, to }
+let links: Vec<laravel.PageLink> = laravel.Pagination.links(page.clone(), "/notes", [("q", "blood")])
+let nav_html: str = laravel.Pagination.html(page, "/notes", [("q", "blood")])
+let url: str = laravel.Pagination.url("/notes", [("q", "blood")], 2) // /notes?q=blood&page=2
+```
+
+- Read `page` from `req.query("page")`, parsing with `std.num.parse_u64` and falling back to 1.
+- `Page.has_previous()`, `has_next()`, `previous_page()`, `next_page()`, `is_empty()`.
+- `Pagination.url` preserves query pairs except `page`; `Pagination.html` returns an escaped `<nav class="pagination">` (empty for one page). Style it with Tailwind in the parent wrapper.
+- `PageMeta` derives `std.Json`; return an envelope `{ items, meta }` from API endpoints if clients need pagination metadata.
+
+## OpenAPI emission
+
+`laravel.OpenApi.document(app, title, version)` generates a minimal OpenAPI 3.1 JSON document from the route table (paths, methods, path parameters, operation ids from route names, generic `200` responses):
+
+```blood
+pub fn openapi_json(_req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response {
+    let application: laravel.Application<()> = laravel.build_app_with(settings)
+    let doc: str = laravel.OpenApi.document(application, "My App API", "0.1.0")
+    laravel.Response.text(200, doc).content_type("application/json; charset=utf-8")
+}
+```
+
+Register it in `web` or `api`; the skeleton's `openapi.yaml` is the hand-written contract (schemas, status codes, examples). Keep both in sync when the API changes. For the contract file:
+
+- Use relative `servers: [{ url: / }]` (same origin; localhost URLs trigger Redocly warnings).
+- Give every operation at least one `4XX` response and a `500` `ErrorEnvelope` where SQL can fail.
+- OpenAPI 3.1 nullable fields use `type: [integer, "null"]`, not `nullable: true`.
+- Quote YAML example strings containing colons.
+- Validate with `npx --yes @redocly/cli@latest lint openapi.yaml` (goal: 0 errors, 0 warnings).
+
+## Inertia-style pages
+
+`laravel.Inertia.page(component, props, version)` returns `200` JSON with `X-Inertia: true`:
+
+```blood
+pub fn projects_page(_req: laravel.Request, _settings: laravel.AppSettings) -> laravel.Response needs { sql.Db } fails { sql.Error } {
+    let count: i64 = laravel.QueryBuilder.table("projects").count()?
+    let props: Map<str, str> = Map.new<str, str>()
+    props.insert("projects", std.text.show(count))
+    laravel.Inertia.page("Projects/Index", props, "0.1.0")
+}
+```
+
+`InertiaPage { component, props, version }` derives `std.Json`. `Request.is_inertia(req)` checks `X-Inertia: true` if you want to branch between HTML and JSON. This is a minimal JSON/header helper; there is no bundled JS adapter.
+
+## Resources, redirects, and named URLs
+
+- `Router.resource` + `ResourceActions` keep RESTful action routes consistent; wrap API resources in `name_group("api.", ...)`.
+- `web.redirect` / `web.redirect_permanent` answer `302`/`301` with `Location`.
+- Reverse URLs: `application.url("projects.show", [("id", "7")])`; verify names in tests (`assert application.url(...) == .Some(...)`) because duplicate names overwrite lookup intent and missing names return `None`.
+- Use explicit action ids and one `AppActions` layer; catch `sql.Error` in `run` and fail `HandlerError` with status 500 (logged/hidden unless debug). For expected client errors return `HandlerError.new(422, "...")` or `laravel.error_response(req, 403, "...")`.
+
+## Middleware patterns
+
+- Global middleware: `app.middleware(Middleware.Cors(...))`, `SecurityHeaders`, custom `Before`/`After`.
+- Group middleware: `app.add_group_middleware("web", Middleware.Csrf(...))`.
+- Route middleware: `router.with(mw, |mut r| { ... })`.
+- `Before` can short-circuit a request and returns `.Some(response)`; `After` transforms responses in reverse order. Hooks receive owned snapshots.
+
+## Production configuration and deployment
+
+`public/index.blood` provides production layers depending on `DB_CONNECTION`:
+
+| Layer | Production | Tests |
+| --- | --- | --- |
+| Database | `sql.sqlite.Open`, `laravel.Mysql`, `sql.pg.Pooled` | `sql.sqlite.Memory` |
+| Sessions | `Sessions.Database` | `Sessions.Memory` |
+| Cache | `CacheStore.Database` | `CacheStore.Memory` |
+| Mail | `Mail.Log` (renders via Log) | `Mail.Memory` |
+| Queue | `DatabaseQueue` | in-memory `Queue` or `DatabaseQueue` |
+| Log | `Log.Json` (stderr JSON lines) | `Log.Memory` |
+| Web server | `app.Http` (`http.App`) + `serve_app` | `TestClient` / `http.call` |
+
+Checklist before sharing/hosting:
+
+1. Set a strong random `APP_KEY` in `.env` (CSRF + cookie signing) and keep `.env` out of version control.
+2. Run `blood check`, `blood test`, `blood lint` (0 findings), and OpenAPI lint.
+3. Set `APP_ENV=production`, `APP_DEBUG=false`; configure the database driver and credentials.
+4. Build a standalone binary with `blood build laravel.main -o app` (or run with `blood run`). The binary reads `.env` relative to its working directory on every start.
+5. Terminate TLS at a trusted proxy if using the built-in HTTP server; MySQL/PostgreSQL adapters need secure networks/TLS termination. Set session `cookie_secure=true` in `Sessions.configure` when serving over HTTPS.
+6. Back up the database file or server; reset local demo/development data with `rm -f database.db*`.
+7. Keep `package.lock` committed and run `blood pkg lock` after manifest changes (including adding vendor packages).
+
+## Limitations and current gaps
+
+- Blood is pre-alpha; cryptography/TLS are unaudited. PBKDF2 password hashing and cookie signing are not production-hardened; there is no bcrypt/argon2/rehash yet.
+- No dynamic imports/reflection or proc-macros: routes use explicit action ids and one layer; `Actions`/services are explicit Blood `needs`.
+- SQLite/PostgreSQL/MySQL supported; MySQL adapter is plain TCP `mysql_native_password` only (no TLS, compression, caching_sha2, prepared statements, >16 MiB packets). PostgreSQL uses Blood's TLS/crypto.
+- Query builder has groups/aggregates/upsert but no subqueries/CTEs yet.
+- Relationships cover numeric/string keys, pivots with string payloads, morph-many and typed morph-to; no dynamic model classes, so MorphTo targets are passed explicitly.
+- No background daemon for queues: run work explicitly in a loop/command. No SMTP transport (Mail.Memory/Mail.Log only). No Redis/S3/SQS drivers, no file log rotation, no `.env.{APP_ENV}` cascade, no cached config.
+- OpenAPI emission is route-table minimal; schemas/request bodies live in `openapi.yaml`. Inertia is a JSON/header helper without a JS adapter.
+- Tailwind CSS is compiled at development time with the CLI and embedded into `compiled.blood`; serving requires no Node, but rebuilding CSS requires Node/npm.
+
+## Where to look next
+
+- Framework source: `vendor/laravel_bloodline/src/` (readable, type-checked Blood).
+- Warm-up demo with full feature coverage: the `demo/` directory in the Laravel Bloodline repository (Helix project tracker: auth, projects/tasks/tags/comments, Dashboard cache, queue, events, Tailwind dark mode).
+- Blood language reference: `blood guide`, `blood guide language`, `blood guide ownership`, `blood guide effects`, `blood guide std`, `blood guide traps`.
+- Repository workflow: `README.md`, `CHANGELOG.md`, and `AGENTS.md` in the Laravel Bloodline repository.
+
+You now have the full path from "Hello, world" to a tested, database-backed application with packages under `vendor/`. Happy building!

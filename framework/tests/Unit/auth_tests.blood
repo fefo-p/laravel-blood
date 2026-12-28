@@ -1,0 +1,84 @@
+namespace laravel
+
+test "auth login stores the user, rotates the session id, and survives the next request" {
+    let store: SessionStore = SessionStore.new()
+    let guest: Session = store.begin(Request.get("/"), 5)
+    assert !Auth.check(guest)
+    assert Auth.id(guest) is .None
+    let guest_cookie: Cookie = store.commit(guest, 5)
+    assert guest_cookie.value == "session-1"
+
+    let live: Session = store.begin(Request.get("/login").with_cookie("laravel_session", guest_cookie.value), 10)
+    Auth.login(mut live, 42)
+    assert Auth.check(live)
+    assert Auth.id(live) == .Some(42)
+    let c1: Cookie = store.commit(live, 10)
+    assert c1.value == "session-2"
+    assert !store.has("session-1")
+
+    let resumed: Session = store.begin(Request.get("/dashboard").with_cookie("laravel_session", c1.value), 20)
+    assert Auth.check(resumed)
+    assert Auth.id(resumed) == .Some(42)
+}
+
+test "auth logout invalidates the session and clears the user" {
+    let store: SessionStore = SessionStore.new()
+    let first: Session = store.begin(Request.get("/login"), 1)
+    Auth.login(mut first, 7)
+    let c1: Cookie = store.commit(first, 1)
+    let live: Session = store.begin(Request.get("/").with_cookie("laravel_session", c1.value), 2)
+    assert Auth.id(live) == .Some(7)
+    Auth.logout(mut live)
+    assert !Auth.check(live)
+    let c2: Cookie = store.commit(live, 2)
+    assert c2.value != c1.value
+    let after: Session = store.begin(Request.get("/").with_cookie("laravel_session", c2.value), 3)
+    assert !Auth.check(after)
+    assert Auth.id(after) is .None
+}
+
+priv fn gate_owner(user_id: u64, resource: str) -> bool {
+    user_id == 9 && resource == "post:1"
+}
+
+priv fn gate_editor(user_id: u64, _resource: str) -> bool {
+    user_id == 2
+}
+
+test "auth remember flag and gates authorize authenticated users" {
+    let store: SessionStore = SessionStore.new()
+    let s: Session = store.begin(Request.get("/login"), 1)
+    Auth.login_remember(mut s, 9)
+    assert Auth.check(s) && Auth.id(s) == .Some(9) && Auth.remembered(s)
+    let cookie: Cookie = store.commit(s, 1)
+    let resumed: Session = store.begin(Request.get("/").with_cookie("laravel_session", cookie.value), 2)
+    assert Auth.remembered(resumed) && Auth.id(resumed) == .Some(9)
+    let plain: Session = store.begin(Request.get("/login2"), 3)
+    Auth.login(mut plain, 3)
+    assert !Auth.remembered(plain)
+    Auth.logout(mut plain)
+    assert !Auth.check(plain) && !Auth.remembered(plain)
+
+    let gate: Gate = Gate.new()
+    assert !Gate.can(gate, 9, "update", "post:1")
+    Gate.define(mut gate, "update", gate_owner)
+    Gate.define(mut gate, "edit", gate_editor)
+    assert Gate.can(gate, 9, "update", "post:1")
+    assert !Gate.can(gate, 2, "update", "post:1")
+    assert Gate.can(gate, 2, "edit", "anything")
+    assert Gate.check(gate, resumed, "update", "post:1")
+    assert !Gate.check(gate, plain, "update", "post:1")
+    assert !Gate.check(gate, resumed, "missing", "post:1")
+}
+
+test "password hasher derives and verifies salted PBKDF2 hashes" {
+    let hasher: PasswordHasher = PasswordHasher.new().with_iterations(1_000)
+    let encoded: str = hasher.hash("correct horse", "fixed-salt")?
+    assert encoded.len() == 64 && encoded != "correct horse"
+    assert hasher.verify("correct horse", "fixed-salt", encoded)
+    assert !hasher.verify("wrong horse", "fixed-salt", encoded)
+    assert !hasher.verify("correct horse", "other-salt", encoded)
+    assert !hasher.verify("correct horse", "fixed-salt", "bad")
+    let slow: PasswordHasher = PasswordHasher.new()
+    assert slow.hash("a", "b")? != hasher.hash("a", "b")?
+}

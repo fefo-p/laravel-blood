@@ -1,0 +1,103 @@
+namespace laravel
+
+test "view escapes interpolation and leaves raw triple braces unescaped" {
+    let data: Input = Input.from_pairs([
+        ("name", "<Ada & Co>"),
+        ("html", "<strong>bold</strong>"),
+        ("missing_note", ""),
+    ])
+    let out: str = View.render("<h1>Hello {{ name }}</h1>{{{ html }}}[{{ unknown }}]", data)
+    assert out == "<h1>Hello &lt;Ada &amp; Co&gt;</h1><strong>bold</strong>[]"
+}
+
+test "view comments disappear and literal braces survive" {
+    let data: Input = Input.from_pairs([("x", "1")])
+    let out: str = View.render("a{{! hidden comment }}b {not a tag} c {{ x }}", data)
+    assert out == "ab {not a tag} c 1"
+}
+
+test "view conditionals support if, else, unless, and truthiness" {
+    let shown: Input = Input.from_pairs([
+        ("user", "Ada"),
+        ("zero", "0"),
+        ("flag", "false"),
+        ("off", "off"),
+        ("yes", "true"),
+    ])
+    let template: str = "{{#if user}}Hi {{ user }}{{else}}Guest{{/if}}|{{#if zero}}Z{{else}}not-zero{{/if}}|{{#unless flag}}OFF{{/unless}}|{{#if yes}}ON{{/if}}"
+    assert View.render(template, shown) == "Hi Ada|not-zero|OFF|ON"
+    assert truthy(.Some("1"))
+    assert truthy(.Some("hello"))
+    assert truthy(.Some("True"))
+    assert !truthy(.None)
+    assert !truthy(.Some(""))
+    assert !truthy(.Some("0"))
+    assert !truthy(.Some("false"))
+    assert !truthy(.Some("off"))
+    assert !truthy(.Some("no"))
+    assert !truthy(.Some("null"))
+}
+
+test "view conditionals nest and recursive rendering sees the same data" {
+    let data: Input = Input.from_pairs([
+        ("user", "Ada"),
+        ("admin", "yes"),
+        ("empty", ""),
+    ])
+    let tpl: str = "{{#if user}}[{{#if admin}}ADMIN:{{ user }}{{else}}USER:{{ user }}{{/if}}]{{/if}}{{#if empty}}bad{{else}}{{#unless admin}}no{{else}}ok{{/unless}}{{/if}}"
+    assert View.render(tpl, data) == "[ADMIN:Ada]ok"
+}
+
+test "view leaves unmatched tags and blocks as literal text" {
+    let data: Input = Input.from_pairs([("x", "1")])
+    assert View.render("open {{ x", data) == "open {{ x"
+    assert View.render("open {{{ x", data) == "open {{{ x"
+    assert View.render("a {{#if x}}no close", data) == "a no close"
+}
+
+test "view layouts inject rendered content unescaped" {
+    let data: Input = Input.from_pairs([("title", "Home & Away"), ("name", "<Ada>")])
+    let page: str = View.render("<p>{{ name }}</p>", data)
+    let layout: str = "<title>{{ title }}</title><main>{{{ content }}}</main>"
+    let out: str = View.render_layout(layout, "<p>{{ name }}</p>", data)
+    assert out == "<title>Home &amp; Away</title><main><p>&lt;Ada&gt;</p></main>"
+    assert page == "<p>&lt;Ada&gt;</p>"
+}
+
+test "view renders dotted keys from JSON-derived input" {
+    let data: Input = Input.from_json(r#"{"user":{"name":"Grace","role":"admin"}}"#)
+    let out: str = View.render("{{#if user.role}}{{ user.name }} ({{ user.role }}){{/if}}", data)
+    assert out == "Grace (admin)"
+}
+
+test "view partials render with shared data and missing partials stay empty" {
+    let data: Input = Input.from_pairs([("name", "<Ada>"), ("role", "admin")])
+    let partials: Vec<(str, str)> = [
+        ("greeting", "<b>Hello {{ name }}</b>"),
+        ("outer", "[{{> greeting }} ({{ role }})]"),
+        ("empty", ""),
+    ]
+    assert View.render_with("{{> outer }}", data, partials) == "[<b>Hello &lt;Ada&gt;</b> (admin)]"
+    assert View.render_with("a{{> missing }}b", data, partials) == "ab"
+    assert View.render_with("{{> empty }}ok", data, partials) == "ok"
+    assert View.render_sections("{{> outer }}", "{{> greeting }}", data, partials) == "[<b>Hello &lt;Ada&gt;</b> (admin)]"
+    let loop_partials: Vec<(str, str)> = [("loop", "{{> loop }}")]
+    assert View.render_with("{{> loop }}", data, loop_partials) == ""
+}
+
+test "view sections capture named blocks and expose them to layouts" {
+    let data: Input = Input.from_pairs([("name", "Ada")])
+    let partials: Vec<(str, str)> = [("badge", "<span>{{ name }}</span>")]
+    let page: str = "{{#section title}}User {{ name }}{{/section}}{{#section head}}{{> badge }}{{/section}}<p>Hello {{ name }}</p>"
+    let layout: str = "<title>{{ section.title }}</title><head>{{{ section.head }}}</head><main>{{{ content }}}</main>"
+    let out: str = View.render_sections(layout, page, data, partials)
+    assert out == "<title>User Ada</title><head><span>Ada</span></head><main><p>Hello Ada</p></main>"
+
+    let partial_layout: str = "{{> shell }}"
+    let shell_partials: Vec<(str, str)> = [
+        ("shell", "<article>{{{ content }}}</article>"),
+        ("note", "<em>{{ name }}</em>"),
+    ]
+    let simple: str = View.render_layout_with(partial_layout, "{{> note }}", data, shell_partials)
+    assert simple == "<article><em>Ada</em></article>"
+}

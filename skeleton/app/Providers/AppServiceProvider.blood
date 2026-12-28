@@ -1,0 +1,10 @@
+namespace laravel
+
+/// Registers global CORS and CSRF verification on the `web` middleware group.
+pub fn register_middleware(mut app: laravel.Application<()>, settings: AppSettings) {
+    app.middleware(laravel.Middleware.Cors(laravel.CorsConfig.permissive()))
+    app.add_group_middleware("web", laravel.Middleware.Csrf(laravel.CsrfConfig {
+        secret: settings.app_key.clone(),
+        session_cookie: settings.session_cookie.clone(),
+    }))
+}

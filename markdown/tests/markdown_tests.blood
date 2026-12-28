@@ -1,0 +1,44 @@
+namespace markdown
+
+test "markdown renders headings, paragraphs, inline formatting, links, and escapes HTML" {
+    let source: str = "# Hello **Blood**
+
+A paragraph with `inline code`, **bold**, *italic*, and [a link](https://example.com?a=1&b=2).
+
+## Configuration with `.env`
+
+<script>alert(1)</script> & raw"
+    let html: str = render(source)
+    assert html.contains("<h1 id=\"hello-blood\">Hello <strong>Blood</strong></h1>")
+    assert html.contains("<code>inline code</code>")
+    assert html.contains("<strong>bold</strong>")
+    assert html.contains("<em>italic</em>")
+    assert html.contains("<a href=\"https://example.com?a=1&amp;b=2\">a link</a>")
+    assert html.contains("<h2 id=\"configuration-with-env\">Configuration with <code>.env</code></h2>")
+    assert html.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; raw")
+    assert !html.contains("<script>")
+}
+
+test "markdown renders fenced code, lists, tables, blockquotes, and rules" {
+    let source: str = "Intro\n\n```blood\nlet x: u64 = 1\nif x < 2 { }\n```\n\n- one\n- two\n\n1. first\n2. second\n\n| Name | Value |\n| --- | --- |\n| `a` | **1** |\n\n> quoted text\n\n---"
+    let html: str = render(source)
+    assert html.contains("<p>Intro</p>")
+    assert html.contains("<pre><code>let x: u64 = 1\nif x &lt; 2 { }\n</code></pre>")
+    assert html.contains("<ul><li>one</li><li>two</li></ul>")
+    assert html.contains("<ol><li>first</li><li>second</li></ol>")
+    assert html.contains("<div class=\"table-scroll\"><table><thead><tr><th>Name</th><th>Value</th></tr></thead><tbody><tr><td><code>a</code></td><td><strong>1</strong></td></tr></tbody></table></div>")
+    assert html.contains("<blockquote><p>quoted text</p></blockquote>")
+    assert html.contains("<hr>")
+}
+
+test "document extracts the first H1 and wraps rendered markdown" {
+    let source: str = "Intro paragraph\n\n# Guide Title\n\n## Section\n\nBody text."
+    let doc: MarkdownDocument = document(source, "Fallback")
+    assert doc.title == "Guide Title"
+    assert doc.html.starts_with("<article class=\"markdown-body\">")
+    assert doc.html.ends_with("</article>")
+    assert doc.html.contains("<h1 id=\"guide-title\">Guide Title</h1>")
+    assert doc.html.contains("<h2 id=\"section\">Section</h2>")
+    assert title("# First\n# Second", "Fallback") == "First"
+    assert title("No heading", "Fallback") == "Fallback"
+}

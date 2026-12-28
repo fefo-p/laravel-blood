@@ -1,0 +1,516 @@
+namespace cli
+
+/// Installer and framework version reported by `laravel-blood -v` / `--version`.
+pub const VERSION: str = "0.20.0"
+
+/// Default public GitHub repository containing the framework source.
+pub const DEFAULT_REPO_URL: str = "https://github.com/fefo-p/laravel-blood.git"
+
+/// Error reported when the installer cannot obtain or install the framework source.
+@derive(Eq, Show)
+pub struct InstallerError {
+    pub message: str,
+}
+
+/// Parsed command-line options for the installer.
+pub struct CliOptions {
+    pub directory: Option<str>,
+    pub version: bool,
+    pub generate_key: bool,
+    pub help: bool,
+    pub error: Option<str>,
+}
+
+pub fn version_line() -> str {
+    let out: str = "laravel-blood "
+    out.push(VERSION)
+    out.push(" (Laravel Bloodline ")
+    out.push(VERSION)
+    out.push(")")
+    out
+}
+
+pub fn parse_args(args: Vec<str>) -> CliOptions {
+    let directory: Option<str> = .None
+    let version: bool = false
+    let generate_key: bool = false
+    let help: bool = false
+    let error: Option<str> = .None
+    for arg in args {
+        let token: str = arg.trim().clone()
+        if token == "-v" || token == "--version" {
+            version = true
+        } else if token == "-k" || token == "--generate-key" {
+            generate_key = true
+        } else if token == "-h" || token == "--help" {
+            help = true
+        } else if token.starts_with("-") {
+            error = .Some("unknown option `$token`")
+        } else if token.len() == 0 {
+            error = .Some("directory path cannot be empty")
+        } else if directory is .Some(_) {
+            error = .Some("unexpected extra argument `$token`")
+        } else {
+            directory = .Some(token)
+        }
+    }
+    CliOptions { directory, version, generate_key, help, error }
+}
+
+fn print_usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: laravel-blood <directory> [options]")
+    std.sys.Stdio.eprintln("Creates a new Laravel Bloodline application in <directory>.")
+    std.sys.Stdio.eprintln("Downloads the framework source for this version from GitHub.")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("Options:")
+    std.sys.Stdio.eprintln("  -v, --version       Print installer and framework version")
+    std.sys.Stdio.eprintln("  -k, --generate-key  Rotate/generate APP_KEY=base64:... in .env")
+    std.sys.Stdio.eprintln("  -h, --help          Show this help")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("Environment overrides:")
+    std.sys.Stdio.eprintln("  LARAVEL_BLOOD_REPO  Git repository URL (default: $DEFAULT_REPO_URL)")
+    std.sys.Stdio.eprintln("  LARAVEL_BLOOD_TAG   Git tag/branch to fetch (default: v$VERSION)")
+}
+
+/// Resolves the framework source repository URL (env override or default GitHub repo).
+pub fn resolve_repo_url() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("LARAVEL_BLOOD_REPO") is .Some(value) {
+        let trimmed: str = value.trim().clone()
+        if trimmed.len() > 0 {
+            return trimmed
+        }
+    }
+    DEFAULT_REPO_URL.clone()
+}
+
+/// Resolves the source tag/ref, defaulting to `v<VERSION>`.
+pub fn resolve_source_tag() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("LARAVEL_BLOOD_TAG") is .Some(value) {
+        let trimmed: str = value.trim().clone()
+        if trimmed.len() > 0 {
+            return trimmed
+        }
+    }
+    let tag: str = "v"
+    tag.push(VERSION)
+    tag
+}
+
+/// Generates a 32-byte random APP_KEY in Laravel's `base64:...` format.
+pub fn generate_key() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes: Vec<u8> = std.sys.Random.bytes(32)?
+    let encoded: str = std.enc.base64_str(bytes.view_of(), .Standard)
+    let key: str = "base64:"
+    key.push(encoded)
+    key
+}
+
+/// Reads the value of the first `APP_KEY=` line in `env_text`, if present.
+pub fn find_app_key(env_text: str) -> Option<str> {
+    for line in env_text.lines() {
+        let trimmed: str = line.trim()
+        if trimmed.starts_with("APP_KEY=") {
+            return .Some(trimmed[8..].trim().clone())
+        }
+    }
+    .None
+}
+
+/// Replaces existing `$name=` lines in `env_text` with `$name=$raw_value`, or appends one when
+/// missing. Duplicate lines for the same key are collapsed to one.
+pub fn upsert_env_value(env_text: str, name: str, raw_value: str) -> str {
+    let prefix: str = name.clone()
+    prefix.push("=")
+    let replacement: str = name.clone()
+    replacement.push("=")
+    replacement.push(raw_value)
+    let out: str = ""
+    let replaced: bool = false
+    for line in env_text.lines() {
+        let trimmed: str = line.trim()
+        if trimmed.starts_with(prefix) {
+            if !replaced {
+                out.push(replacement)
+                out.push("\n")
+                replaced = true
+            }
+        } else {
+            out.push(line)
+            out.push("\n")
+        }
+    }
+    if !replaced {
+        out.push(replacement)
+        out.push("\n")
+    }
+    out
+}
+
+/// Replaces every existing `APP_KEY=` line with `APP_KEY=$key`, or appends one when missing.
+pub fn upsert_app_key(env_text: str, key: str) -> str {
+    upsert_env_value(env_text, "APP_KEY", key)
+}
+
+/// Returns true for the generated starter placeholders that `-k` may replace without prompting.
+pub fn is_placeholder_key(value: str) -> bool {
+    let trimmed: str = value.trim().clone()
+    trimmed.len() == 0
+        || trimmed == "laravel-bloodline-dev-key-change-me"
+        || trimmed == "helix-dev-key-change-me"
+}
+
+/// Last non-empty path component of `target` (trailing slashes are ignored).
+pub fn directory_basename(target: str) -> str {
+    let trimmed: str = target.trim().clone()
+    if trimmed.len() == 0 {
+        return ""
+    }
+    let bytes: [u8] = trimmed
+    let mut_end: u64 = bytes.len()
+    while mut_end > 0 {
+        let last: u8 = bytes[mut_end - 1]
+        if last == '/' || last == '\\' {
+            mut_end -= 1
+        } else {
+            break
+        }
+    }
+    if mut_end == 0 {
+        return ""
+    }
+    let base: str = trimmed[..mut_end].clone()
+    let base_bytes: [u8] = base
+    let mut_start: u64 = base_bytes.len()
+    while mut_start > 0 {
+        let index: u64 = mut_start - 1
+        let b: u8 = base_bytes[index]
+        if b == '/' || b == '\\' {
+            break
+        }
+        mut_start = index
+    }
+    base[mut_start..base.len()].clone()
+}
+
+/// Converts a directory name into a human-friendly app name (`my-app` -> `My App`).
+pub fn humanize_app_name(raw: str) -> str {
+    let spaced: str = raw.trim().replace("-", " ").replace("_", " ")
+    let out: str = ""
+    for part in spaced.split(" ") {
+        let word: str = part.trim().clone()
+        if word.len() == 0 {
+            continue
+        }
+        if out.len() > 0 {
+            out.push(" ")
+        }
+        let bytes: [u8] = word
+        let first: u8 = bytes[0]
+        if first >= 'a' && first <= 'z' {
+            let mut_upper: u8 = first - 32
+            if mut_upper < 128 {
+                out.push_byte(mut_upper)
+            }
+            if word.len() > 1 {
+                out.push(word[1..].clone())
+            }
+        } else {
+            out.push(word)
+        }
+    }
+    let cleaned: str = out.replace("\"", "")
+    if cleaned.len() == 0 {
+        return "Laravel Bloodline App"
+    }
+    cleaned
+}
+
+/// Derives `APP_NAME` from the installation directory (falling back for `.`/`..`/root).
+pub fn app_name_for(target: str) -> str {
+    let base: str = directory_basename(target)
+    if base.len() == 0 || base == "." || base == ".." || base == "/" {
+        return "Laravel Bloodline App"
+    }
+    humanize_app_name(base)
+}
+
+/// Copies `.env.example` to `.env`, updating `APP_NAME` from the target directory name.
+pub fn prepare_env_file(target: str) -> () needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let env_path: str = std.path.join(target, ".env")
+    let example_path: str = std.path.join(target, ".env.example")
+    let example_text: str = std.sys.Fs.read_text(example_path)?
+    let app_name: str = app_name_for(target)
+    let quoted_name: str = "\""
+    quoted_name.push(app_name)
+    quoted_name.push("\"")
+    let updated: str = upsert_env_value(example_text, "APP_NAME", quoted_name)
+    std.sys.write_text(env_path, updated)?
+}
+
+pub fn is_yes(reply: str) -> bool {
+    let answer: str = reply.trim().lower()
+    answer == "y" || answer == "yes"
+}
+
+/// Shows a warning and asks on stderr/stdin whether to replace an existing APP_KEY.
+pub fn prompt_replace(current_key: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln("warning: APP_KEY already exists in .env")
+    std.sys.Stdio.eprintln("current APP_KEY: $current_key")
+    std.sys.Stdio.eprintln("Replace existing APP_KEY with a newly generated value? [y/N]")
+    let input = std.bytes.Bytes.new()
+    let n: u64 = std.sys.Stdio.read_in(mut input)?
+    if n == 0 {
+        return false
+    }
+    let reply: Option<str> = try {
+        .Some(input.to_str()?)
+    } catch {
+        _ => .None,
+    }
+    match reply {
+        .Some(text) => is_yes(text),
+        .None => false,
+    }
+}
+
+/// Writes a generated APP_KEY into the target's `.env` (creating `.env` from `.env.example`
+/// when absent). If `.env` already has a real APP_KEY, warns and asks whether to replace it.
+pub fn apply_generated_key(target: str) -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    let env_path: str = std.path.join(target, ".env")
+    let env_exists: bool = std.sys.Fs.exists(env_path)?
+    if env_exists {
+        let env_text: str = std.sys.Fs.read_text(env_path)?
+        match find_app_key(env_text) {
+            .Some(current) => {
+                if is_placeholder_key(current) {
+                    let key: str = generate_key()?
+                    let updated: str = upsert_app_key(env_text, key)
+                    std.sys.write_text(env_path, updated)?
+                    std.sys.Stdio.eprintln("generated APP_KEY in .env")
+                } else if prompt_replace(current)? {
+                    let key: str = generate_key()?
+                    let updated: str = upsert_app_key(env_text, key)
+                    std.sys.write_text(env_path, updated)?
+                    std.sys.Stdio.eprintln("replaced APP_KEY in .env")
+                } else {
+                    std.sys.Stdio.eprintln("kept existing APP_KEY in .env")
+                }
+            },
+            .None => {
+                let key: str = generate_key()?
+                let updated: str = upsert_app_key(env_text, key)
+                std.sys.write_text(env_path, updated)?
+                std.sys.Stdio.eprintln("added APP_KEY to .env")
+            },
+        }
+    } else {
+        let example_path: str = std.path.join(target, ".env.example")
+        let example_exists: bool = std.sys.Fs.exists(example_path)?
+        let base: str = if example_exists {
+            std.sys.Fs.read_text(example_path)?
+        } else {
+            ""
+        }
+        let key: str = generate_key()?
+        let updated: str = upsert_app_key(base, key)
+        std.sys.write_text(env_path, updated)?
+        std.sys.Stdio.eprintln("created .env with generated APP_KEY")
+    }
+}
+
+/// Recursively copies a file/directory tree (skipping `.git`) and returns the number of files
+/// copied.
+pub fn copy_tree(source: str, dest: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dest)?
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(source)?
+    let files: u64 = 0
+    for entry in entries {
+        let name: str = entry.name.clone()
+        if name == ".git" {
+            continue
+        }
+        let from: str = std.path.join(source, name)
+        let to: str = std.path.join(dest, name)
+        match entry.kind {
+            .File => {
+                let _ = std.sys.Fs.copy_file(from, to)?
+                files += 1
+            },
+            .Dir => {
+                files += copy_tree(from, to)?
+            },
+            .Symlink | .Other => (),
+        }
+    }
+    files
+}
+
+/// Clones the framework source at `tag` from `repo` into `dest`.
+pub fn run_git_clone(repo: str, tag: str, dest: str) -> () needs { std.sys.Process } fails { InstallerError, std.sys.IoError } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.arg(mut cmd, "clone")
+    std.sys.arg(mut cmd, "--depth")
+    std.sys.arg(mut cmd, "1")
+    std.sys.arg(mut cmd, "--branch")
+    std.sys.arg(mut cmd, tag)
+    std.sys.arg(mut cmd, repo)
+    std.sys.arg(mut cmd, dest)
+    let output: std.sys.Output = std.sys.Process.run_status(cmd)?
+    let ok: bool = match output.status {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+    if !ok {
+        let detail: str = output.stderr.trim().clone()
+        if detail.len() == 0 {
+            detail = output.stdout.trim().clone()
+        }
+        let message: str = "could not download framework source from $repo (tag $tag)"
+        if detail.len() > 0 {
+            message.push(": ")
+            message.push(detail)
+        }
+        fail InstallerError { message }
+    }
+}
+
+fn validate_source(source_root: str) -> () needs { std.sys.Fs } fails { InstallerError, std.sys.IoError } {
+    let required: Vec<str> = [
+        "skeleton/package.blood",
+        "skeleton/workspace.blood",
+        "skeleton/.env.example",
+        "framework/package.blood",
+        "framework/src/http.blood",
+        "markdown/package.blood",
+        "markdown/src/markdown.blood",
+        "docs/README.md",
+        "package.lock",
+    ]
+    for relative in required {
+        let path: str = std.path.join(source_root, relative)
+        if !std.sys.Fs.exists(path)? {
+            fail InstallerError { message: "downloaded source is missing required path `$relative`" }
+        }
+    }
+}
+
+fn cleanup_temp(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove_tree(path)?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+/// Installs the application from an already-downloaded source tree (`skeleton/`, `framework/`,
+/// `markdown/`, `docs/`, `package.lock`). Returns the number of files copied.
+pub fn install_from_source(source_root: str, target: str) -> u64 needs { std.sys.Fs } fails { InstallerError, std.sys.IoError } {
+    validate_source(source_root)?
+    let mut_count: u64 = copy_tree(std.path.join(source_root, "skeleton"), target)?
+    let framework_src: str = std.path.join(source_root, "framework/src")
+    let framework_dest: str = std.path.join(target, "vendor/laravel_bloodline/src")
+    mut_count += copy_tree(framework_src, framework_dest)?
+    let framework_dir: str = std.path.join(target, "vendor/laravel_bloodline")
+    std.sys.Fs.make_dir_all(framework_dir)?
+    let _ = std.sys.Fs.copy_file(
+        std.path.join(source_root, "framework/package.blood"),
+        std.path.join(framework_dir, "package.blood"),
+    )?
+    mut_count += 1
+    let markdown_src: str = std.path.join(source_root, "markdown/src")
+    let markdown_dest: str = std.path.join(target, "vendor/laravel_markdown/src")
+    mut_count += copy_tree(markdown_src, markdown_dest)?
+    let markdown_dir: str = std.path.join(target, "vendor/laravel_markdown")
+    std.sys.Fs.make_dir_all(markdown_dir)?
+    let _ = std.sys.Fs.copy_file(
+        std.path.join(source_root, "markdown/package.blood"),
+        std.path.join(markdown_dir, "package.blood"),
+    )?
+    mut_count += 1
+    mut_count += copy_tree(std.path.join(source_root, "docs"), std.path.join(target, "docs"))?
+    let _ = std.sys.Fs.copy_file(
+        std.path.join(source_root, "package.lock"),
+        std.path.join(target, "package.lock"),
+    )?
+    mut_count += 1
+    mut_count
+}
+
+/// Clones the configured tag from the public GitHub repository into a temporary directory and
+/// installs the app skeleton, framework, Markdown viewer, docs, and lockfile into `target`.
+pub fn install_remote(target: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InstallerError, std.sys.IoError } {
+    let repo: str = resolve_repo_url()
+    let tag: str = resolve_source_tag()
+    let parent: str = try { std.path.parent(target)? } catch { _ => "." }
+    std.sys.Fs.make_dir_all(parent)?
+    let pid: str = std.text.show(std.sys.Process.pid())
+    let temp: str = std.path.join(parent, ".laravel-blood-source-$pid")
+    if std.sys.Fs.exists(temp)? {
+        let _ = std.sys.Fs.remove_tree(temp)?
+    }
+    defer { let _ = cleanup_temp(temp) }
+    run_git_clone(repo, tag, temp)?
+    install_from_source(temp, target)?
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, std.Malformed } {
+    provide { std.sys.Host } {
+        let options: CliOptions = parse_args(std.os.args())
+        if options.error is .Some(message) {
+            std.sys.Stdio.eprintln("laravel-blood: $message")
+            print_usage()
+            return 1
+        }
+        if options.version {
+            std.sys.Stdio.eprintln(version_line())
+            return 0
+        }
+        if options.help {
+            print_usage()
+            return 0
+        }
+        let .Some(directory) = options.directory else {
+            print_usage()
+            return 1
+        }
+        let target: str = directory.trim().clone()
+        if target.len() == 0 {
+            print_usage()
+            return 1
+        }
+        if std.sys.Fs.exists(target)? {
+            let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(target)?
+            if entries.len() > 0 {
+                let env_path: str = std.path.join(target, ".env")
+                let can_update_key: bool = options.generate_key && std.sys.Fs.exists(env_path)?
+                if can_update_key {
+                    apply_generated_key(target)?
+                    return 0
+                }
+                std.sys.Stdio.eprintln("laravel-blood: target directory `$target` already exists and is not empty")
+                return 1
+            }
+        }
+        let installed: Result<u64, InstallerError> = try {
+            .Ok(install_remote(target)?)
+        } catch {
+            InstallerError { message } => .Err(InstallerError { message }),
+            _ => ?,
+        }
+        let count: u64 = match installed {
+            .Ok(files) => files,
+            .Err(error) => {
+                std.sys.Stdio.eprintln("laravel-blood: ${error.message}")
+                return 1
+            },
+        }
+        prepare_env_file(target)?
+        apply_generated_key(target)?
+        let created: str = ""
+        created.push_u64(count)
+        std.sys.Stdio.eprintln("created Laravel Bloodline app in $target ($created files)")
+        std.sys.Stdio.eprintln("next: cd $target && blood check && blood test && blood run")
+    }
+    0
+}

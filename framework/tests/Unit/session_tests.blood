@@ -1,0 +1,140 @@
+namespace laravel
+
+test "sessions start empty, persist values, and set a cookie" {
+    let store: SessionStore = SessionStore.new()
+    let s: Session = store.begin(Request.get("/"), 1000)
+    assert s.id == "session-1"
+    assert !s.has("name")
+    s.put("name", "Ada")
+    let cookie: Cookie = store.commit(s, 1000)
+    assert cookie.name == "laravel_session"
+    assert cookie.value == "session-1"
+    assert cookie.max_age == .Some(86_400)
+    assert cookie.http_only
+    assert store.len() == 1
+    assert store.has("session-1")
+
+    let resumed: Session = store.begin(Request.get("/").with_cookie("laravel_session", "session-1"), 2000)
+    assert resumed.id == "session-1"
+    assert resumed.get("name") == .Some("Ada")
+    assert resumed.has("name")
+}
+
+test "flash data is readable on exactly the next request" {
+    let store: SessionStore = SessionStore.new()
+    let first: Session = store.begin(Request.get("/create"), 100)
+    first.flash("status", "Post created")
+    let cookie: Cookie = store.commit(first, 100)
+    assert cookie.value == "session-1"
+
+    let second: Session = store.begin(Request.get("/posts").with_cookie("laravel_session", cookie.value), 200)
+    assert second.get("status") == .Some("Post created")
+    assert second.flash_value("status") == .Some("Post created")
+    assert second.pull("status") == .Some("Post created")
+    assert second.get("status") is .None
+    let cookie2: Cookie = store.commit(second, 200)
+
+    let third: Session = store.begin(Request.get("/posts").with_cookie("laravel_session", cookie2.value), 300)
+    assert third.get("status") is .None
+    assert third.flash_value("status") is .None
+}
+
+test "forget and pull remove persistent values and queued flash" {
+    let store: SessionStore = SessionStore.new()
+    let s: Session = store.begin(Request.get("/"), 1)
+    s.put("a", "1")
+    s.put("b", "2")
+    s.flash("notice", "queued")
+    s.forget("notice")
+    s.forget("a")
+    assert s.get("a") is .None
+    assert s.pull("b") == .Some("2")
+    assert s.get("b") is .None
+    let cookie: Cookie = store.commit(s, 1)
+    let next: Session = store.begin(Request.get("/").with_cookie("laravel_session", cookie.value), 2)
+    assert next.get("notice") is .None
+    assert next.get("b") is .None
+}
+
+test "regenerate rotates the identifier while keeping values" {
+    let store: SessionStore = SessionStore.new()
+    let first: Session = store.begin(Request.get("/login"), 10)
+    first.put("user", "42")
+    let c1: Cookie = store.commit(first, 10)
+    assert c1.value == "session-1"
+
+    let second: Session = store.begin(Request.get("/login").with_cookie("laravel_session", c1.value), 20)
+    second.regenerate()
+    let c2: Cookie = store.commit(second, 20)
+    assert c2.value == "session-2"
+    assert !store.has("session-1")
+    assert store.has("session-2")
+
+    let third: Session = store.begin(Request.get("/").with_cookie("laravel_session", c2.value), 30)
+    assert third.get("user") == .Some("42")
+    let stale: Session = store.begin(Request.get("/").with_cookie("laravel_session", c1.value), 30)
+    assert stale.id == "session-3"
+    assert stale.get("user") is .None
+}
+
+test "invalidate clears data and rotates the identifier" {
+    let store: SessionStore = SessionStore.new()
+    let s: Session = store.begin(Request.get("/"), 5)
+    s.put("role", "admin")
+    s.flash("old", "flash")
+    let c1: Cookie = store.commit(s, 5)
+    let live: Session = store.begin(Request.get("/logout").with_cookie("laravel_session", c1.value), 6)
+    assert live.get("old") == .Some("flash")
+    live.invalidate()
+    let c2: Cookie = store.commit(live, 6)
+    assert c2.value == "session-2"
+    assert !store.has("session-1")
+    assert store.has("session-2")
+    let after: Session = store.begin(Request.get("/").with_cookie("laravel_session", c2.value), 7)
+    assert after.get("role") is .None
+    assert after.get("old") is .None
+}
+
+test "sessions expire after the configured idle timeout and gc reclaims them" {
+    let store: SessionStore = SessionStore.new()
+    store.ttl_ms = 1000
+    let s: Session = store.begin(Request.get("/"), 100)
+    s.put("k", "v")
+    let c: Cookie = store.commit(s, 100)
+    assert c.max_age == .Some(1)
+    let still: Session = store.begin(Request.get("/").with_cookie("laravel_session", c.value), 1000)
+    assert still.get("k") == .Some("v")
+    let _ = store.commit(still, 1000)
+    let expired: Session = store.begin(Request.get("/").with_cookie("laravel_session", c.value), 2001)
+    assert expired.id != c.value
+    assert expired.get("k") is .None
+    assert store.gc(2001) == 1
+    assert store.len() == 0
+}
+
+test "cookie attributes can be configured and previous URL helpers work" {
+    let store: SessionStore = SessionStore.new()
+    store.cookie_name = "app_session"
+    store.cookie_secure = true
+    store.same_site = "Strict"
+    let s: Session = store.begin(Request.get("/"), 1)
+    s.flash_previous_url("/posts/create?draft=1")
+    s.flash("ok", "yes")
+    let c: Cookie = store.commit(s, 1)
+    assert c.name == "app_session"
+    assert c.secure
+    assert c.same_site == "Strict"
+    let next: Session = store.begin(Request.get("/posts/create").with_cookie("app_session", c.value), 2)
+    assert next.previous_url() == .Some("/posts/create?draft=1")
+    assert next.get("ok") == .Some("yes")
+}
+
+test "destroy removes one session immediately" {
+    let store: SessionStore = SessionStore.new()
+    let s: Session = store.begin(Request.get("/"), 1)
+    s.put("x", "1")
+    let c: Cookie = store.commit(s, 1)
+    assert store.destroy(c.value)
+    assert !store.destroy("missing")
+    assert store.len() == 0
+}

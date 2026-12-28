@@ -1,0 +1,256 @@
+/// Server-side sessions with single-request flash data and a storage-agnostic `SessionStore`
+/// value. Time is supplied by the caller, so session behaviour is deterministic and testable.
+/// `SessionStore.new()` uses sequential ids for pure unit tests; `SessionStore.new_secure(secret)`
+/// (used by `Sessions.Memory` with a CSPRNG seed, and by `Sessions.Database`) derives unpredictable
+/// identifiers with HMAC-SHA256. The in-memory driver is per-process; `Sessions.Database` stores
+/// sessions in SQL for multi-process deployments.
+namespace laravel
+
+priv struct SessionRecord {
+    priv values: Map<str, str>,
+    priv flash: Map<str, str>,
+    priv last_seen_ms: u64,
+}
+
+/// A live session for one request: persistent values, flash data from the previous request
+/// (`flash_now`), and flash data queued for the next request (`flash_next`).
+pub struct Session {
+    pub id: str,
+    pub values: Map<str, str>,
+    pub flash_now: Map<str, str>,
+    pub flash_next: Map<str, str>,
+    priv regenerate: bool = false,
+    priv invalidate: bool = false,
+}
+
+
+/// Builds a session from decoded storage parts (used by database-backed session layers).
+pub fn Session.from_parts(id: str, values: Map<str, str>, flash_now: Map<str, str>) -> Session {
+    Session {
+        id: id.clone(),
+        values: values.clone(),
+        flash_now: flash_now.clone(),
+        flash_next: Map.new<str, str>(),
+        regenerate: false,
+        invalidate: false,
+    }
+}
+
+/// Whether committing this session should mint a new identifier (regenerate or invalidate).
+pub fn Session.rotates_id(session: Session) -> bool {
+    session.regenerate || session.invalidate
+}
+
+/// In-memory session storage keyed by session identifier.
+pub struct SessionStore {
+    priv sessions: Map<str, SessionRecord>,
+    priv next_id: u64 = 1,
+    priv id_secret: str = "",
+    pub cookie_name: str = "laravel_session",
+    pub ttl_ms: u64 = 86_400_000,
+    pub cookie_secure: bool = false,
+    pub same_site: str = "Lax",
+}
+
+/// Creates an empty session store with a one-day idle timeout and the `laravel_session` cookie.
+/// The plain value store uses sequential ids for deterministic tests; use [[SessionStore.new_secure]]
+/// (or the `Sessions.Memory` service layer) for CSPRNG-derived identifiers.
+pub fn SessionStore.new() -> SessionStore {
+    SessionStore { sessions: Map.new<str, SessionRecord>() }
+}
+
+/// Creates an empty session store whose ids are derived with HMAC-SHA256 from `secret` and a
+/// per-store counter. `Sessions.Memory` seeds `secret` from the OS CSPRNG at boot; the pure store
+/// accepts a caller-supplied secret so tests remain deterministic.
+pub fn SessionStore.new_secure(secret: str) -> SessionStore {
+    SessionStore { sessions: Map.new<str, SessionRecord>(), id_secret: secret.clone() }
+}
+
+/// Derives one unpredictable base64url session identifier from `secret` and `counter`.
+pub fn SessionStore.derive_id(secret: str, counter: u64) -> str {
+    let counter_text: str = ""
+    counter_text.push_u64(counter)
+    let mac: [u8; 32] = std.crypto.hmac_sha256(std.bytes.of_str(secret), std.bytes.of_str(counter_text))
+    std.enc.base64_str(mac, .UrlNoPad)
+}
+
+/// Number of stored sessions.
+pub fn SessionStore.len(store: SessionStore) -> u64 {
+    store.sessions.len()
+}
+
+/// Starts (or resumes) the session identified by the request's session cookie. Expired sessions
+/// are treated as new. `now_ms` is the current time in milliseconds since the Unix epoch.
+pub fn SessionStore.begin(store: SessionStore, req: Request, now_ms: u64) -> Session {
+    let .Some(cookie_id) = req.cookie(store.cookie_name) else {
+        return new_session(store)
+    }
+    let .Some(record) = store.sessions.lookup(cookie_id) else {
+        return new_session(store)
+    }
+    if now_ms > record.last_seen_ms && now_ms - record.last_seen_ms > store.ttl_ms {
+        return new_session(store)
+    }
+    Session {
+        id: cookie_id.clone(),
+        values: record.values.clone(),
+        flash_now: record.flash.clone(),
+        flash_next: Map.new<str, str>(),
+        regenerate: false,
+        invalidate: false,
+    }
+}
+
+priv fn new_session(store: SessionStore) -> Session {
+    let id: str = session_id(store)
+    Session {
+        id,
+        values: Map.new<str, str>(),
+        flash_now: Map.new<str, str>(),
+        flash_next: Map.new<str, str>(),
+        regenerate: false,
+        invalidate: false,
+    }
+}
+
+priv fn session_id(store: SessionStore) -> str {
+    if store.id_secret.len() > 0 {
+        return SessionStore.derive_id(store.id_secret, store.next_id)
+    }
+    let id: str = "session-"
+    id.push_u64(store.next_id)
+    id
+}
+
+/// Persists the session and returns the `Set-Cookie` describing its (possibly rotated) identifier.
+/// Flash data queued with [[Session.flash]] becomes `flash_now` on the next request.
+pub fn SessionStore.commit(mut store: SessionStore, session: Session, now_ms: u64) -> Cookie {
+    let old_id: str = session.id.clone()
+    if session.invalidate || session.regenerate || !store.sessions.contains(old_id.clone()) {
+        let new_id: str = session_id(store)
+        store.next_id += 1
+        let _ = store.sessions.remove(old_id.clone())
+        let record: SessionRecord = SessionRecord {
+            values: session.values.clone(),
+            flash: session.flash_next.clone(),
+            last_seen_ms: now_ms,
+        }
+        store.sessions.insert(new_id.clone(), record)
+        return cookie_for(store, new_id)
+    }
+    let record: SessionRecord = SessionRecord {
+        values: session.values.clone(),
+        flash: session.flash_next.clone(),
+        last_seen_ms: now_ms,
+    }
+    store.sessions.insert(old_id.clone(), record)
+    cookie_for(store, old_id)
+}
+
+priv fn cookie_for(store: SessionStore, id: str) -> Cookie {
+    let ttl_secs: u64 = store.ttl_ms / 1000
+    let c: Cookie = Cookie.new(store.cookie_name, id).max_age(ttl_secs).same_site(store.same_site)
+    if store.cookie_secure {
+        c.secure()
+    } else {
+        c
+    }
+}
+
+/// Returns a stored session identifier as a value only while it exists; useful for logout checks.
+pub fn SessionStore.has(store: SessionStore, id: str) -> bool {
+    store.sessions.contains(id)
+}
+
+/// Removes a session immediately (for example after an administrative logout).
+pub fn SessionStore.destroy(mut store: SessionStore, id: str) -> bool {
+    match store.sessions.remove(id) {
+        .Some(_) => true,
+        .None => false,
+    }
+}
+
+/// Removes sessions idle for longer than `ttl_ms` and returns how many were dropped.
+pub fn SessionStore.gc(mut store: SessionStore, now_ms: u64) -> u64 {
+    let expired: Vec<str> = []
+    for key in store.sessions.keys_view() {
+        let .Some(record) = store.sessions.lookup(key) else { continue }
+        if now_ms > record.last_seen_ms && now_ms - record.last_seen_ms > store.ttl_ms {
+            expired.push(key.clone())
+        }
+    }
+    let removed: u64 = 0
+    for key in expired {
+        let _ = store.sessions.remove(key)
+        removed += 1
+    }
+    removed
+}
+
+/// Returns a persistent session value, falling back to flash data available on this request.
+pub fn Session.get(session: Session, key: str) -> Option<str> {
+    match session.values.lookup(key) {
+        .Some(value) => .Some(value),
+        .None => session.flash_now.lookup(key),
+    }
+}
+
+/// Whether `key` exists in persistent values or current flash data.
+pub fn Session.has(session: Session, key: str) -> bool {
+    session.values.contains(key) || session.flash_now.contains(key)
+}
+
+/// Stores a persistent value.
+pub fn Session.put(mut session: Session, key: str, value: str) {
+    session.values.insert(key.clone(), value.clone())
+}
+
+/// Queues a flash value for the next request only.
+pub fn Session.flash(mut session: Session, key: str, value: str) {
+    session.flash_next.insert(key.clone(), value.clone())
+}
+
+/// Reads flash data available on this request.
+pub fn Session.flash_value(session: Session, key: str) -> Option<str> {
+    session.flash_now.lookup(key)
+}
+
+/// Removes `key` from persistent values and both flash bags.
+pub fn Session.forget(mut session: Session, key: str) {
+    let _ = session.values.remove(key.clone())
+    let _ = session.flash_now.remove(key.clone())
+    let _ = session.flash_next.remove(key.clone())
+}
+
+/// Reads and removes `key` from the current request's view of the session.
+pub fn Session.pull(mut session: Session, key: str) -> Option<str> {
+    if session.values.lookup(key) is .Some(value) {
+        let _ = session.values.remove(key.clone())
+        return .Some(value)
+    }
+    session.flash_now.remove(key.clone())
+}
+
+/// Returns the migration flash value `_previous.url` when present.
+pub fn Session.previous_url(session: Session) -> Option<str> {
+    session.flash_now.lookup("_previous.url")
+}
+
+/// Queues `_previous.url` so a redirect target can prefill a form on the next request.
+pub fn Session.flash_previous_url(mut session: Session, url: str) {
+    session.flash_next.insert("_previous.url", url.clone())
+}
+
+/// Marks the session for identifier rotation on commit (call after login or privilege change).
+pub fn Session.regenerate(mut session: Session) {
+    session.regenerate = true
+}
+
+/// Clears all data and rotates the identifier on commit (call on logout).
+pub fn Session.invalidate(mut session: Session) {
+    session.values.clear()
+    session.flash_now.clear()
+    session.flash_next.clear()
+    session.regenerate = true
+    session.invalidate = true
+}

@@ -1,0 +1,550 @@
+/// Request-facing service layers: `Sessions` wraps [[SessionStore]] (memory or SQL-backed),
+/// `CacheStore` wraps [[Cache]] (memory or SQL-backed), and `Mail` wraps [[Mailer]] behind
+/// services so handlers reach them through `needs { ... }` instead of carrying shared state.
+/// Time is supplied by the caller, keeping behaviour deterministic in tests.
+namespace laravel
+
+/// Server-side sessions shared across requests. Configure the cookie name/lifetime once at boot
+/// (for example from app settings) with `Sessions.configure`, then call `begin`/`commit` per
+/// request. Ops fail `sql.Error` so database-backed layers can propagate storage failures.
+pub service Sessions default Sessions.Memory {
+    fn configure(cookie_name: str, ttl_ms: u64, cookie_secure: bool, same_site: str) fails { sql.Error }
+    fn begin(req: Request, now_ms: u64) -> Session fails { sql.Error }
+    fn commit(session: Session, now_ms: u64) -> Cookie fails { sql.Error }
+    fn has(id: str) -> bool fails { sql.Error }
+    fn destroy(id: str) -> bool fails { sql.Error }
+    fn gc(now_ms: u64) -> u64 fails { sql.Error }
+    fn len() -> u64 fails { sql.Error }
+}
+
+/// Creates a 32-byte random secret from `std.sys.Random` as hex.
+priv fn random_secret() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes: Vec<u8> = std.sys.Random.bytes(32)?
+    std.enc.hex_str(bytes.view_of())
+}
+
+/// Creates a shared, CSPRNG-seeded session store for `Sessions.Memory`.
+priv fn secure_session_store() -> std.sync.Shared<std.sync.Mutex<SessionStore>> needs { std.sys.Random } fails { std.os.Errno } {
+    let secret: str = random_secret()?
+    let store: SessionStore = SessionStore.new_secure(secret)
+    std.sync.Shared.new_mutex<SessionStore>(store)
+}
+
+/// In-memory session store behind `Sessions`. Session ids are derived with HMAC-SHA256 from a
+/// per-process CSPRNG secret, so they are unpredictable and change on every restart.
+pub layer Sessions.Memory: Sessions needs { std.sys.Random } fails { std.os.Errno } {
+    let store: std.sync.Shared<std.sync.Mutex<SessionStore>> = secure_session_store()?
+
+    fn configure(cookie_name: str, ttl_ms: u64, cookie_secure: bool, same_site: str) {
+        std.sync.Shared.with_mutex<SessionStore, ()>(store, |mut data: SessionStore| -> () {
+            data.cookie_name = cookie_name.clone()
+            data.ttl_ms = ttl_ms
+            data.cookie_secure = cookie_secure
+            data.same_site = same_site.clone()
+        })
+    }
+
+    fn begin(req: Request, now_ms: u64) -> Session {
+        std.sync.Shared.with_mutex<SessionStore, Session>(store, |mut data: SessionStore| -> Session {
+            data.begin(req.clone(), now_ms).clone()
+        })
+    }
+
+    fn commit(session: Session, now_ms: u64) -> Cookie {
+        std.sync.Shared.with_mutex<SessionStore, Cookie>(store, |mut data: SessionStore| -> Cookie {
+            data.commit(session.clone(), now_ms).clone()
+        })
+    }
+
+    fn has(id: str) -> bool {
+        std.sync.Shared.with_mutex<SessionStore, bool>(store, |mut data: SessionStore| -> bool {
+            data.has(id.clone())
+        })
+    }
+
+    fn destroy(id: str) -> bool {
+        std.sync.Shared.with_mutex<SessionStore, bool>(store, |mut data: SessionStore| -> bool {
+            data.destroy(id.clone())
+        })
+    }
+
+    fn gc(now_ms: u64) -> u64 {
+        std.sync.Shared.with_mutex<SessionStore, u64>(store, |mut data: SessionStore| -> u64 {
+            data.gc(now_ms)
+        })
+    }
+
+    fn len() -> u64 {
+        std.sync.Shared.with_mutex<SessionStore, u64>(store, |mut data: SessionStore| -> u64 {
+            data.len()
+        })
+    }
+}
+
+/// Database session table migration. Uses reserved version `900001` so it can coexist with
+/// application migrations; `Sessions.Database` applies it at boot, or apps can pass
+/// `session_migrations()` to their own `Migrator.up`.
+pub fn session_migrations() -> Vec<Migration> {
+    [Migration.new(900001, "laravel_create_sessions").create_table("sessions", |mut t: TableBuilder| {
+        t.id()
+        t.string("session_id", max: 128, unique: true)
+        t.text("values_json")
+        t.text("flash_json")
+        t.big_integer("last_seen_ms")
+    })]
+}
+
+priv fn boot_session_database() -> u64 needs { sql.Db } fails { sql.Error } {
+    let applied: u64 = Migrator.up(session_migrations())?
+    applied
+}
+
+@derive(Eq, Show)
+priv struct SessionConfig {
+    priv cookie_name: str = "laravel_session",
+    priv ttl_ms: u64 = 86_400_000,
+    priv cookie_secure: bool = false,
+    priv same_site: str = "Lax",
+}
+
+priv fn session_config_shared() -> std.sync.Shared<std.sync.Mutex<SessionConfig>> {
+    std.sync.Shared.new_mutex<SessionConfig>(SessionConfig {})
+}
+
+priv fn session_counter_shared() -> std.sync.Shared<std.sync.Mutex<u64>> {
+    std.sync.Shared.new_mutex<u64>(1)
+}
+
+priv fn read_session_config(shared: std.sync.Shared<std.sync.Mutex<SessionConfig>>) -> SessionConfig {
+    std.sync.Shared.with_mutex<SessionConfig, SessionConfig>(shared, |mut data: SessionConfig| -> SessionConfig {
+        data.clone()
+    })
+}
+
+priv fn next_session_id(secret: str, counter: std.sync.Shared<std.sync.Mutex<u64>>) -> str {
+    let current: u64 = std.sync.Shared.with_mutex<u64, u64>(counter, |mut data: u64| -> u64 {
+        let n: u64 = data
+        data += 1
+        n
+    })
+    SessionStore.derive_id(secret, current)
+}
+
+priv fn fresh_database_session_id(secret: str, counter: std.sync.Shared<std.sync.Mutex<u64>>) -> str needs { sql.Db } fails { sql.Error } {
+    let attempts: u64 = 0
+    while attempts < 8 {
+        let candidate: str = next_session_id(secret, counter)
+        let found: Option<i64> = sql.scalar_opt<i64>(
+            "SELECT 1 FROM sessions WHERE session_id = ? LIMIT 1",
+            [sql.text(candidate)],
+        )?
+        if found is .None { return candidate }
+        attempts += 1
+    }
+    next_session_id(secret, counter)
+}
+
+priv fn cookie_from_config(cfg: SessionConfig, id: str) -> Cookie {
+    let ttl_secs: u64 = cfg.ttl_ms / 1000
+    let c: Cookie = Cookie.new(cfg.cookie_name, id).max_age(ttl_secs).same_site(cfg.same_site)
+    if cfg.cookie_secure {
+        c.secure()
+    } else {
+        c
+    }
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct DatabaseSessionRow {
+    priv session_id: str,
+    priv values_json: str,
+    priv flash_json: str,
+    priv last_seen_ms: i64,
+}
+
+priv fn decode_session_map(text: str) -> Map<str, str> {
+    let parsed: Option<Map<str, str>> = try {
+        .Some(std.json.decode<Map<str, str>>(text)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    parsed ?? Map.new<str, str>()
+}
+
+priv fn sql_i64(value: u64) -> i64 {
+    if value > std.i64.MAX.to_u64() {
+        std.i64.MAX
+    } else {
+        value.to_i64()
+    }
+}
+
+/// SQL-backed sessions stored as JSON maps in the `sessions` table. The layer applies
+/// `session_migrations()` at boot and derives unpredictable session ids from a CSPRNG secret.
+pub layer Sessions.Database: Sessions needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let booted: u64 = boot_session_database()?
+    let secret: str = random_secret()?
+    let config: std.sync.Shared<std.sync.Mutex<SessionConfig>> = session_config_shared()
+    let counter: std.sync.Shared<std.sync.Mutex<u64>> = session_counter_shared()
+
+    fn configure(cookie_name: str, ttl_ms: u64, cookie_secure: bool, same_site: str) {
+        std.sync.Shared.with_mutex<SessionConfig, ()>(config, |mut data: SessionConfig| -> () {
+            data.cookie_name = cookie_name.clone()
+            data.ttl_ms = ttl_ms
+            data.cookie_secure = cookie_secure
+            data.same_site = same_site.clone()
+        })
+    }
+
+    fn begin(req: Request, now_ms: u64) -> Session fails { sql.Error } {
+        let cfg: SessionConfig = read_session_config(config)
+        let .Some(cookie_id) = req.cookie(cfg.cookie_name) else {
+            let id: str = fresh_database_session_id(secret, counter)?
+            return Session.from_parts(id, Map.new<str, str>(), Map.new<str, str>())
+        }
+        let found: Option<DatabaseSessionRow> = sql.query_opt<DatabaseSessionRow>(
+            "SELECT session_id, values_json, flash_json, last_seen_ms FROM sessions WHERE session_id = ? LIMIT 1",
+            [sql.text(cookie_id)],
+        )?
+        let .Some(row) = found else {
+            let id: str = fresh_database_session_id(secret, counter)?
+            return Session.from_parts(id, Map.new<str, str>(), Map.new<str, str>())
+        }
+        let last: u64 = if row.last_seen_ms < 0 { 0 } else { row.last_seen_ms.to_u64() }
+        if now_ms > last && now_ms - last > cfg.ttl_ms {
+            let id: str = fresh_database_session_id(secret, counter)?
+            return Session.from_parts(id, Map.new<str, str>(), Map.new<str, str>())
+        }
+        let values: Map<str, str> = decode_session_map(row.values_json)
+        let flash: Map<str, str> = decode_session_map(row.flash_json)
+        Session.from_parts(row.session_id, values, flash)
+    }
+
+    fn commit(session: Session, now_ms: u64) -> Cookie fails { sql.Error } {
+        let cfg: SessionConfig = read_session_config(config)
+        let old_id: str = session.id.clone()
+        let id: str = if session.rotates_id() {
+            fresh_database_session_id(secret, counter)?
+        } else {
+            old_id.clone()
+        }
+        if id != old_id {
+            let _ = sql.exec("DELETE FROM sessions WHERE session_id = ?", [sql.text(old_id)])?
+        }
+        let _ = sql.exec("DELETE FROM sessions WHERE session_id = ?", [sql.text(id)])?
+        let values_json: str = std.json.encode(session.values)
+        let flash_json: str = std.json.encode(session.flash_next)
+        let _ = sql.exec(
+            "INSERT INTO sessions (session_id, values_json, flash_json, last_seen_ms) VALUES (?, ?, ?, ?)",
+            [sql.text(id), sql.text(values_json), sql.text(flash_json), sql.int(sql_i64(now_ms))],
+        )?
+        cookie_from_config(cfg, id)
+    }
+
+    fn has(id: str) -> bool fails { sql.Error } {
+        let found: Option<i64> = sql.scalar_opt<i64>(
+            "SELECT 1 FROM sessions WHERE session_id = ? LIMIT 1",
+            [sql.text(id)],
+        )?
+        found is .Some(_)
+    }
+
+    fn destroy(id: str) -> bool fails { sql.Error } {
+        let changed: i64 = sql.exec("DELETE FROM sessions WHERE session_id = ?", [sql.text(id)])?
+        changed > 0
+    }
+
+    fn gc(now_ms: u64) -> u64 fails { sql.Error } {
+        let cfg: SessionConfig = read_session_config(config)
+        if now_ms <= cfg.ttl_ms { return 0 }
+        let threshold: u64 = now_ms - cfg.ttl_ms
+        let changed: i64 = sql.exec(
+            "DELETE FROM sessions WHERE last_seen_ms < ?",
+            [sql.int(sql_i64(threshold))],
+        )?
+        changed.to_u64()
+    }
+
+    fn len() -> u64 fails { sql.Error } {
+        let total: i64 = sql.scalar<i64>("SELECT count(*) FROM sessions", [])?
+        total.to_u64()
+    }
+}
+
+/// In-process string cache shared across requests. Time is supplied as `now_ms`.
+pub service CacheStore default CacheStore.Memory {
+    fn put(key: str, value: str, ttl_ms: Option<u64>, now_ms: u64) fails { sql.Error }
+    fn forever(key: str, value: str) fails { sql.Error }
+    fn get(key: str, now_ms: u64) -> Option<str> fails { sql.Error }
+    fn has(key: str, now_ms: u64) -> bool fails { sql.Error }
+    fn forget(key: str) -> bool fails { sql.Error }
+    fn flush() fails { sql.Error }
+    fn len() -> u64 fails { sql.Error }
+    fn gc(now_ms: u64) -> u64 fails { sql.Error }
+    fn increment(key: str, delta: i64, now_ms: u64) -> i64 fails { sql.Error }
+}
+
+/// In-memory cache layer behind `CacheStore`.
+pub layer CacheStore.Memory: CacheStore {
+    let cache: std.sync.Shared<std.sync.Mutex<Cache>> = std.sync.Shared.new_mutex<Cache>(Cache.new())
+
+    fn put(key: str, value: str, ttl_ms: Option<u64>, now_ms: u64) {
+        std.sync.Shared.with_mutex<Cache, ()>(cache, |mut data: Cache| -> () {
+            data.put(key.clone(), value.clone(), ttl_ms, now_ms)
+        })
+    }
+
+    fn forever(key: str, value: str) {
+        std.sync.Shared.with_mutex<Cache, ()>(cache, |mut data: Cache| -> () {
+            data.forever(key.clone(), value.clone())
+        })
+    }
+
+    fn get(key: str, now_ms: u64) -> Option<str> {
+        std.sync.Shared.with_mutex<Cache, Option<str>>(cache, |mut data: Cache| -> Option<str> {
+            data.get(key.clone(), now_ms)
+        })
+    }
+
+    fn has(key: str, now_ms: u64) -> bool {
+        std.sync.Shared.with_mutex<Cache, bool>(cache, |mut data: Cache| -> bool {
+            data.has(key.clone(), now_ms)
+        })
+    }
+
+    fn forget(key: str) -> bool {
+        std.sync.Shared.with_mutex<Cache, bool>(cache, |mut data: Cache| -> bool {
+            data.forget(key.clone())
+        })
+    }
+
+    fn flush() {
+        std.sync.Shared.with_mutex<Cache, ()>(cache, |mut data: Cache| -> () {
+            data.flush()
+        })
+    }
+
+    fn len() -> u64 {
+        std.sync.Shared.with_mutex<Cache, u64>(cache, |mut data: Cache| -> u64 {
+            data.len()
+        })
+    }
+
+    fn gc(now_ms: u64) -> u64 {
+        std.sync.Shared.with_mutex<Cache, u64>(cache, |mut data: Cache| -> u64 {
+            data.gc(now_ms)
+        })
+    }
+
+    fn increment(key: str, delta: i64, now_ms: u64) -> i64 {
+        std.sync.Shared.with_mutex<Cache, i64>(cache, |mut data: Cache| -> i64 {
+            data.increment(key.clone(), delta, now_ms)
+        })
+    }
+}
+
+/// Cache table migration. Uses reserved version `900002`; `CacheStore.Database` applies it at
+/// boot, or apps can pass `cache_migrations()` to their own `Migrator.up`.
+pub fn cache_migrations() -> Vec<Migration> {
+    [Migration.new(900002, "laravel_create_cache_entries").create_table("cache_entries", |mut t: TableBuilder| {
+        t.id()
+        t.string("cache_key", max: 255, unique: true)
+        t.text("value")
+        t.big_integer("expires_at_ms", nullable: true)
+    })]
+}
+
+priv fn boot_cache_database() -> u64 needs { sql.Db } fails { sql.Error } {
+    let applied: u64 = Migrator.up(cache_migrations())?
+    applied
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct DatabaseCacheRow {
+    priv value: str,
+    priv expires_at_ms: Option<i64>,
+}
+
+priv fn cache_expired(expires_at_ms: Option<i64>, now_ms: u64) -> bool {
+    match expires_at_ms {
+        .Some(expires) => {
+            if expires < 0 {
+                true
+            } else {
+                now_ms >= expires.to_u64()
+            }
+        },
+        .None => false,
+    }
+}
+
+priv fn cache_expiry_value(ttl_ms: Option<u64>, now_ms: u64) -> sql.Val {
+    match ttl_ms {
+        .Some(ms) => {
+            let expires: u64 = if now_ms > std.u64.MAX - ms { std.u64.MAX } else { now_ms + ms }
+            sql.int(sql_i64(expires))
+        },
+        .None => sql.null(),
+    }
+}
+
+priv fn database_cache_get(key: str, now_ms: u64) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let found: Option<DatabaseCacheRow> = sql.query_opt<DatabaseCacheRow>(
+        "SELECT value, expires_at_ms FROM cache_entries WHERE cache_key = ? LIMIT 1",
+        [sql.text(key)],
+    )?
+    let .Some(row) = found else { return .None }
+    if cache_expired(row.expires_at_ms, now_ms) {
+        let _ = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(key)])?
+        return .None
+    }
+    .Some(row.value)
+}
+
+/// SQL-backed cache stored in the `cache_entries` table. Expiry is an epoch-millisecond column.
+pub layer CacheStore.Database: CacheStore needs { sql.Db } fails { sql.Error } {
+    let booted: u64 = boot_cache_database()?
+
+    fn put(key: str, value: str, ttl_ms: Option<u64>, now_ms: u64) fails { sql.Error } {
+        let _ = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(key)])?
+        let expires: sql.Val = cache_expiry_value(ttl_ms, now_ms)
+        let _ = sql.exec(
+            "INSERT INTO cache_entries (cache_key, value, expires_at_ms) VALUES (?, ?, ?)",
+            [sql.text(key), sql.text(value), expires],
+        )?
+    }
+
+    fn forever(key: str, value: str) fails { sql.Error } {
+        let _ = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(key)])?
+        let _ = sql.exec(
+            "INSERT INTO cache_entries (cache_key, value, expires_at_ms) VALUES (?, ?, ?)",
+            [sql.text(key), sql.text(value), sql.null()],
+        )?
+    }
+
+    fn get(key: str, now_ms: u64) -> Option<str> fails { sql.Error } {
+        database_cache_get(key, now_ms)?
+    }
+
+    fn has(key: str, now_ms: u64) -> bool fails { sql.Error } {
+        database_cache_get(key, now_ms)? is .Some(_)
+    }
+
+    fn forget(key: str) -> bool fails { sql.Error } {
+        let changed: i64 = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(key)])?
+        changed > 0
+    }
+
+    fn flush() fails { sql.Error } {
+        let _ = sql.exec("DELETE FROM cache_entries", [])?
+    }
+
+    fn len() -> u64 fails { sql.Error } {
+        let total: i64 = sql.scalar<i64>("SELECT count(*) FROM cache_entries", [])?
+        total.to_u64()
+    }
+
+    fn gc(now_ms: u64) -> u64 fails { sql.Error } {
+        let changed: i64 = sql.exec(
+            "DELETE FROM cache_entries WHERE expires_at_ms IS NOT NULL AND expires_at_ms <= ?",
+            [sql.int(sql_i64(now_ms))],
+        )?
+        changed.to_u64()
+    }
+
+    fn increment(key: str, delta: i64, now_ms: u64) -> i64 fails { sql.Error } {
+        let found: Option<DatabaseCacheRow> = sql.query_opt<DatabaseCacheRow>(
+            "SELECT value, expires_at_ms FROM cache_entries WHERE cache_key = ? LIMIT 1",
+            [sql.text(key)],
+        )?
+        let current: i64 = 0
+        let expiry: Option<i64> = .None
+        match found {
+            .Some(row) => {
+                if !cache_expired(row.expires_at_ms, now_ms) {
+                    current = std.num.parse_i64(row.value.trim()) catch { _ => 0 }
+                    expiry = row.expires_at_ms
+                }
+            },
+            .None => (),
+        }
+        let next: i64 = current + delta
+        let text: str = ""
+        text.push_i64(next)
+        let _ = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(key)])?
+        let expires: sql.Val = match expiry {
+            .Some(ms) => sql.int(ms),
+            .None => sql.null(),
+        }
+        let _ = sql.exec(
+            "INSERT INTO cache_entries (cache_key, value, expires_at_ms) VALUES (?, ?, ?)",
+            [sql.text(key), sql.text(text), expires],
+        )?
+        next
+    }
+}
+
+/// In-memory mail transport shared across requests.
+pub service Mail default Mail.Memory {
+    fn send(message: MailMessage)
+    fn len() -> u64
+    fn is_empty() -> bool
+    fn messages() -> Vec<MailMessage>
+    fn last() -> Option<MailMessage>
+    fn clear()
+}
+
+/// In-memory mail layer behind `Mail`; useful for local development and tests.
+pub layer Mail.Memory: Mail {
+    let mailer: std.sync.Shared<std.sync.Mutex<Mailer>> = std.sync.Shared.new_mutex<Mailer>(Mailer.new())
+
+    fn send(message: MailMessage) {
+        std.sync.Shared.with_mutex<Mailer, ()>(mailer, |mut data: Mailer| -> () {
+            data.send(message.clone())
+        })
+    }
+
+    fn len() -> u64 {
+        std.sync.Shared.with_mutex<Mailer, u64>(mailer, |mut data: Mailer| -> u64 {
+            data.len()
+        })
+    }
+
+    fn is_empty() -> bool {
+        std.sync.Shared.with_mutex<Mailer, bool>(mailer, |mut data: Mailer| -> bool {
+            data.is_empty()
+        })
+    }
+
+    fn messages() -> Vec<MailMessage> {
+        std.sync.Shared.with_mutex<Mailer, Vec<MailMessage>>(mailer, |mut data: Mailer| -> Vec<MailMessage> {
+            data.messages()
+        })
+    }
+
+    fn last() -> Option<MailMessage> {
+        std.sync.Shared.with_mutex<Mailer, Option<MailMessage>>(mailer, |mut data: Mailer| -> Option<MailMessage> {
+            data.last()
+        })
+    }
+
+    fn clear() {
+        std.sync.Shared.with_mutex<Mailer, ()>(mailer, |mut data: Mailer| -> () {
+            data.clear()
+        })
+    }
+}
+
+/// Log-backed mail transport: sends messages by writing their rendered RFC 5322 text through
+/// `Log.info`; useful for local/staging environments without an SMTP server. Keeps no outbox.
+pub layer Mail.Log: Mail needs { Log } {
+    fn send(message: MailMessage) {
+        Log.info(message.render())
+    }
+
+    fn len() -> u64 { 0 }
+    fn is_empty() -> bool { true }
+    fn messages() -> Vec<MailMessage> { [] }
+    fn last() -> Option<MailMessage> { .None }
+    fn clear() {}
+}

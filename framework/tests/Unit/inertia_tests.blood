@@ -1,0 +1,19 @@
+namespace laravel
+
+test "inertia page responses carry JSON props and the X-Inertia header" {
+    let props: Map<str, str> = Map.new<str, str>()
+    props.insert("title", "Home")
+    props.insert("flash", "Saved")
+    let res: Response = Inertia.page("Posts/Index", props, "v1")
+    assert res.status == 200
+    assert res.header("X-Inertia") == .Some("true")
+    assert res.header("Content-Type") == .Some("application/json")
+    let page: InertiaPage = res.json_body<InertiaPage>()?
+    assert page.component == "Posts/Index" && page.version == "v1"
+    assert page.props.lookup("title") == .Some("Home")
+
+    let req: Request = Request.get("/").with_header("X-Inertia", "true")
+    assert req.is_inertia()
+    assert !Request.get("/").is_inertia()
+    assert !Request.get("/").with_header("X-Inertia", "false").is_inertia()
+}

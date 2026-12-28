@@ -1,0 +1,16 @@
+{
+  "allow": [
+    "unwired_export",
+    "silent_catch",
+    "clone_in_loop"
+  ],
+  "affine": [
+    "laravel.QueuedJob",
+    "laravel.DatabaseQueue",
+    "laravel.Migrator",
+    "laravel.MorphTo",
+    "laravel.PageMeta",
+    "laravel.PasswordHasher",
+    "laravel.PivotPair"
+  ]
+}

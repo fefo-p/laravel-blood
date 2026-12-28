@@ -1,0 +1,71 @@
+namespace laravel
+
+test "mail message renders text, html, and multipart alternatives" {
+    let text: MailMessage = MailMessage.new("noreply@example.com", "ada@example.com", "Welcome")
+        .text("Hello Ada")
+    let rendered: str = text.render()
+    assert rendered.contains("From: noreply@example.com\r\n")
+    assert rendered.contains("To: ada@example.com\r\n")
+    assert rendered.contains("Subject: Welcome\r\n")
+    assert rendered.contains("Content-Type: text/plain; charset=utf-8\r\n\r\nHello Ada")
+
+    let html: MailMessage = MailMessage.new("noreply@example.com", "ada@example.com", "Hi")
+        .html("<p>Hello</p>")
+        .cc("grace@example.com")
+        .reply_to("support@example.com")
+    let h: str = html.render()
+    assert h.contains("Cc: grace@example.com\r\n")
+    assert h.contains("Reply-To: support@example.com\r\n")
+    assert h.contains("Content-Type: text/html; charset=utf-8\r\n\r\n<p>Hello</p>")
+
+    let both: MailMessage = MailMessage.new("a@example.com", "b@example.com", "Both")
+        .text("plain")
+        .html("<b>rich</b>")
+        .bcc("hidden@example.com")
+    let m: str = both.render()
+    assert m.contains("multipart/alternative; boundary=\"laravel-bloodline-boundary\"")
+    assert m.contains("Content-Type: text/plain; charset=utf-8\r\n\r\nplain")
+    assert m.contains("Content-Type: text/html; charset=utf-8\r\n\r\n<b>rich</b>")
+    assert !m.contains("hidden@example.com")
+}
+
+test "mail headers cannot be injected through subject or addresses" {
+    let evil: MailMessage = MailMessage.new(
+        "a@example.com\r\nBcc: attacker@evil.test",
+        "b@example.com",
+        "Hello\r\nX-Injected: yes",
+    ).text("body")
+    let out: str = evil.render()
+    assert !out.contains("\r\nBcc: attacker@evil.test\r\n")
+    assert !out.contains("\r\nX-Injected: yes")
+    assert out.contains("Subject: Hello  X-Injected: yes\r\n")
+    assert mail_header_safe("a\nb\rc") == "a b c"
+}
+
+test "in-memory mailer records, returns, and clears sent messages" {
+    let mailer: Mailer = Mailer.new()
+    assert mailer.is_empty() && mailer.len() == 0
+    mailer.send(MailMessage.new("a@example.com", "u@example.com", "One").text("first"))
+    mailer.send(MailMessage.new("a@example.com", "u@example.com", "Two").text("second"))
+    assert mailer.len() == 2 && !mailer.is_empty()
+    assert (mailer.last() ?? MailMessage.new("", "", "")).subject == "Two"
+    let all: Vec<MailMessage> = mailer.messages()
+    assert all[0].subject == "One" && all[1].subject == "Two"
+    mailer.clear()
+    assert mailer.is_empty()
+}
+
+test "mail log transport writes rendered messages through the Log service" {
+    provide { Log.Memory, Mail.Log } {
+        Mail.send(MailMessage.new("from@example.com", "ada@example.com", "Welcome").text("Hello Ada"))
+        assert Mail.len() == 0 && Mail.is_empty()
+        assert Mail.last() is .None && Mail.messages().len() == 0
+        Mail.clear()
+        let records: Vec<LogRecord> = Log.entries()
+        assert records.len() == 1
+        assert records[0].level == "info"
+        assert records[0].message.contains("To: ada@example.com")
+        assert records[0].message.contains("Subject: Welcome")
+        assert records[0].message.contains("Hello Ada")
+    }
+}

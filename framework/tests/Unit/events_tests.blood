@@ -1,0 +1,45 @@
+namespace laravel
+
+priv fn ev_prefix(event: str, payload: str) -> str {
+    let out: str = ""
+    out.push(event)
+    out.push(":")
+    out.push(payload)
+    out
+}
+
+priv fn ev_upper(_event: str, payload: str) -> str {
+    payload.upper()
+}
+
+priv fn ev_suffix(_event: str, payload: str) -> str {
+    let out: str = ""
+    out.push(payload)
+    out.push("!")
+    out
+}
+
+test "event dispatcher chains listeners in order and can forget/clear events" {
+    let d: EventDispatcher = EventDispatcher.new()
+    assert !d.has_listeners("user.created")
+    assert d.listener_count("user.created") == 0
+    assert d.dispatch("user.created", "ada") == "ada"
+
+    d.listen("user.created", ev_prefix)
+    d.listen("user.created", ev_upper)
+    d.listen("user.created", ev_suffix)
+    d.listen("user.deleted", ev_suffix)
+    assert d.has_listeners("user.created")
+    assert d.listener_count("user.created") == 3
+    assert d.dispatch("user.created", "ada") == "USER.CREATED:ADA!"
+    assert d.dispatch("user.deleted", "ada") == "ada!"
+    assert d.event_names() == ["user.created", "user.deleted"]
+
+    d.forget("user.created")
+    assert !d.has_listeners("user.created")
+    assert d.dispatch("user.created", "ada") == "ada"
+    assert d.listener_count("user.deleted") == 1
+    d.clear()
+    assert d.event_names().len() == 0
+    assert d.dispatch("user.deleted", "ada") == "ada"
+}

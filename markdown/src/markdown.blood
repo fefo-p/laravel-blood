@@ -1,0 +1,449 @@
+/// A small, dependency-free Markdown document renderer for Laravel Bloodline applications.
+///
+/// `render` converts Markdown to safe HTML (escaping raw text), `title` extracts the first H1,
+/// and `document` returns both wrapped in a viewer `<article class="markdown-body">`.
+namespace markdown
+
+/// Rendered markdown document with a title and viewer-ready HTML.
+pub struct MarkdownDocument {
+    pub title: str,
+    pub html: str,
+}
+
+/// Escapes text for interpolation into HTML text or attributes.
+pub fn escape(text: str) -> str {
+    let out: str = text.replace("&", "&amp;")
+    out = out.replace("<", "&lt;")
+    out = out.replace(">", "&gt;")
+    out = out.replace("\"", "&quot;")
+    out
+}
+
+/// Extracts the first `# Heading` from `source`, falling back to `fallback` when absent.
+pub fn title(source: str, fallback: str) -> str {
+    for line in source.lines() {
+        let trimmed: str = line.trim().clone()
+        if trimmed.starts_with("# ") {
+            return trimmed[2..].trim().clone()
+        }
+    }
+    fallback.clone()
+}
+
+/// Renders `source` as viewer-ready HTML wrapped in `<article class="markdown-body">`.
+pub fn document(source: str, fallback_title: str) -> MarkdownDocument {
+    let doc_title: str = title(source, fallback_title)
+    let body: str = render(source)
+    let html: str = "<article class=\"markdown-body\">"
+    html.push(body)
+    html.push("</article>")
+    MarkdownDocument { title: doc_title, html }
+}
+
+/// Renders Markdown source to safe HTML.
+pub fn render(source: str) -> str {
+    let lines: Vec<str> = source.lines()
+    render_blocks(lines)
+}
+
+priv fn render_blocks(lines: Vec<str>) -> str {
+    let out: str = ""
+    let count: u64 = lines.len()
+    let i: u64 = 0
+    while i < count {
+        let raw_line: str = lines.get_cloned(i) ?? ""
+        let line: str = raw_line.trim().clone()
+        if line.len() == 0 {
+            i += 1
+            continue
+        }
+        if is_fence(line) {
+            let code: str = ""
+            i += 1
+            let closed: bool = false
+            while i < count && !closed {
+                let raw: str = lines.get_cloned(i) ?? ""
+                if is_fence(raw.trim()) {
+                    closed = true
+                    i += 1
+                } else {
+                    code.push(raw)
+                    code.push("\n")
+                    i += 1
+                }
+            }
+            out.push("<pre><code>")
+            out.push(escape(code))
+            out.push("</code></pre>")
+            continue
+        }
+        let level: u64 = heading_level(line)
+        if level > 0 {
+            let text: str = line[level + 1..].trim().clone()
+            let slug: str = slugify(text)
+            out.push("<h")
+            out.push_u64(level)
+            if slug.len() > 0 {
+                out.push(" id=\"")
+                out.push(slug)
+                out.push("\"")
+            }
+            out.push(">")
+            out.push(render_inline(text))
+            out.push("</h")
+            out.push_u64(level)
+            out.push(">")
+            i += 1
+            continue
+        }
+        if is_hr(line) {
+            out.push("<hr>")
+            i += 1
+            continue
+        }
+        if line.starts_with(">") {
+            let quote_lines: Vec<str> = []
+            while i < count {
+                let raw: str = lines.get_cloned(i) ?? ""
+                let current: str = raw.trim().clone()
+                if !current.starts_with(">") {
+                    break
+                }
+                quote_lines.push(current[1..].trim().clone())
+                i += 1
+            }
+            out.push("<blockquote>")
+            out.push(render_blocks(quote_lines))
+            out.push("</blockquote>")
+            continue
+        }
+        let unordered: bool = is_unordered_item(line)
+        let ordered: bool = is_ordered_item(line)
+        if unordered || ordered {
+            if ordered { out.push("<ol>") } else { out.push("<ul>") }
+            while i < count {
+                let raw: str = lines.get_cloned(i) ?? ""
+                let current: str = raw.trim().clone()
+                if current.len() == 0 {
+                    break
+                }
+                if ordered {
+                    let marker: u64 = ordered_marker_len(current)
+                    if marker == 0 {
+                        break
+                    }
+                    let item_text: str = current[marker..].trim().clone()
+                    out.push("<li>")
+                    out.push(render_inline(item_text))
+                    out.push("</li>")
+                    i += 1
+                } else {
+                    if !is_unordered_item(current) {
+                        break
+                    }
+                    let item_text: str = current[2..].trim().clone()
+                    out.push("<li>")
+                    out.push(render_inline(item_text))
+                    out.push("</li>")
+                    i += 1
+                }
+            }
+            if ordered { out.push("</ol>") } else { out.push("</ul>") }
+            continue
+        }
+        if line.starts_with("|") && i + 1 < count {
+            let next_raw: str = lines.get_cloned(i + 1) ?? ""
+            if is_table_separator(next_raw.trim()) {
+                let header: Vec<str> = parse_table_row(line)
+                out.push("<div class=\"table-scroll\"><table><thead><tr>")
+                for cell in header {
+                    out.push("<th>")
+                    out.push(render_inline(cell))
+                    out.push("</th>")
+                }
+                out.push("</tr></thead><tbody>")
+                i += 2
+                while i < count {
+                    let row_raw: str = lines.get_cloned(i) ?? ""
+                    let row_line: str = row_raw.trim().clone()
+                    if row_line.len() == 0 || !row_line.starts_with("|") {
+                        break
+                    }
+                    let cells: Vec<str> = parse_table_row(row_line)
+                    out.push("<tr>")
+                    for cell in cells {
+                        out.push("<td>")
+                        out.push(render_inline(cell))
+                        out.push("</td>")
+                    }
+                    out.push("</tr>")
+                    i += 1
+                }
+                out.push("</tbody></table></div>")
+                continue
+            }
+        }
+        // Paragraph: collect lines until a blank line or another block construct.
+        let paragraph: str = ""
+        while i < count {
+            let raw: str = lines.get_cloned(i) ?? ""
+            let current: str = raw.trim().clone()
+            if current.len() == 0 {
+                break
+            }
+            if paragraph.len() > 0 && is_block_start(lines, i, count) {
+                break
+            }
+            if paragraph.len() > 0 {
+                paragraph.push(" ")
+            }
+            paragraph.push(current)
+            i += 1
+        }
+        if paragraph.len() > 0 {
+            out.push("<p>")
+            out.push(render_inline(paragraph))
+            out.push("</p>")
+        }
+    }
+    out
+}
+
+priv fn is_block_start(lines: Vec<str>, index: u64, count: u64) -> bool {
+    let raw: str = lines.get_cloned(index) ?? ""
+    let line: str = raw.trim().clone()
+    if is_fence(line) || heading_level(line) > 0 || is_hr(line) || line.starts_with(">") {
+        return true
+    }
+    if is_unordered_item(line) || is_ordered_item(line) {
+        return true
+    }
+    if line.starts_with("|") && index + 1 < count {
+        let next_raw: str = lines.get_cloned(index + 1) ?? ""
+        return is_table_separator(next_raw.trim())
+    }
+    false
+}
+
+priv fn is_fence(line: str) -> bool {
+    line.trim().starts_with("```")
+}
+
+priv fn is_hr(line: str) -> bool {
+    let trimmed: str = line.trim().clone()
+    if trimmed.len() < 3 {
+        return false
+    }
+    let bytes: [u8] = trimmed
+    let first: u8 = bytes[0]
+    if first != '-' && first != '*' && first != '_' {
+        return false
+    }
+    for i in 0..bytes.len() {
+        let b: u8 = bytes[i]
+        if b == first || b == ' ' {
+            continue
+        }
+        return false
+    }
+    true
+}
+
+priv fn heading_level(line: str) -> u64 {
+    let trimmed: str = line.trim().clone()
+    let bytes: [u8] = trimmed
+    let hashes = 0
+    while hashes < bytes.len() && bytes[hashes] == '#' {
+        hashes += 1
+    }
+    if hashes < 1 || hashes > 6 {
+        return 0
+    }
+    if hashes >= bytes.len() || bytes[hashes] != ' ' {
+        return 0
+    }
+    hashes
+}
+
+priv fn is_unordered_item(line: str) -> bool {
+    let trimmed: str = line.trim().clone()
+    trimmed.starts_with("- ") || trimmed.starts_with("* ")
+}
+
+priv fn is_ordered_item(line: str) -> bool {
+    ordered_marker_len(line) > 0
+}
+
+priv fn ordered_marker_len(line: str) -> u64 {
+    let trimmed: str = line.trim().clone()
+    let bytes: [u8] = trimmed
+    let digits: u64 = 0
+    while digits < bytes.len() && bytes[digits] >= '0' && bytes[digits] <= '9' {
+        digits += 1
+    }
+    if digits == 0 || digits + 1 >= bytes.len() {
+        return 0
+    }
+    if bytes[digits] != '.' || bytes[digits + 1] != ' ' {
+        return 0
+    }
+    digits + 2
+}
+
+priv fn is_table_separator(line: str) -> bool {
+    let trimmed: str = line.trim().clone()
+    if !trimmed.starts_with("|") || trimmed.len() < 3 {
+        return false
+    }
+    let mut_dash = false
+    let bytes: [u8] = trimmed
+    for i in 0..bytes.len() {
+        let b: u8 = bytes[i]
+        if b == '-' {
+            mut_dash = true
+        } else if b == '|' || b == ':' || b == ' ' {
+            continue
+        } else {
+            return false
+        }
+    }
+    mut_dash
+}
+
+priv fn parse_table_row(line: str) -> Vec<str> {
+    let trimmed: str = line.trim().clone()
+    let start: u64 = if trimmed.starts_with("|") { 1 } else { 0 }
+    let end: u64 = if trimmed.len() > start && trimmed.ends_with("|") { trimmed.len() - 1 } else { trimmed.len() }
+    let inner: str = trimmed[start..end].clone()
+    let cells: Vec<str> = []
+    for part in inner.split("|") {
+        cells.push(part.trim().clone())
+    }
+    cells
+}
+
+priv fn slugify(text: str) -> str {
+    let lower: str = text.lower()
+    let bytes: [u8] = lower
+    let out: str = ""
+    let pending: bool = false
+    for i in 0..bytes.len() {
+        let b: u8 = bytes[i]
+        let is_alpha: bool = b >= 'a' && b <= 'z'
+        let is_digit: bool = b >= '0' && b <= '9'
+        if is_alpha || is_digit || b == '_' {
+            if pending && out.len() > 0 {
+                out.push("-")
+            }
+            pending = false
+            if b < 128 {
+                out.push_byte(b)
+            }
+        } else if out.len() > 0 {
+            pending = true
+        }
+    }
+    out
+}
+
+priv fn find_byte(bytes: [u8], wanted: u8, start: u64) -> Option<u64> {
+    let i: u64 = start
+    while i < bytes.len() {
+        if bytes[i] == wanted {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn find_pair(bytes: [u8], wanted: u8, start: u64) -> Option<u64> {
+    let i: u64 = start
+    while i + 1 < bytes.len() {
+        if bytes[i] == wanted && bytes[i + 1] == wanted {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn render_inline(text: str) -> str {
+    let out: str = ""
+    let bytes: [u8] = text
+    let n: u64 = bytes.len()
+    let segment: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = bytes[i]
+        if b == '`' {
+            let close: Option<u64> = find_byte(bytes, '`', i + 1)
+            if close is .Some(pos) {
+                if i > segment {
+                    out.push(escape(text[segment..i].clone()))
+                }
+                out.push("<code>")
+                out.push(escape(text[i + 1..pos].clone()))
+                out.push("</code>")
+                i = pos + 1
+                segment = i
+                continue
+            }
+        }
+        if b == '*' {
+            if i + 1 < n && bytes[i + 1] == '*' {
+                let close: Option<u64> = find_pair(bytes, '*', i + 2)
+                if close is .Some(pos) {
+                    if i > segment {
+                        out.push(escape(text[segment..i].clone()))
+                    }
+                    out.push("<strong>")
+                    out.push(render_inline(text[i + 2..pos].clone()))
+                    out.push("</strong>")
+                    i = pos + 2
+                    segment = i
+                    continue
+                }
+            } else {
+                let close: Option<u64> = find_byte(bytes, '*', i + 1)
+                if close is .Some(pos) {
+                    if i > segment {
+                        out.push(escape(text[segment..i].clone()))
+                    }
+                    out.push("<em>")
+                    out.push(render_inline(text[i + 1..pos].clone()))
+                    out.push("</em>")
+                    i = pos + 1
+                    segment = i
+                    continue
+                }
+            }
+        }
+        if b == '[' {
+            let rb: Option<u64> = find_byte(bytes, ']', i + 1)
+            if rb is .Some(rpos) {
+                if rpos + 1 < n && bytes[rpos + 1] == '(' {
+                    let rp: Option<u64> = find_byte(bytes, ')', rpos + 2)
+                    if rp is .Some(rpos2) {
+                        if i > segment {
+                            out.push(escape(text[segment..i].clone()))
+                        }
+                        out.push("<a href=\"")
+                        out.push(escape(text[rpos + 2..rpos2].trim().clone()))
+                        out.push("\">")
+                        out.push(render_inline(text[i + 1..rpos].clone()))
+                        out.push("</a>")
+                        i = rpos2 + 1
+                        segment = i
+                        continue
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    if segment < n {
+        out.push(escape(text[segment..n].clone()))
+    }
+    out
+}

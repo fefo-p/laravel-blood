@@ -1,0 +1,386 @@
+namespace laravel
+
+@derive(sql.Row, Eq, Show)
+priv struct DbPost {
+    priv id: i64,
+    priv title: str,
+    priv body: str,
+    priv published: bool,
+    priv views: i64,
+    priv subtitle: Option<str>,
+}
+
+priv fn dbpost_id(post: DbPost) -> i64 {
+    post.id
+}
+
+priv fn dbpost_values(post: DbPost) -> Vec<sql.Val> {
+    let subtitle: sql.Val = match post.subtitle {
+        .Some(text) => sql.text(text),
+        .None => sql.null(),
+    }
+    [
+        sql.text(post.title),
+        sql.text(post.body),
+        sql.bool(post.published),
+        sql.int(post.views),
+        subtitle,
+    ]
+}
+
+priv fn dbpost(title: str, body: str) -> DbPost {
+    DbPost { id: 0, title: title.clone(), body: body.clone(), published: false, views: 0, subtitle: .None }
+}
+
+priv fn db_repo() -> SqlRepository<DbPost> {
+    SqlRepository.new<DbPost>(
+        "posts",
+        "id",
+        ["title", "body", "published", "views", "subtitle"],
+        dbpost_values,
+        dbpost_id,
+    )
+}
+
+priv fn db_present(found: Option<DbPost>) -> DbPost {
+    match found {
+        .Some(post) => post.clone(),
+        .None => dbpost("", ""),
+    }
+}
+
+priv fn db_repo_migrations() -> Vec<Migration> {
+    [Migration.new(1, "create_posts").create_table("posts", |mut t: TableBuilder| {
+        t.id()
+        t.string("title", max: 160, unique: true)
+        t.text("body")
+        t.boolean("published", default: "false")
+        t.integer("views", default: "0")
+        t.text("subtitle", nullable: true)
+    })]
+}
+
+test "SQL repository inserts, finds, updates, deletes, and counts rows on SQLite" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        assert Migrator.up(db_repo_migrations())? == 1
+        let repo: SqlRepository<DbPost> = db_repo()
+        assert SqlRepository.count(repo)? == 0
+        assert SqlRepository.first(repo)? is .None
+
+        let one: DbPost = SqlRepository.insert(repo, dbpost("First", "First body"))?
+        assert one.id == 1 && one.title == "First" && !one.published && one.views == 0
+        assert one.subtitle is .None
+
+        let second: DbPost = dbpost("Second", "Second body")
+        second.published = true
+        second.views = 7
+        second.subtitle = .Some("sub")
+        let created: DbPost = SqlRepository.insert(repo, second)?
+        assert created.id == 2 && created.published && created.views == 7
+        assert created.subtitle == .Some("sub")
+
+        assert SqlRepository.count(repo)? == 2
+        assert SqlRepository.exists(repo, 1)?
+        assert !SqlRepository.exists(repo, 99)?
+        assert db_present(SqlRepository.find(repo, 2)?).title == "Second"
+        assert (SqlRepository.find(repo, 99)?) is .None
+        assert db_present(SqlRepository.first(repo)?).id == 1
+        let rows: Vec<DbPost> = SqlRepository.all(repo)?
+        assert rows.len() == 2 && rows[0].id == 1 && rows[1].id == 2
+
+        let edited: DbPost = DbPost { id: 1, title: "First (edited)", body: "Changed", published: true, views: 5, subtitle: .Some("tag") }
+        let updated: Option<DbPost> = SqlRepository.update(repo, edited)?
+        assert db_present(updated).title == "First (edited)"
+        assert db_present(updated).views == 5
+        assert db_present(updated).subtitle == .Some("tag")
+        assert db_present(SqlRepository.find(repo, 1)?).published
+        let ghost: DbPost = DbPost { id: 42, title: "Ghost", body: "None", published: false, views: 0, subtitle: .None }
+        assert SqlRepository.update(repo, ghost)? is .None
+
+        assert SqlRepository.delete(repo, 2)?
+        assert !SqlRepository.delete(repo, 2)?
+        assert SqlRepository.count(repo)? == 1
+        assert (SqlRepository.find(repo, 2)?) is .None
+    }
+}
+
+test "SQL repository binds hostile text and enforces migrated constraints" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let _ = Migrator.up(db_repo_migrations())?
+        let repo: SqlRepository<DbPost> = db_repo()
+        let evil: str = "'; DROP TABLE posts; --"
+        let saved: DbPost = SqlRepository.insert(repo, dbpost(evil, "Robert'); DROP TABLE posts;--"))?
+        assert saved.id == 1 && saved.title == evil
+        assert db_present(SqlRepository.find(repo, saved.id)?).title == evil
+        assert SqlRepository.count(repo)? == 1
+
+        let duplicate: Result<DbPost, sql.Error> = try SqlRepository.insert(repo, dbpost(evil, "duplicate title"))
+        assert duplicate == Result.Err { error: sql.Error.UniqueViolation }
+
+        let query: Vec<DbPost> = SqlRepository.where_eq(repo, "title", sql.text(evil))?
+        assert query.len() == 1 && query[0].id == 1
+    }
+}
+
+test "SQL repository filters by bound column values and deletes with delete_where" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let _ = Migrator.up(db_repo_migrations())?
+        let repo: SqlRepository<DbPost> = db_repo()
+        let _ = SqlRepository.insert(repo, dbpost("A", "body a"))?
+        let b: DbPost = dbpost("B", "body b")
+        b.published = true
+        let _ = SqlRepository.insert(repo, b)?
+        let c: DbPost = dbpost("C", "body c")
+        c.published = true
+        c.subtitle = .Some("featured")
+        let _ = SqlRepository.insert(repo, c)?
+
+        let published: Vec<DbPost> = SqlRepository.where_eq(repo, "published", sql.bool(true))?
+        assert published.len() == 2 && published[0].title == "B" && published[1].title == "C"
+        let featured: DbPost = db_present(SqlRepository.find_by(repo, "subtitle", sql.text("featured"))?)
+        assert featured.title == "C"
+        assert (SqlRepository.find_by(repo, "subtitle", sql.text("missing"))?) is .None
+        let removed: i64 = SqlRepository.delete_where(repo, "published", sql.bool(true))?
+        assert removed == 2
+        assert SqlRepository.count(repo)? == 1
+        let bad: Result<i64, sql.Error> = try SqlRepository.delete_where(repo, "", sql.int(1))
+        assert bad == Result.Err { error: sql.Error.Usage }
+        let missing: Result<Vec<DbPost>, sql.Error> = try SqlRepository.where_eq(repo, "no_such_column", sql.int(1))
+        assert missing == Result.Err { error: sql.Error.NotFound }
+    }
+}
+
+test "SQL repository paginates with metadata and clamps out-of-range pages" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let _ = Migrator.up(db_repo_migrations())?
+        let repo: SqlRepository<DbPost> = db_repo()
+        for i in 1..=5 {
+            let title: str = "Post $i"
+            let _ = SqlRepository.insert(repo, dbpost(title, "Body text"))?
+        }
+        let first: Page<DbPost> = SqlRepository.paginate(repo, 1, 2)?
+        assert first.total == 5 && first.page == 1 && first.last_page == 3 && first.per_page == 2
+        assert first.items.len() == 2 && first.items[0].title == "Post 1" && first.items[1].title == "Post 2"
+        let second: Page<DbPost> = SqlRepository.paginate(repo, 2, 2)?
+        assert second.items.len() == 2 && second.items[0].title == "Post 3" && second.items[1].title == "Post 4"
+        let third: Page<DbPost> = SqlRepository.paginate(repo, 3, 2)?
+        assert third.items.len() == 1 && third.items[0].title == "Post 5"
+        let past: Page<DbPost> = SqlRepository.paginate(repo, 9, 2)?
+        assert past.items.len() == 0 && past.total == 5 && past.page == 9 && past.last_page == 3
+        let zero_page: Page<DbPost> = SqlRepository.paginate(repo, 0, 2)?
+        assert zero_page.page == 1 && zero_page.items.len() == 2
+        let none: Page<DbPost> = SqlRepository.paginate(repo, 1, 0)?
+        assert none.items.len() == 0 && none.last_page == 0 && none.total == 5
+    }
+}
+
+test "SQL repository reports misconfigured repositories as Usage errors" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let _ = Migrator.up(db_repo_migrations())?
+        let broken: SqlRepository<DbPost> = SqlRepository.new<DbPost>(
+            "posts",
+            "id",
+            ["title", "body"],
+            dbpost_values,
+            dbpost_id,
+        )
+        let res: Result<DbPost, sql.Error> = try SqlRepository.insert(broken, dbpost("x", "y"))
+        assert res == Result.Err { error: sql.Error.Usage }
+        let no_table: SqlRepository<DbPost> = SqlRepository.new<DbPost>("", "id", [], dbpost_values, dbpost_id)
+        let res2: Result<i64, sql.Error> = try SqlRepository.count(no_table)
+        assert res2 == Result.Err { error: sql.Error.Usage }
+    }
+}
+
+test "SQL repository participates in a sql.tx_write transaction through sql.InTx" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let _ = Migrator.up(db_repo_migrations())?
+        let repo: SqlRepository<DbPost> = db_repo()
+        let tx_id: i64 = sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            provide { sql.InTx(tx.id()) } {
+                let created: DbPost = SqlRepository.insert(repo, dbpost("In tx", "Transactional body"))?
+                created.id
+            }
+        })?
+        assert tx_id == 1
+        assert SqlRepository.count(repo)? == 1
+
+        let failed: Result<i64, sql.Error> = try sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            provide { sql.InTx(tx.id()) } {
+                let _ = SqlRepository.insert(repo, dbpost("Rolled back", "Should disappear"))?
+                let _ = SqlRepository.insert(repo, dbpost("In tx", "Duplicate title"))?
+                2
+            }
+        })
+        assert failed == Result.Err { error: sql.Error.UniqueViolation }
+        assert SqlRepository.count(repo)? == 1
+        assert (SqlRepository.find_by(repo, "title", sql.text("Rolled back"))?) is .None
+    }
+}
+
+test "SQL repository emits parameterized dialect-neutral SQL for a PostgreSQL recorder" {
+    provide { sql.Recorder(.Postgres) } {
+        let repo: SqlRepository<DbPost> = db_repo()
+        sql.RecorderCtrl.push_rows(sql.Rows {
+            columns: ["id", "title", "body", "published", "views", "subtitle"],
+            items: [sql.Record {
+                vals: [
+                    sql.int(41),
+                    sql.text("PG post"),
+                    sql.text("Body"),
+                    sql.bool(true),
+                    sql.int(3),
+                    sql.null(),
+                ],
+            }],
+        })
+        let drafted: DbPost = DbPost { id: 0, title: "PG post", body: "Body", published: true, views: 3, subtitle: .None }
+        let created: DbPost = SqlRepository.insert(repo, drafted)?
+        assert created.id == 41 && created.title == "PG post"
+        let calls: Vec<sql.RecordedCall> = sql.RecorderCtrl.calls()
+        assert calls.len() == 2 && calls[0] == sql.RecordedCall.Dialect
+        match calls[1] {
+            sql.RecordedCall.Returning { sql: text, params } => {
+                assert text == "INSERT INTO \"posts\" (\"title\", \"body\", \"published\", \"views\", \"subtitle\") VALUES (?, ?, ?, ?, ?) RETURNING \"id\", \"title\", \"body\", \"published\", \"views\", \"subtitle\""
+                assert params == [sql.text("PG post"), sql.text("Body"), sql.bool(true), sql.int(3), sql.null()]
+            },
+            _ => assert false,
+        }
+        sql.RecorderCtrl.clear_calls()
+
+        sql.RecorderCtrl.push_rows(sql.Rows {
+            columns: ["id", "title", "body", "published", "views", "subtitle"],
+            items: [sql.Record {
+                vals: [
+                    sql.int(41),
+                    sql.text("PG post (edited)"),
+                    sql.text("New body"),
+                    sql.bool(false),
+                    sql.int(4),
+                    sql.text("note"),
+                ],
+            }],
+        })
+        let edited: DbPost = DbPost { id: 41, title: "PG post (edited)", body: "New body", published: false, views: 4, subtitle: .Some("note") }
+        let updated: Option<DbPost> = SqlRepository.update(repo, edited)?
+        assert db_present(updated).title == "PG post (edited)"
+        let calls2: Vec<sql.RecordedCall> = sql.RecorderCtrl.calls()
+        assert calls2.len() == 2 && calls2[0] == sql.RecordedCall.Dialect
+        match calls2[1] {
+            sql.RecordedCall.Returning { sql: text, params } => {
+                assert text == "UPDATE \"posts\" SET \"title\" = ?, \"body\" = ?, \"published\" = ?, \"views\" = ?, \"subtitle\" = ? WHERE \"id\" = ? RETURNING \"id\", \"title\", \"body\", \"published\", \"views\", \"subtitle\""
+                assert params == [sql.text("PG post (edited)"), sql.text("New body"), sql.bool(false), sql.int(4), sql.text("note"), sql.int(41)]
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "SQL repository save upserts by id and insert_with_id restores explicit ids" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let _ = Migrator.up(db_repo_migrations())?
+        let repo: SqlRepository<DbPost> = db_repo()
+
+        let first: DbPost = SqlRepository.save(repo, dbpost("Generated", "Generated id body"))?
+        assert first.id == 1
+
+        let explicit: DbPost = DbPost { id: 25, title: "Explicit", body: "Inserted with its own id", published: true, views: 2, subtitle: .None }
+        let saved: DbPost = SqlRepository.save(repo, explicit)?
+        assert saved.id == 25 && saved.title == "Explicit"
+        assert db_present(SqlRepository.find(repo, 25)?).published
+
+        let edited: DbPost = DbPost { id: 25, title: "Explicit edited", body: "Updated through save", published: false, views: 6, subtitle: .Some("v2") }
+        let updated: DbPost = SqlRepository.save(repo, edited)?
+        assert updated.id == 25 && updated.title == "Explicit edited" && updated.views == 6
+        assert updated.subtitle == .Some("v2")
+        assert SqlRepository.count(repo)? == 2
+
+        let restored: DbPost = DbPost { id: 40, title: "Restored", body: "Inserted with an explicit id", published: false, views: 0, subtitle: .None }
+        let inserted: DbPost = SqlRepository.insert_with_id(repo, restored)?
+        assert inserted.id == 40 && inserted.title == "Restored"
+        assert SqlRepository.count(repo)? == 3
+        assert db_present(SqlRepository.find(repo, 40)?).title == "Restored"
+    }
+}
+
+test "SQL repository uses MySQL-compatible statements without RETURNING on a MySQL recorder" {
+    provide { sql.Recorder(.Mysql) } {
+        let repo: SqlRepository<DbPost> = db_repo()
+        let columns: Vec<str> = ["id", "title", "body", "published", "views", "subtitle"]
+
+        // INSERT without RETURNING, then LAST_INSERT_ID() and re-select.
+        sql.RecorderCtrl.push_exec(1)
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["id"], items: [sql.Record { vals: [sql.int(77)] }] })
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: columns.clone(), items: [sql.Record { vals: [sql.int(77), sql.text("MySQL post"), sql.text("Body"), sql.bool(true), sql.int(3), sql.null()] }] })
+        let drafted: DbPost = DbPost { id: 0, title: "MySQL post", body: "Body", published: true, views: 3, subtitle: .None }
+        let created: DbPost = SqlRepository.insert(repo, drafted)?
+        assert created.id == 77 && created.title == "MySQL post"
+        let calls: Vec<sql.RecordedCall> = sql.RecorderCtrl.calls()
+        assert calls.len() == 5 && calls[0] == sql.RecordedCall.Dialect
+        match calls[1] {
+            sql.RecordedCall.Exec { sql: text, params } => {
+                assert text == "INSERT INTO `posts` (`title`, `body`, `published`, `views`, `subtitle`) VALUES (?, ?, ?, ?, ?)"
+                assert params == [sql.text("MySQL post"), sql.text("Body"), sql.bool(true), sql.int(3), sql.null()]
+            },
+            _ => assert false,
+        }
+        match calls[2] {
+            sql.RecordedCall.Query { sql: text, params: _ } => assert text == "SELECT LAST_INSERT_ID()",
+            _ => assert false,
+        }
+        match calls[4] {
+            sql.RecordedCall.Query { sql: text, params } => {
+                assert text == "SELECT `id`, `title`, `body`, `published`, `views`, `subtitle` FROM `posts` WHERE `id` = ? LIMIT 1"
+                assert params == [sql.int(77)]
+            },
+            _ => assert false,
+        }
+        sql.RecorderCtrl.clear_calls()
+
+        // UPDATE without RETURNING, then re-select when a row changed.
+        sql.RecorderCtrl.push_exec(1)
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: columns.clone(), items: [sql.Record { vals: [sql.int(77), sql.text("MySQL edited"), sql.text("New body"), sql.bool(false), sql.int(4), sql.text("note")] }] })
+        let edited: DbPost = DbPost { id: 77, title: "MySQL edited", body: "New body", published: false, views: 4, subtitle: .Some("note") }
+        let updated: Option<DbPost> = SqlRepository.update(repo, edited)?
+        assert (updated ?? DbPost { id: 0, title: "", body: "", published: false, views: 0, subtitle: .None }).title == "MySQL edited"
+        let update_calls: Vec<sql.RecordedCall> = sql.RecorderCtrl.calls()
+        assert update_calls.len() == 4
+        match update_calls[1] {
+            sql.RecordedCall.Exec { sql: text, params } => {
+                assert text == "UPDATE `posts` SET `title` = ?, `body` = ?, `published` = ?, `views` = ?, `subtitle` = ? WHERE `id` = ?"
+                assert params == [sql.text("MySQL edited"), sql.text("New body"), sql.bool(false), sql.int(4), sql.text("note"), sql.int(77)]
+            },
+            _ => assert false,
+        }
+        sql.RecorderCtrl.clear_calls()
+
+        // Explicit-id insert and find use backticks and no RETURNING.
+        sql.RecorderCtrl.push_exec(1)
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: columns.clone(), items: [sql.Record { vals: [sql.int(40), sql.text("Explicit MySQL"), sql.text("Body"), sql.bool(false), sql.int(0), sql.null()] }] })
+        let explicit: DbPost = DbPost { id: 40, title: "Explicit MySQL", body: "Body", published: false, views: 0, subtitle: .None }
+        let inserted: DbPost = SqlRepository.insert_with_id(repo, explicit)?
+        assert inserted.id == 40 && inserted.title == "Explicit MySQL"
+        let explicit_calls: Vec<sql.RecordedCall> = sql.RecorderCtrl.calls()
+        assert explicit_calls.len() == 4
+        match explicit_calls[1] {
+            sql.RecordedCall.Exec { sql: text, params: _ } => {
+                assert text == "INSERT INTO `posts` (`id`, `title`, `body`, `published`, `views`, `subtitle`) VALUES (?, ?, ?, ?, ?, ?)"
+                assert !text.contains("RETURNING")
+            },
+            _ => assert false,
+        }
+        sql.RecorderCtrl.clear_calls()
+
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: columns.clone(), items: [sql.Record { vals: [sql.int(40), sql.text("Explicit MySQL"), sql.text("Body"), sql.bool(false), sql.int(0), sql.null()] }] })
+        let found: Option<DbPost> = SqlRepository.find(repo, 40)?
+        assert (found ?? explicit).title == "Explicit MySQL"
+        let find_calls: Vec<sql.RecordedCall> = sql.RecorderCtrl.calls()
+        assert find_calls.len() == 2
+        match find_calls[1] {
+            sql.RecordedCall.Query { sql: text, params: _ } => {
+                assert text == "SELECT `id`, `title`, `body`, `published`, `views`, `subtitle` FROM `posts` WHERE `id` = ? LIMIT 1"
+            },
+            _ => assert false,
+        }
+    }
+}

@@ -1,0 +1,19 @@
+namespace laravel
+
+pub fn home_content(csrf: str) -> str {
+    let data: Input = Input.from_pairs([("csrf_token", csrf.clone())])
+    let tpl: str = r#"<section class="relative overflow-hidden rounded-3xl border border-slate-200 bg-white px-6 py-12 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:px-10 sm:py-16">
+  <div class="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-gradient-to-br from-indigo-500/20 to-sky-500/20 blur-3xl"></div>
+  <div class="relative max-w-2xl">
+    <span class="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300">Laravel Bloodline</span>
+    <h1 class="mt-5 text-4xl font-black tracking-tight text-slate-900 dark:text-white sm:text-5xl">Hello, world.</h1>
+    <p class="mt-5 text-lg leading-relaxed text-slate-600 dark:text-slate-300">Your new Laravel Bloodline application is running. Edit <code class="rounded bg-slate-100 px-1.5 py-0.5 text-sm dark:bg-slate-800">routes/web.blood</code>, add controllers under <code class="rounded bg-slate-100 px-1.5 py-0.5 text-sm dark:bg-slate-800">app/</code>, and follow the chapter-by-chapter guide in <code class="rounded bg-slate-100 px-1.5 py-0.5 text-sm dark:bg-slate-800">docs/</code>.</p>
+    <div class="mt-8 flex flex-wrap gap-3">
+      <a class="rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-500/20 transition hover:bg-indigo-500" href="/health">Health JSON</a>
+      <a class="rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800" href="/docs">Read the docs</a>
+    </div>
+    <input type="hidden" name="_token" value="{{ csrf_token }}">
+  </div>
+</section>"#
+    View.render(tpl, data)
+}

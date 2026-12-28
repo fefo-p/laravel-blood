@@ -1,0 +1,208 @@
+namespace laravel
+
+@derive(sql.Row, Eq, Show)
+priv struct QbPost {
+    priv id: i64,
+    priv title: str,
+    priv published: bool,
+    priv views: i64,
+    priv user_id: i64,
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct QbPostAuthor {
+    priv id: i64,
+    priv title: str,
+    priv name: str,
+}
+
+priv fn qb_complex() -> QueryBuilder {
+    QueryBuilder.table("posts")
+        .select(["posts.id", "posts.title"])
+        .distinct()
+        .join("users", "users.id", "posts.user_id")
+        .where_eq("posts.published", sql.bool(true))
+        .where_gt("posts.views", sql.int(3))
+        .where_in("posts.id", [sql.int(1), sql.int(2)])
+        .where_not_null("posts.title")
+        .order_by_desc("posts.id")
+        .limit(5)
+        .offset(10)
+}
+
+test "query builder renders dialect-aware SELECT SQL for SQLite, PostgreSQL, and MySQL" {
+    let (sqlite_sql, sqlite_params): (str, Vec<sql.Val>) = qb_complex().to_sql(.Sqlite)
+    assert sqlite_sql == "SELECT DISTINCT \"posts\".\"id\", \"posts\".\"title\" FROM \"posts\" INNER JOIN \"users\" ON \"users\".\"id\" = \"posts\".\"user_id\" WHERE \"posts\".\"published\" = ? AND \"posts\".\"views\" > ? AND \"posts\".\"id\" IN (?, ?) AND \"posts\".\"title\" IS NOT NULL ORDER BY \"posts\".\"id\" DESC LIMIT 5 OFFSET 10"
+    assert sqlite_params == [sql.bool(true), sql.int(3), sql.int(1), sql.int(2)]
+
+    let (pg_sql, _pg_params): (str, Vec<sql.Val>) = qb_complex().to_sql(.Postgres)
+    assert pg_sql == sqlite_sql
+
+    let (mysql_sql, mysql_params): (str, Vec<sql.Val>) = qb_complex().to_sql(.Mysql)
+    assert mysql_sql == "SELECT DISTINCT `posts`.`id`, `posts`.`title` FROM `posts` INNER JOIN `users` ON `users`.`id` = `posts`.`user_id` WHERE `posts`.`published` = ? AND `posts`.`views` > ? AND `posts`.`id` IN (?, ?) AND `posts`.`title` IS NOT NULL ORDER BY `posts`.`id` DESC LIMIT 5 OFFSET 10"
+    assert mysql_params == sqlite_params
+}
+
+test "query builder renders the remaining operators and default SELECT" {
+    let q: QueryBuilder = QueryBuilder.table("posts")
+        .left_join("users", "users.id", "posts.user_id")
+        .where_ne("published", sql.bool(false))
+        .where_gte("views", sql.int(10))
+        .where_lt("views", sql.int(100))
+        .where_lte("id", sql.int(50))
+        .where_like("title", "%rust%")
+        .where_in("user_id", [sql.int(1), sql.int(2), sql.int(3)])
+        .where_not_in("id", [sql.int(9)])
+        .where_null("deleted_at")
+        .order_by("views", .Asc)
+        .order_by_asc("id")
+    let (text, params): (str, Vec<sql.Val>) = q.to_sql(.Sqlite)
+    assert text == "SELECT * FROM \"posts\" LEFT JOIN \"users\" ON \"users\".\"id\" = \"posts\".\"user_id\" WHERE \"published\" <> ? AND \"views\" >= ? AND \"views\" < ? AND \"id\" <= ? AND \"title\" LIKE ? AND \"user_id\" IN (?, ?, ?) AND \"id\" NOT IN (?) AND \"deleted_at\" IS NULL ORDER BY \"views\" ASC, \"id\" ASC"
+    assert params == [sql.bool(false), sql.int(10), sql.int(100), sql.int(50), sql.text("%rust%"), sql.int(1), sql.int(2), sql.int(3), sql.int(9)]
+    let plain: QueryBuilder = QueryBuilder.table("posts")
+    let (plain_sql, plain_params): (str, Vec<sql.Val>) = plain.to_sql(.Mysql)
+    assert plain_sql == "SELECT * FROM `posts`"
+    assert plain_params.len() == 0
+    assert QueryBuilder.table("posts").where_eq("a", sql.int(1)).where_eq("b", sql.int(2)).where_count() == 2
+}
+
+test "query builder selects, counts, paginates, updates, and deletes on SQLite" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE posts (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, title TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0, views INTEGER NOT NULL DEFAULT 0, deleted_at TEXT)")?
+        sql.exec("INSERT INTO users (id, name) VALUES (?, ?), (?, ?)", [sql.int(1), sql.text("Ada"), sql.int(2), sql.text("Grace")])?
+        sql.exec("INSERT INTO posts (id, user_id, title, published, views) VALUES (?, ?, ?, ?, ?), (?, ?, ?, ?, ?), (?, ?, ?, ?, ?), (?, ?, ?, ?, ?)", [
+            sql.int(1), sql.int(1), sql.text("Rust intro"), sql.bool(true), sql.int(10),
+            sql.int(2), sql.int(1), sql.text("Rust advanced"), sql.bool(true), sql.int(20),
+            sql.int(3), sql.int(2), sql.text("Blood guide"), sql.bool(false), sql.int(5),
+            sql.int(4), sql.int(2), sql.text("Draft"), sql.bool(false), sql.int(0),
+        ])?
+
+        let q: QueryBuilder = QueryBuilder.table("posts")
+            .select(["id", "title", "published", "views", "user_id"])
+            .where_eq("published", sql.bool(true))
+            .order_by_desc("views")
+        let published: Vec<QbPost> = q.clone().get()?
+        assert published.len() == 2 && published[0].id == 2 && published[1].id == 1
+        assert q.count()? == 2
+        assert q.exists()?
+        assert QueryBuilder.table("posts").where_eq("id", sql.int(999)).exists()? == false
+        assert QueryBuilder.table("posts").where_eq("id", sql.int(999)).first<QbPost>()? is .None
+        let top_found: Option<QbPost> = QueryBuilder.table("posts").select(["id", "title", "published", "views", "user_id"]).order_by_desc("views").first<QbPost>()?
+        let top: QbPost = top_found ?? published[0].clone()
+        assert top.id == 2
+
+        let like: Vec<QbPost> = QueryBuilder.table("posts")
+            .select(["id", "title", "published", "views", "user_id"])
+            .where_like("title", "Rust%")
+            .order_by_asc("id")
+            .get()?
+        assert like.len() == 2 && like[0].title == "Rust intro" && like[1].title == "Rust advanced"
+
+        let joined: Vec<QbPostAuthor> = QueryBuilder.table("posts")
+            .select(["posts.id", "posts.title", "users.name"])
+            .join("users", "users.id", "posts.user_id")
+            .where_eq("posts.published", sql.bool(true))
+            .order_by_asc("posts.id")
+            .get()?
+        assert joined.len() == 2 && joined[0].name == "Ada" && joined[1].id == 2
+
+        let page: Page<QbPost> = QueryBuilder.table("posts")
+            .select(["id", "title", "published", "views", "user_id"])
+            .order_by_asc("id")
+            .paginate(2, 3)?
+        assert page.total == 4 && page.page == 2 && page.last_page == 2 && page.items.len() == 1 && page.items[0].id == 4
+
+        let changed: i64 = QueryBuilder.table("posts")
+            .where_eq("user_id", sql.int(1))
+            .update([("published", sql.bool(false))])?
+        assert changed == 2
+        assert QueryBuilder.table("posts").where_eq("published", sql.bool(true)).count()? == 0
+
+        let removed: i64 = QueryBuilder.table("posts").where_in("id", [sql.int(3), sql.int(4)]).delete()?
+        assert removed == 2
+        assert QueryBuilder.table("posts").count()? == 2
+    }
+}
+
+test "query builder rejects invalid shapes with sql.Error.Usage" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT)")?
+        let empty_in: Result<Vec<QbPost>, sql.Error> = try QueryBuilder.table("posts").select(["id", "title", "published", "views", "user_id"]).where_in("id", []).get()
+        assert empty_in == Result.Err { error: sql.Error.Usage }
+        let bad_delete: Result<i64, sql.Error> = try QueryBuilder.table("posts").join("users", "users.id", "posts.user_id").delete()
+        assert bad_delete == Result.Err { error: sql.Error.Usage }
+        let bad_update: Result<i64, sql.Error> = try QueryBuilder.table("posts").join("users", "users.id", "posts.user_id").update([("title", sql.text("x"))])
+        assert bad_update == Result.Err { error: sql.Error.Usage }
+        let empty_update: Result<i64, sql.Error> = try QueryBuilder.table("posts").where_eq("id", sql.int(1)).update([])
+        assert empty_update == Result.Err { error: sql.Error.Usage }
+        let no_table: Result<i64, sql.Error> = try QueryBuilder.table("").count()
+        assert no_table == Result.Err { error: sql.Error.Usage }
+    }
+}
+
+priv struct QbItem {
+    priv name: str,
+    priv qty: i64,
+}
+
+priv fn qb_item_values(item: QbItem) -> Vec<sql.Val> {
+    [sql.text(item.name), sql.int(item.qty)]
+}
+
+test "query builder renders OR and nested condition groups" {
+    let q: QueryBuilder = QueryBuilder.table("posts")
+        .where_eq("published", sql.bool(true))
+        .where_any(|mut g: WhereBuilder| {
+            g.where_eq("user_id", sql.int(1))
+            g.where_eq("user_id", sql.int(2))
+        })
+        .or_where_all(|mut g: WhereBuilder| {
+            g.where_eq("featured", sql.bool(true))
+            g.where_gt("views", sql.int(100))
+        })
+    let (text, params): (str, Vec<sql.Val>) = q.to_sql(.Sqlite)
+    assert text == "SELECT * FROM \"posts\" WHERE \"published\" = ? AND (\"user_id\" = ? OR \"user_id\" = ?) OR (\"featured\" = ? AND \"views\" > ?)"
+    assert params == [sql.bool(true), sql.int(1), sql.int(2), sql.bool(true), sql.int(100)]
+    assert q.where_count() == 5
+    let (mysql_sql, _): (str, Vec<sql.Val>) = q.to_sql(.Mysql)
+    assert mysql_sql.contains("(`user_id` = ? OR `user_id` = ?) OR (`featured` = ? AND `views` > ?)")
+
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE posts (id INTEGER PRIMARY KEY, title TEXT, published INTEGER, views INTEGER, user_id INTEGER)")?
+        let empty_group: Result<Vec<QbPost>, sql.Error> = try QueryBuilder.table("posts")
+            .select(["id", "title", "published", "views", "user_id"])
+            .where_any(|mut _g: WhereBuilder| {})
+            .get()
+        assert empty_group == Result.Err { error: sql.Error.Usage }
+    }
+}
+
+test "query builder aggregates and upsert work on SQLite" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        sql.exec_script("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, qty INTEGER NOT NULL)")?
+        let items: QueryBuilder = QueryBuilder.table("items")
+        let rows: Vec<QbItem> = [QbItem { name: "a", qty: 2 }, QbItem { name: "b", qty: 4 }, QbItem { name: "c", qty: 6 }]
+        assert QueryBuilder.upsert(items.clone(), ["name", "qty"], ["name"], rows, qb_item_values)? == 3
+        assert items.sum("qty")? == 12
+        assert items.min("qty")? == .Some(2)
+        assert items.max("qty")? == .Some(6)
+        assert items.avg("qty")? == 4.0
+        assert QueryBuilder.table("items").where_eq("qty", sql.int(999)).sum("qty")? == 0
+        assert QueryBuilder.table("items").where_eq("qty", sql.int(999)).min("qty")? is .None
+
+        let updates: Vec<QbItem> = [QbItem { name: "b", qty: 10 }, QbItem { name: "d", qty: 1 }]
+        let changed: i64 = items.clone().upsert(["name", "qty"], ["name"], updates, qb_item_values)?
+        assert changed == 2
+        assert items.count()? == 4
+        assert items.sum("qty")? == 19
+        assert items.clone().where_eq("name", sql.text("b")).max("qty")? == .Some(10)
+        assert QueryBuilder.table("items").order_by_asc("id").get<QbItemRow>()?.len() == 4
+    }
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct QbItemRow {
+    priv id: i64,
+    priv name: str,
+    priv qty: i64,
+}

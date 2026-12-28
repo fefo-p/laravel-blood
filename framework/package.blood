@@ -1,0 +1,33 @@
+Package {
+    name: "laravel_bloodline"
+    version: "0.20.0"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Env]
+    deps: [
+        Dep {
+            name: "http"
+            source: .Blood
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep {
+            name: "sql"
+            source: .Blood
+            caps: [.Clock]
+        }
+        Dep {
+            name: "sql.sqlite"
+            source: .Blood
+            caps: [.Clock, .Fs, .Stdio]
+        }
+        Dep {
+            name: "sql.pg"
+            source: .Blood
+            caps: [.Clock, .Fs, .Net, .Random]
+        }
+        Dep {
+            name: "config"
+            source: .Blood
+            caps: [.Env, .Fs]
+        }
+    ]
+}

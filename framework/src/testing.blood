@@ -1,0 +1,294 @@
+/// Zero-socket test helpers: drive a full [[Application]] through routing, middleware, handlers,
+/// and error responses, then inspect the captured [[TestResponse]].
+namespace laravel
+
+/// Captured response returned by [[Test]].
+pub struct TestResponse {
+    pub status: u16,
+    pub headers: Vec<(str, str)>,
+    pub body: Vec<u8>,
+}
+
+/// Converts an owned framework response into a test response.
+pub fn TestResponse.from_response(r: Response) -> TestResponse {
+    TestResponse { status: r.status, headers: r.headers.clone(), body: r.body.clone() }
+}
+
+/// First value of header `name` (ASCII case-insensitive), or `None`.
+pub fn TestResponse.header(r: TestResponse, name: str) -> Option<str> {
+    for (k, v) in r.headers {
+        if k.eq_ignore_ascii_case(name) {
+            return .Some(v.clone())
+        }
+    }
+    .None
+}
+
+/// All values of header `name` in order.
+pub fn TestResponse.header_values(r: TestResponse, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for (k, v) in r.headers {
+        if k.eq_ignore_ascii_case(name) {
+            out.push(v.clone())
+        }
+    }
+    out
+}
+
+/// Body as UTF-8 text, or `None` for binary responses.
+pub fn TestResponse.text(r: TestResponse) -> Option<str> {
+    let parsed: Option<str> = try { .Some(std.bytes.to_str(r.body.view_of())?) } catch { std.Malformed { .. } => .None }
+    parsed
+}
+
+/// Decodes the body as JSON `T`.
+pub fn TestResponse.json<T: std.Json>(r: TestResponse) -> T fails { std.json.Bad } {
+    let text: str = r.text() ?? ""
+    let value: T = std.json.decode<T>(text)?
+    value
+}
+
+/// Whether the status is in `200..=299`.
+pub fn TestResponse.is_ok(r: TestResponse) -> bool {
+    r.status >= 200 && r.status < 300
+}
+
+/// Whether the status is a redirect (`300..=399`).
+pub fn TestResponse.is_redirect(r: TestResponse) -> bool {
+    r.status >= 300 && r.status < 400
+}
+
+/// Whether the status is a client error (`400..=499`).
+pub fn TestResponse.is_client_error(r: TestResponse) -> bool {
+    r.status >= 400 && r.status < 500
+}
+
+/// Whether the status is a server error (`500..=599`).
+pub fn TestResponse.is_server_error(r: TestResponse) -> bool {
+    r.status >= 500 && r.status < 600
+}
+
+/// Extracts the value of `Set-Cookie: name=value; ...` from the response, or `None`.
+pub fn TestResponse.cookie(r: TestResponse, name: str) -> Option<str> {
+    let prefix: str = "$name="
+    for line in r.headers {
+        if line.0.eq_ignore_ascii_case("set-cookie") && line.1.starts_with(prefix) {
+            let rest: str = line.1[prefix.len()..].clone()
+            let semi: u64 = std.text.find(rest, ";") ?? rest.len()
+            return .Some(rest[..semi].clone())
+        }
+    }
+    .None
+}
+
+/// Parses every `Set-Cookie` header into `(name, value)` pairs in response order.
+pub fn TestResponse.cookies(r: TestResponse) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for (k, v) in r.headers {
+        if !k.eq_ignore_ascii_case("set-cookie") { continue }
+        let eq: u64 = std.text.find(v, "=") ?? v.len()
+        if eq == 0 || eq >= v.len() { continue }
+        let name: str = v[..eq].clone()
+        let rest: str = v[eq + 1..].clone()
+        let semi: u64 = std.text.find(rest, ";") ?? rest.len()
+        out.push((name, rest[..semi].clone()))
+    }
+    out
+}
+
+/// Whether the status code equals `status`.
+pub fn TestResponse.status_is(r: TestResponse, status: u16) -> bool {
+    r.status == status
+}
+
+/// Whether the text body contains `needle`.
+pub fn TestResponse.see(r: TestResponse, needle: str) -> bool {
+    (r.text() ?? "").contains(needle)
+}
+
+/// The redirect target from `Location`, or `None`.
+pub fn TestResponse.location(r: TestResponse) -> Option<str> {
+    r.header("location")
+}
+
+/// Whether the response redirects to `location`.
+pub fn TestResponse.redirects_to(r: TestResponse, location: str) -> bool {
+    r.is_redirect() && r.header("location") == .Some(location.clone())
+}
+
+/// Whether header `name` has the first value `value` (case-insensitive name, exact value).
+pub fn TestResponse.has_header_value(r: TestResponse, name: str, value: str) -> bool {
+    r.header(name) == .Some(value.clone())
+}
+
+/// Assertion-friendly facade over [[Application.handle]].
+@derive(Copy)
+pub struct Test {}
+
+/// Sends a prebuilt [[Request]].
+pub fn Test.request<S: ?Discard>(app: Application<S>, state: S, req: Request) -> TestResponse {
+    let res: Response = app.handle(req, state)
+    TestResponse.from_response(res)
+}
+
+/// Sends `GET target`.
+pub fn Test.get<S: ?Discard>(app: Application<S>, state: S, target: str) -> TestResponse {
+    Test.request(app, state, Request.get(target))
+}
+
+/// Sends `POST target` with a JSON body.
+pub fn Test.post_json<S: ?Discard>(app: Application<S>, state: S, target: str, body: str) -> TestResponse {
+    Test.request(app, state, Request.post(target).with_json(body))
+}
+
+/// Sends `POST target` with an `application/x-www-form-urlencoded` body.
+pub fn Test.post_form<S: ?Discard>(app: Application<S>, state: S, target: str, body: str) -> TestResponse {
+    Test.request(app, state, Request.post(target).with_form(body))
+}
+
+/// Sends `PUT target` with a JSON body.
+pub fn Test.put_json<S: ?Discard>(app: Application<S>, state: S, target: str, body: str) -> TestResponse {
+    Test.request(app, state, Request.put(target).with_json(body))
+}
+
+/// Sends `PATCH target` with a JSON body.
+pub fn Test.patch_json<S: ?Discard>(app: Application<S>, state: S, target: str, body: str) -> TestResponse {
+    Test.request(app, state, Request.patch(target).with_json(body))
+}
+
+/// Sends `DELETE target`.
+pub fn Test.delete<S: ?Discard>(app: Application<S>, state: S, target: str) -> TestResponse {
+    Test.request(app, state, Request.delete(target))
+}
+
+/// Sends a prebuilt [[Request]] through `Application.dispatch` (action routes, middleware
+/// groups, error conversion, and request logging). Provide an `Actions` layer and `Log` layer.
+pub fn Test.dispatch<S: ?Discard>(app: Application<S>, state: S, req: Request) -> TestResponse needs { Actions, Log } {
+    let res: Response = app.dispatch(req, state)
+    TestResponse.from_response(res)
+}
+
+/// Stateful test client for the full service kernel (`Application.dispatch`): it remembers
+/// cookies from `Set-Cookie` responses and default headers, so web flows such as flash messages
+/// can be exercised across requests without wiring cookies by hand.
+pub struct TestClient {
+    pub cookies: Vec<(str, str)>,
+    pub headers: Vec<(str, str)>,
+}
+
+/// Creates an empty client with no remembered cookies or headers.
+pub fn TestClient.new() -> TestClient {
+    TestClient { cookies: [], headers: [] }
+}
+
+/// Reads a remembered cookie value, or `None`.
+pub fn TestClient.cookie(c: TestClient, name: str) -> Option<str> {
+    for (k, v) in c.cookies {
+        if k == name {
+            return .Some(v.clone())
+        }
+    }
+    .None
+}
+
+/// Sets a default header sent with future requests unless the request sets it explicitly.
+pub fn TestClient.with_header(mut c: TestClient, name: str, value: str) {
+    let out: Vec<(str, str)> = []
+    let found: bool = false
+    for (k, v) in c.headers {
+        if k.eq_ignore_ascii_case(name) {
+            out.push((name.clone(), value.clone()))
+            found = true
+        } else {
+            out.push((k.clone(), v.clone()))
+        }
+    }
+    if !found {
+        out.push((name.clone(), value.clone()))
+    }
+    c.headers = out
+}
+
+/// Stores or replaces one remembered cookie.
+pub fn TestClient.set_cookie(mut c: TestClient, name: str, value: str) {
+    let out: Vec<(str, str)> = []
+    let found: bool = false
+    for (k, v) in c.cookies {
+        if k == name {
+            out.push((name.clone(), value.clone()))
+            found = true
+        } else {
+            out.push((k.clone(), v.clone()))
+        }
+    }
+    if !found {
+        out.push((name.clone(), value.clone()))
+    }
+    c.cookies = out
+}
+
+/// Forgets all remembered cookies.
+pub fn TestClient.clear_cookies(mut c: TestClient) {
+    c.cookies.clear()
+}
+
+/// Sends `req` through `Application.dispatch`, attaching remembered cookies/headers when the
+/// request does not set them, then records any `Set-Cookie` values from the response.
+pub fn TestClient.request(mut c: TestClient, app: Application<()>, req: Request) -> TestResponse needs { Actions, Log } {
+    let sent: Request = req.clone()
+    for (name, value) in c.cookies {
+        if sent.cookie(name) is .None {
+            sent = sent.with_cookie(name, value)
+        }
+    }
+    for (name, value) in c.headers {
+        if sent.header(name) is .None {
+            sent = sent.with_header(name, value)
+        }
+    }
+    let res: TestResponse = Test.dispatch(app, (), sent)
+    for (name, value) in res.cookies() {
+        c.set_cookie(name, value)
+    }
+    res
+}
+
+/// Sends `GET target` with the client's cookies and headers.
+pub fn TestClient.get(mut c: TestClient, app: Application<()>, target: str) -> TestResponse needs { Actions, Log } {
+    c.request(app, Request.get(target))
+}
+
+/// Sends `POST target` with a JSON body.
+pub fn TestClient.post_json(mut c: TestClient, app: Application<()>, target: str, body: str) -> TestResponse needs { Actions, Log } {
+    c.request(app, Request.post(target).with_json(body))
+}
+
+/// Sends `POST target` with an `application/x-www-form-urlencoded` body.
+pub fn TestClient.post_form(mut c: TestClient, app: Application<()>, target: str, body: str) -> TestResponse needs { Actions, Log } {
+    c.request(app, Request.post(target).with_form(body))
+}
+
+/// Sends `PUT target` with a JSON body.
+pub fn TestClient.put_json(mut c: TestClient, app: Application<()>, target: str, body: str) -> TestResponse needs { Actions, Log } {
+    c.request(app, Request.put(target).with_json(body))
+}
+
+/// Sends `PATCH target` with a JSON body.
+pub fn TestClient.patch_json(mut c: TestClient, app: Application<()>, target: str, body: str) -> TestResponse needs { Actions, Log } {
+    c.request(app, Request.patch(target).with_json(body))
+}
+
+/// Sends `DELETE target`.
+pub fn TestClient.delete(mut c: TestClient, app: Application<()>, target: str) -> TestResponse needs { Actions, Log } {
+    c.request(app, Request.delete(target))
+}
+
+/// Follows a redirect response when it has a `Location` header; otherwise returns `res`.
+pub fn TestClient.follow(mut c: TestClient, app: Application<()>, res: TestResponse) -> TestResponse needs { Actions, Log } {
+    if res.is_redirect() {
+        if res.header("location") is .Some(target) {
+            return c.get(app, target)
+        }
+    }
+    res.clone()
+}

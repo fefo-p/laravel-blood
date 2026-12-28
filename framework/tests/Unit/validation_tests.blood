@@ -1,0 +1,304 @@
+namespace laravel
+
+test "valid profile passes validation and exposes typed values" {
+    let input: Input = Input.from_pairs([
+        ("name", "Ada Lovelace"),
+        ("email", "ada@example.com"),
+        ("age", "36"),
+        ("role", "admin"),
+        ("password", "correct-horse"),
+        ("password_confirmation", "correct-horse"),
+        ("newsletter", "true"),
+    ])
+    let v: Validator = Validator.new(input)
+    v.rules("name", "required|string|min:2|max:80")
+    v.rules("email", "required|email")
+    v.rules("age", "required|integer|min:18|max:120")
+    v.rules("role", "required|in:admin,editor,viewer")
+    v.rules("password", "required|string|min:8|confirmed")
+    v.rules("newsletter", "boolean")
+    let result: ValidationResult = v.validate()
+    assert result.passed() && !result.failed()
+    assert result.error_count() == 0
+    assert result.string("name") == .Some("Ada Lovelace")
+    assert result.u64("age") == .Some(36)
+    assert result.i64("age") == .Some(36)
+    assert result.bool("newsletter") == .Some(true)
+    assert result.field_errors("name").len() == 0
+    assert result.first_error("name") is .None
+}
+
+test "required fields fail when missing or whitespace-only" {
+    let input: Input = Input.from_pairs([("name", "   "), ("nickname", "")])
+    let v: Validator = Validator.new(input)
+    v.rules("name", "required|string|min:3")
+    v.rules("email", "required|email")
+    v.rules("nickname", "required")
+    let result: ValidationResult = v.validate()
+    assert result.failed()
+    assert result.error_count() == 3
+    assert result.first_error("email") == .Some("The email field is required.")
+    assert result.first_error("name") == .Some("The name field is required.")
+    assert result.first_error("nickname") == .Some("The nickname field is required.")
+}
+
+test "optional missing fields skip their remaining rules" {
+    let input: Input = Input.from_pairs([("name", "Ada")])
+    let v: Validator = Validator.new(input)
+    v.rules("name", "required|string")
+    v.rules("bio", "string|min:20")
+    v.rules("age", "integer|min:18")
+    let result: ValidationResult = v.validate()
+    assert result.passed()
+    assert result.string("bio") is .None
+    assert result.u64("age") is .None
+}
+
+test "string length rules count Unicode characters, not bytes" {
+    let input: Input = Input.from_pairs([
+        ("short", "éé"),
+        ("long", "abcdef"),
+        ("exact", "abc"),
+        ("range_ok", "abcd"),
+        ("range_bad", "abcdef"),
+    ])
+    let v: Validator = Validator.new(input)
+    v.rules("short", "string|min:3|max:5")
+    v.rules("long", "string|max:5")
+    v.rules("exact", "size:3")
+    v.rules("range_ok", "between:2,4")
+    v.rules("range_bad", "between:2,4")
+    let result: ValidationResult = v.validate()
+    assert result.failed()
+    assert result.first_error("short") == .Some("The short field must be at least 3 characters.")
+    assert result.first_error("long") == .Some("The long field must not be greater than 5 characters.")
+    assert result.first_error("exact") is .None
+    assert result.first_error("range_ok") is .None
+    assert result.first_error("range_bad") == .Some("The range bad field must be between 2 and 4 characters.")
+}
+
+test "numeric rules validate type, range, and size" {
+    let input: Input = Input.from_pairs([
+        ("age", "17"),
+        ("score", "101.5"),
+        ("bad_int", "12.5"),
+        ("bad_num", "abc"),
+        ("price", "19.99"),
+        ("qty", "3"),
+        ("huge", "999"),
+        ("neg", "-5"),
+    ])
+    let v: Validator = Validator.new(input)
+    v.rules("age", "required|integer|min:18|max:120")
+    v.rules("score", "numeric|max:100")
+    v.rules("bad_int", "integer")
+    v.rules("bad_num", "numeric|min:1")
+    v.rules("price", "numeric|between:10,20")
+    v.rules("qty", "integer|size:3")
+    v.rules("huge", "integer|max:100")
+    v.rules("neg", "integer|min:0")
+    let result: ValidationResult = v.validate()
+    assert result.first_error("age") == .Some("The age field must be at least 18.")
+    assert result.first_error("score") == .Some("The score field must not be greater than 100.")
+    assert result.first_error("bad_int") == .Some("The bad int field must be an integer.")
+    assert result.first_error("bad_num") == .Some("The bad num field must be a number.")
+    assert result.first_error("price") is .None
+    assert result.first_error("qty") is .None
+    assert result.first_error("huge") == .Some("The huge field must not be greater than 100.")
+    assert result.first_error("neg") == .Some("The neg field must be at least 0.")
+    assert result.i64("neg") == .Some(-5)
+}
+
+test "email, url, and uuid rules share the public format helpers" {
+    assert valid_email("ada@example.com")
+    assert valid_email("first.last+tag@sub.example.co.uk")
+    assert !valid_email("plain")
+    assert !valid_email("a@b")
+    assert !valid_email("a@b..com")
+    assert !valid_email("@example.com")
+    assert !valid_email("a b@example.com")
+
+    assert valid_url("https://example.com/path?q=1")
+    assert valid_url("http://localhost:8080")
+    assert !valid_url("ftp://example.com")
+    assert !valid_url("https://")
+    assert !valid_url("https://exa mple.com")
+
+    assert valid_uuid("123e4567-e89b-12d3-a456-426614174000")
+    assert !valid_uuid("123e4567-e89b-12d3-a456")
+    assert !valid_uuid("zzze4567-e89b-12d3-a456-426614174000")
+
+    let input: Input = Input.from_pairs([
+        ("email", "not-an-email"),
+        ("site", "ftp://example.com"),
+        ("id", "nope"),
+    ])
+    let v: Validator = Validator.new(input)
+    v.rules("email", "email")
+    v.rules("site", "url")
+    v.rules("id", "uuid")
+    let result: ValidationResult = v.validate()
+    assert result.error_count() == 3
+    assert result.first_error("email") == .Some("The email field must be a valid email address.")
+    assert result.first_error("site") == .Some("The site field must be a valid URL.")
+    assert result.first_error("id") == .Some("The id field must be a valid UUID.")
+}
+
+test "boolean, choice, comparison, prefix, case, and character-class rules" {
+    let input: Input = Input.from_pairs([
+        ("flag", "yes"),
+        ("bad_flag", "maybe"),
+        ("role", "owner"),
+        ("banned", "root"),
+        ("code", "abc-123"),
+        ("code2", "abc-124"),
+        ("upper", "ABC"),
+        ("lower", "abc"),
+        ("name", "Ada 2"),
+        ("word", "Ada"),
+        ("digits", "12345"),
+        ("digits_bad", "12a"),
+        ("tag", "rust-lang"),
+    ])
+    let v: Validator = Validator.new(input)
+    v.rules("flag", "boolean")
+    v.rules("bad_flag", "boolean")
+    v.rules("role", "in:admin,editor")
+    v.rules("banned", "not_in:root,admin")
+    v.rules("code", "starts_with:abc-|ends_with:123")
+    v.rules("code2", "ends_with:123")
+    v.rules("upper", "uppercase")
+    v.rules("lower", "lowercase")
+    v.rules("name", "alpha")
+    v.rules("word", "alpha")
+    v.rules("digits", "digits:5")
+    v.rules("digits_bad", "digits")
+    v.rules("tag", "alphanumeric")
+    let result: ValidationResult = v.validate()
+    assert result.first_error("flag") is .None
+    assert result.bool("flag") == .Some(true)
+    assert result.first_error("bad_flag") == .Some("The bad flag field must be true or false.")
+    assert result.first_error("role") == .Some("The role field must be one of: admin, editor.")
+    assert result.first_error("banned") == .Some("The banned field must not be one of: root, admin.")
+    assert result.first_error("code") is .None
+    assert result.first_error("code2") == .Some("The code2 field must end with 123.")
+    assert result.first_error("upper") is .None
+    assert result.first_error("lower") is .None
+    assert result.first_error("name") == .Some("The name field may only contain letters.")
+    assert result.first_error("word") is .None
+    assert result.first_error("digits") is .None
+    assert result.first_error("digits_bad") == .Some("The digits bad field must contain only digits.")
+    assert result.first_error("tag") == .Some("The tag field may only contain letters and numbers.")
+}
+
+test "confirmed, same, and different compare against other fields" {
+    let input: Input = Input.from_pairs([
+        ("password", "secret123"),
+        ("password_confirmation", "secret124"),
+        ("email", "a@example.com"),
+        ("email_repeat", "a@example.com"),
+        ("old", "same"),
+        ("new", "same"),
+    ])
+    let v: Validator = Validator.new(input)
+    v.rules("password", "required|confirmed")
+    v.rules("email", "same:email_repeat")
+    v.rules("new", "different:old")
+    let result: ValidationResult = v.validate()
+    assert result.first_error("password") == .Some("The password field confirmation does not match.")
+    assert result.first_error("email") is .None
+    assert result.first_error("new") == .Some("The new field must be different from the old field.")
+}
+
+test "multiple rules on one field accumulate errors and unknown rules are reported" {
+    let input: Input = Input.from_pairs([("age", "12"), ("code", "x")])
+    let v: Validator = Validator.new(input)
+    v.rules("age", "integer|min:18|max:65|in:30,40")
+    v.rules("code", "required|mystery")
+    v.rules("age", "between:20,60")
+    let result: ValidationResult = v.validate()
+    assert result.error_count() == 4
+    assert result.field_errors("age").len() == 3
+    assert result.first_error("code") == .Some("The code field has an invalid validation rule `mystery`.")
+    let all: Map<str, Vec<str>> = result.errors()
+    assert all.lookup("age") is .Some(_)
+}
+
+test "validation result converts to a 422 JSON error response" {
+    let input: Input = Input.from_pairs([("email", "bad")])
+    let v: Validator = Validator.new(input)
+    v.rules("email", "required|email")
+    let result: ValidationResult = v.validate()
+    let res: Response = result.to_response()
+    assert res.status == 422
+    assert res.header("Content-Type") == .Some("application/json")
+    let body: str = res.text_body() ?? ""
+    assert body.contains("The given data was invalid.")
+    assert body.contains("The email field must be a valid email address.")
+}
+
+test "validator works directly on parsed JSON request input including nested fields" {
+    let req: Request = Request.post("/users").with_json(r#"{"name":"Grace","age":45,"address":{"city":"Arlington"}}"#)
+    let v: Validator = Validator.new(req.input())
+    v.rules("name", "required|string|min:2")
+    v.rules("age", "required|integer|min:18")
+    v.rules("address.city", "required|string")
+    v.rules("nickname", "string|max:20")
+    let result: ValidationResult = v.validate()
+    assert result.passed()
+    assert result.u64("age") == .Some(45)
+    assert result.string("address.city") == .Some("Arlington")
+    let bag: Input = result.into_input()
+    assert bag.string("name") == .Some("Grace")
+}
+
+priv fn even_check(value: str, _arg: str) -> bool {
+    let n: i64 = std.num.parse_i64(value.trim()) catch { _ => return false }
+    n % 2 == 0
+}
+
+priv fn starts_check(value: str, arg: str) -> bool {
+    value.starts_with(arg)
+}
+
+test "custom validation rules support args and message placeholders" {
+    let input: Input = Input.from_pairs([
+        ("count", "3"),
+        ("good", "4"),
+        ("code", "xx-1"),
+    ])
+    let v: Validator = Validator.new(input)
+    v.custom("even", even_check, "The {field} field must be an even number.")
+    v.custom("starts", starts_check, "The {field} field must start with {arg}.")
+    v.rules("count", "even")
+    v.rules("good", "even")
+    v.rules("code", "starts:ok-")
+    let result: ValidationResult = v.validate()
+    assert result.failed()
+    assert result.first_error("count") == .Some("The count field must be an even number.")
+    assert result.first_error("good") is .None
+    assert result.first_error("code") == .Some("The code field must start with ok-.")
+    assert result.error_count() == 2
+}
+
+test "form request helper builds validators and error bags" {
+    let req: Request = Request.post("/users").with_form("name=Ada&email=bad")
+    let rules: Vec<(str, str)> = [("name", "required|min:2"), ("email", "required|email")]
+    let result: ValidationResult = FormRequest.validate(FormRequest.new(req), rules)
+    assert result.failed()
+    let bag: ErrorBag = result.to_error_bag()
+    assert !bag.is_empty() && bag.has("email") && !bag.has("name")
+    assert bag.count() == 1
+    assert bag.first("email") == .Some("The email field must be a valid email address.")
+    assert bag.all().lookup("email").is_some()
+    let ok_req: Request = Request.post("/users").with_form("name=Ada&email=ada@example.com")
+    let ok: ValidationResult = FormRequest.new(ok_req).validate([("name", "required"), ("email", "required|email")])
+    assert ok.passed() && ok.to_error_bag().is_empty()
+
+    let bag2: ErrorBag = ErrorBag.new()
+    bag2.add("field", "first problem")
+    bag2.add("field", "second problem")
+    assert bag2.count() == 2 && bag2.first("field") == .Some("first problem")
+    assert bag2.all().lookup("field") == .Some(["first problem", "second problem"])
+    assert bag2.first("missing") is .None
+}

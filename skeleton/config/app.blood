@@ -1,0 +1,52 @@
+namespace laravel
+
+/// Application settings read from `.env` with Laravel-style fallbacks.
+@derive(Eq, Show)
+pub struct AppSettings {
+    pub app_name: str = "Laravel Bloodline App",
+    pub app_env: str = "local",
+    pub debug: bool = false,
+    pub app_key: str = "laravel-bloodline-dev-key-change-me",
+    pub session_cookie: str = "laravel_session",
+    pub session_lifetime_ms: u64 = 86_400_000,
+}
+
+/// Fallback settings used when no configuration is supplied (tests, tools).
+pub fn AppSettings.default() -> AppSettings {
+    AppSettings {}
+}
+
+/// Reads the application settings from `cfg`, falling back to [[AppSettings.default]] for any key
+/// missing from `.env`.
+pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
+    let lifetime_secs: u64 = cfg.u64("SESSION_LIFETIME", 86_400)
+    let lifetime_ms: u64 = if lifetime_secs > std.u64.MAX / 1000 { std.u64.MAX } else { lifetime_secs * 1000 }
+    AppSettings {
+        app_name: cfg.get("APP_NAME", "Laravel Bloodline App"),
+        app_env: cfg.get("APP_ENV", "local"),
+        debug: cfg.bool("APP_DEBUG", false),
+        app_key: cfg.get("APP_KEY", "laravel-bloodline-dev-key-change-me"),
+        session_cookie: cfg.get("SESSION_COOKIE", "laravel_session"),
+        session_lifetime_ms: lifetime_ms,
+    }
+}
+
+/// Every configuration key the application reads; listed keys can be overridden by real process env vars.
+pub fn config_keys() -> [str; 14] {
+    [
+        "APP_NAME",
+        "APP_ENV",
+        "APP_DEBUG",
+        "APP_KEY",
+        "APP_HOST",
+        "APP_PORT",
+        "SESSION_COOKIE",
+        "SESSION_LIFETIME",
+        "DB_CONNECTION",
+        "DB_DATABASE",
+        "DB_HOST",
+        "DB_PORT",
+        "DB_USERNAME",
+        "DB_PASSWORD",
+    ]
+}

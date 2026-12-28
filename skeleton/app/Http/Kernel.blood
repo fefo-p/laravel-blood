@@ -1,0 +1,60 @@
+namespace app
+
+/// Service implementation for the demo's action routes. Constructing this layer boots the app:
+/// migrations and session configuration run once. Each request dispatches one controller
+/// function; `sql.Error` failures become a `HandlerError` rendered and logged by
+/// `Application.dispatch`.
+pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs { sql.Db, laravel.Sessions, std.sys.Fs } fails { sql.Error } {
+    let booted: () = boot_app(settings)?
+
+    fn run(action: u32, req: laravel.Request) -> laravel.Response fails { laravel.HandlerError } {
+        let result: Result<laravel.Response, sql.Error> = try {
+            .Ok(match action {
+                ACTION_HOME => home(req, settings)?,
+                ACTION_HEALTH => health(),
+                ACTION_ASSET_CSS => asset_css(),
+                ACTION_DOCS => docs_page(req, settings),
+                _ => laravel.error_response(req, 404, "Not Found"),
+            })
+        } catch { e => .Err(e) }
+        match result {
+            .Ok(response) => response,
+            .Err(error) => fail laravel.HandlerError { status: 500, message: "Database error: $error" },
+        }
+    }
+}
+
+/// The `http.App` layer that serves the built application. It needs the app's `Actions` layer
+/// (which owns boot migrations and service-aware request handling) and `Log` for request lines.
+pub layer Http(move settings: laravel.AppSettings): http.App needs { laravel.Actions, laravel.Log } {
+    let app: laravel.Application<()> = laravel.build_app_with(settings)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        laravel.register_catch_all(mut b)?
+    }
+
+    fn handle(mut raw: http.Request) -> http.Response {
+        let req: laravel.Request = laravel.Request.from_http(raw)
+        let res: laravel.Response = app.dispatch(req, ())
+        res.to_http()
+    }
+}
+
+/// Binds `APP_HOST:APP_PORT` and serves the `http.App` layer. `APP_PORT` defaults to 8080.
+pub fn serve_app(config: laravel.Config, settings: laravel.AppSettings, connection: str) -> () needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { laravel.ConfigError, std.sys.IoError, http.RouteConflict } {
+    let port: u16 = config.u16("APP_PORT", 8080)
+    let host: str = config.get("APP_HOST", "127.0.0.1").trim().clone()
+    let addr: u32 = if host == "0.0.0.0" {
+        http.ANY_ADDR
+    } else if host == "localhost" || host == "127.0.0.1" {
+        http.LOOPBACK
+    } else {
+        let ip: std.sys.Ipv4Addr = std.sys.Ipv4Addr.parse(host) catch {
+            _ => fail laravel.ConfigError { message: "APP_HOST must be an IPv4 address or localhost, got `$host`" },
+        }
+        ip.bits()
+    }
+    let banner: str = "${settings.app_name} (${settings.app_env}) listening on http://${host}:${port} [db: $connection]"
+    std.sys.Stdio.eprintln(banner)
+    http.serve_with(port, http.ServeOptions { addr }, { _ => .Continue })?
+}

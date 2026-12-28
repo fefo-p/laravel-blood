@@ -1,0 +1,73 @@
+/// Structured application logging behind the `Log` service. `Application.dispatch` writes one
+/// request line per request and logs handler failures; application code may write its own lines.
+/// `Log.Stdio` is the production default (stderr), `Log.Memory` records lines for tests, and
+/// `Log.Null` discards them.
+namespace laravel
+
+/// One recorded log line.
+@derive(std.Json, Eq, Show)
+pub struct LogRecord {
+    pub level: str,
+    pub message: str,
+}
+
+/// Application log sink. `entries` and `clear` expose recorded lines for `Log.Memory`; the
+/// production `Log.Stdio` layer returns an empty list and ignores `clear`.
+pub service Log default Log.Stdio {
+    fn write(level: str, message: str)
+    fn info(message: str) {
+        Log.write("info", message)
+    }
+    fn warn(message: str) {
+        Log.write("warn", message)
+    }
+    fn error(message: str) {
+        Log.write("error", message)
+    }
+    fn entries() -> Vec<LogRecord> {
+        []
+    }
+    fn clear() {}
+}
+
+/// Writes `[level] message` to stderr. Provide it with `std.sys.Stdio` (or `std.sys.Host`).
+pub layer Log.Stdio: Log needs { std.sys.Stdio } {
+    fn write(level: str, message: str) {
+        std.sys.Stdio.eprintln("[$level] $message")
+    }
+}
+
+/// Writes one JSON object per line (`{"level":...,"message":...}`) to stderr.
+pub layer Log.Json: Log needs { std.sys.Stdio } {
+    fn write(level: str, message: str) {
+        std.sys.Stdio.eprintln(std.json.encode(LogRecord { level: level.clone(), message: message.clone() }))
+    }
+}
+
+/// Records log lines in memory for tests (`Log.Memory` is the default test layer).
+pub layer Log.Memory: Log {
+    let records: std.sync.Shared<std.sync.Mutex<Vec<LogRecord>>> = std.sync.Shared.new_mutex<Vec<LogRecord>>([])
+
+    fn write(level: str, message: str) {
+        std.sync.Shared.with_mutex<Vec<LogRecord>, ()>(records, |mut items: Vec<LogRecord>| -> () {
+            items.push(LogRecord { level: level.clone(), message: message.clone() })
+        })
+    }
+
+    fn entries() -> Vec<LogRecord> {
+        std.sync.Shared.with_mutex<Vec<LogRecord>, Vec<LogRecord>>(records, |mut items: Vec<LogRecord>| -> Vec<LogRecord> {
+            items.clone()
+        })
+    }
+
+    fn clear() {
+        std.sync.Shared.with_mutex<Vec<LogRecord>, ()>(records, |mut items: Vec<LogRecord>| -> () {
+            items.clear()
+        })
+    }
+}
+
+/// Discards every log line.
+pub layer Log.Null: Log {
+    fn write(_level: str, _message: str) {}
+}

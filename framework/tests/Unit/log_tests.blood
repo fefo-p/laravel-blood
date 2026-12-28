@@ -1,0 +1,14 @@
+namespace laravel
+
+test "json log layer writes structured lines to stderr" {
+    provide { std.sys.Stdio.Capture, Log.Json } {
+        Log.info("hello world")
+        Log.error("boom")
+        let out: str = std.sys.Stdio.Capture.stderr_text()?
+        assert out.contains("{\"level\":\"info\",\"message\":\"hello world\"}")
+        assert out.contains("{\"level\":\"error\",\"message\":\"boom\"}")
+        assert out.lines().len() == 2
+        assert Log.entries().len() == 0
+        Log.clear()
+    }
+}

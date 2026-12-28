@@ -1,0 +1,728 @@
+/// A fluent, dialect-aware SQL query builder over the `sql.Db` service. Conditions default to
+/// `AND`; `where_any`/`or_where_any` (and `where_all`/`or_where_all`) add grouped OR/AND
+/// conditions. Values are always bound (`?`, rewritten by `sql.pg`); identifiers are quoted for
+/// the active dialect (double quotes on SQLite/PostgreSQL, backticks on MySQL).
+///
+/// ```blood
+/// let q: QueryBuilder = QueryBuilder.table("posts")
+///     .select(["id", "title"])
+///     .where_eq("published", sql.bool(true))
+///     .order_by_desc("id")
+///     .limit(10)
+/// let posts: Vec<Post> = q.clone().get()?
+/// let total: i64 = q.count()?
+/// ```
+namespace laravel
+
+/// Sort direction for [[QueryBuilder.order_by]].
+@derive(Copy, Eq, Show)
+pub enum OrderDirection {
+    Asc,
+    Desc,
+}
+
+@derive(Copy, Eq, Show)
+priv enum WhereKind {
+    Eq,
+    Ne,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    Like,
+    In,
+    NotIn,
+    IsNull,
+    IsNotNull,
+}
+
+priv struct WhereClause {
+    priv column: str,
+    priv kind: WhereKind,
+    priv values: Vec<sql.Val>,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Connector {
+    And,
+    Or,
+}
+
+priv enum WhereEntry {
+    Clause { connector: Connector, clause: WhereClause },
+    Group { connector: Connector, any: bool, entries: Vec<WhereEntry> },
+}
+
+/// Mutable builder passed to [[QueryBuilder.where_any]] / `where_all` groups. Methods append
+/// conditions to the group; the group joins them with OR (`where_any`) or AND (`where_all`).
+pub struct WhereBuilder {
+    priv q: QueryBuilder,
+}
+
+/// Creates an empty condition builder for a grouped clause.
+pub fn WhereBuilder.new() -> WhereBuilder {
+    WhereBuilder { q: QueryBuilder.table("_where") }
+}
+
+pub fn WhereBuilder.where_eq(mut w: WhereBuilder, column: str, value: sql.Val) {
+    w.q = w.q.where_eq(column, value)
+}
+pub fn WhereBuilder.where_ne(mut w: WhereBuilder, column: str, value: sql.Val) {
+    w.q = w.q.where_ne(column, value)
+}
+pub fn WhereBuilder.where_gt(mut w: WhereBuilder, column: str, value: sql.Val) {
+    w.q = w.q.where_gt(column, value)
+}
+pub fn WhereBuilder.where_gte(mut w: WhereBuilder, column: str, value: sql.Val) {
+    w.q = w.q.where_gte(column, value)
+}
+pub fn WhereBuilder.where_lt(mut w: WhereBuilder, column: str, value: sql.Val) {
+    w.q = w.q.where_lt(column, value)
+}
+pub fn WhereBuilder.where_lte(mut w: WhereBuilder, column: str, value: sql.Val) {
+    w.q = w.q.where_lte(column, value)
+}
+pub fn WhereBuilder.where_like(mut w: WhereBuilder, column: str, pattern: str) {
+    w.q = w.q.where_like(column, pattern)
+}
+pub fn WhereBuilder.where_in(mut w: WhereBuilder, column: str, values: Vec<sql.Val>) {
+    w.q = w.q.where_in(column, values)
+}
+pub fn WhereBuilder.where_not_in(mut w: WhereBuilder, column: str, values: Vec<sql.Val>) {
+    w.q = w.q.where_not_in(column, values)
+}
+pub fn WhereBuilder.where_null(mut w: WhereBuilder, column: str) {
+    w.q = w.q.where_null(column)
+}
+pub fn WhereBuilder.where_not_null(mut w: WhereBuilder, column: str) {
+    w.q = w.q.where_not_null(column)
+}
+
+priv struct JoinClause {
+    priv table: str,
+    priv left: str,
+    priv right: str,
+    priv left_outer: bool,
+}
+
+priv struct OrderClause {
+    priv column: str,
+    priv descending: bool,
+}
+
+/// A reusable SELECT/UPDATE/DELETE description. Every builder method consumes and returns the
+/// builder, so chains read left to right. `clone()` a builder when you need to run several
+/// statements from the same conditions.
+pub struct QueryBuilder {
+    priv table: str,
+    priv columns: Vec<str> = [],
+    priv is_distinct: bool = false,
+    priv joins: Vec<JoinClause> = [],
+    priv wheres: Vec<WhereEntry> = [],
+    priv orders: Vec<OrderClause> = [],
+    priv limit_count: Option<u64> = .None,
+    priv offset_count: Option<u64> = .None,
+}
+
+/// Starts a query against `table`.
+pub fn QueryBuilder.table(table: str) -> QueryBuilder {
+    QueryBuilder { table: table.clone() }
+}
+
+/// Sets the selected columns (`[]` resets to `*`). Dotted names such as `posts.id` are quoted
+/// part by part.
+pub fn QueryBuilder.select(move q: QueryBuilder, columns: Vec<str>) -> QueryBuilder {
+    q.columns = columns.clone()
+    q
+}
+
+/// Adds `DISTINCT` to the SELECT list.
+pub fn QueryBuilder.distinct(move q: QueryBuilder) -> QueryBuilder {
+    q.is_distinct = true
+    q
+}
+
+/// Adds an `INNER JOIN table ON left = right` clause.
+pub fn QueryBuilder.join(move q: QueryBuilder, table: str, left: str, right: str) -> QueryBuilder {
+    q.joins.push(JoinClause { table: table.clone(), left: left.clone(), right: right.clone(), left_outer: false })
+    q
+}
+
+/// Adds a `LEFT JOIN table ON left = right` clause.
+pub fn QueryBuilder.left_join(move q: QueryBuilder, table: str, left: str, right: str) -> QueryBuilder {
+    q.joins.push(JoinClause { table: table.clone(), left: left.clone(), right: right.clone(), left_outer: true })
+    q
+}
+
+pub fn QueryBuilder.where_eq(move q: QueryBuilder, column: str, value: sql.Val) -> QueryBuilder {
+    push_where(mut q, column, WhereKind.Eq, [value.clone()])
+    q
+}
+
+pub fn QueryBuilder.where_ne(move q: QueryBuilder, column: str, value: sql.Val) -> QueryBuilder {
+    push_where(mut q, column, WhereKind.Ne, [value.clone()])
+    q
+}
+
+pub fn QueryBuilder.where_gt(move q: QueryBuilder, column: str, value: sql.Val) -> QueryBuilder {
+    push_where(mut q, column, WhereKind.Gt, [value.clone()])
+    q
+}
+
+pub fn QueryBuilder.where_gte(move q: QueryBuilder, column: str, value: sql.Val) -> QueryBuilder {
+    push_where(mut q, column, WhereKind.Gte, [value.clone()])
+    q
+}
+
+pub fn QueryBuilder.where_lt(move q: QueryBuilder, column: str, value: sql.Val) -> QueryBuilder {
+    push_where(mut q, column, WhereKind.Lt, [value.clone()])
+    q
+}
+
+pub fn QueryBuilder.where_lte(move q: QueryBuilder, column: str, value: sql.Val) -> QueryBuilder {
+    push_where(mut q, column, WhereKind.Lte, [value.clone()])
+    q
+}
+
+/// Adds `column LIKE value`; the caller supplies `%`/`_` wildcards in `pattern`.
+pub fn QueryBuilder.where_like(move q: QueryBuilder, column: str, pattern: str) -> QueryBuilder {
+    push_where(mut q, column, WhereKind.Like, [sql.text(pattern)])
+    q
+}
+
+/// Adds `column IN (?, ?, ...)`. An empty list fails `sql.Error.Usage` when the query runs.
+pub fn QueryBuilder.where_in(move q: QueryBuilder, column: str, values: Vec<sql.Val>) -> QueryBuilder {
+    push_where(mut q, column, WhereKind.In, values.clone())
+    q
+}
+
+/// Adds `column NOT IN (?, ?, ...)`. An empty list fails `sql.Error.Usage` when the query runs.
+pub fn QueryBuilder.where_not_in(move q: QueryBuilder, column: str, values: Vec<sql.Val>) -> QueryBuilder {
+    push_where(mut q, column, WhereKind.NotIn, values.clone())
+    q
+}
+
+/// Adds `column IS NULL`.
+pub fn QueryBuilder.where_null(move q: QueryBuilder, column: str) -> QueryBuilder {
+    push_where(mut q, column, WhereKind.IsNull, [])
+    q
+}
+
+/// Adds `column IS NOT NULL`.
+pub fn QueryBuilder.where_not_null(move q: QueryBuilder, column: str) -> QueryBuilder {
+    push_where(mut q, column, WhereKind.IsNotNull, [])
+    q
+}
+
+/// Adds a grouped OR condition: `AND (a OR b ...)`.
+pub fn QueryBuilder.where_any(move q: QueryBuilder, body: (mut WhereBuilder) -> ()) -> QueryBuilder {
+    push_group(mut q, Connector.And, true, body)
+    q
+}
+
+/// Adds a grouped OR condition combined with `OR`: `OR (a OR b ...)`.
+pub fn QueryBuilder.or_where_any(move q: QueryBuilder, body: (mut WhereBuilder) -> ()) -> QueryBuilder {
+    push_group(mut q, Connector.Or, true, body)
+    q
+}
+
+/// Adds a grouped AND condition: `AND (a AND b ...)`.
+pub fn QueryBuilder.where_all(move q: QueryBuilder, body: (mut WhereBuilder) -> ()) -> QueryBuilder {
+    push_group(mut q, Connector.And, false, body)
+    q
+}
+
+/// Adds a grouped AND condition combined with `OR`: `OR (a AND b ...)`.
+pub fn QueryBuilder.or_where_all(move q: QueryBuilder, body: (mut WhereBuilder) -> ()) -> QueryBuilder {
+    push_group(mut q, Connector.Or, false, body)
+    q
+}
+
+/// Appends an `ORDER BY column ASC|DESC` term.
+pub fn QueryBuilder.order_by(move q: QueryBuilder, column: str, direction: OrderDirection) -> QueryBuilder {
+    q.orders.push(OrderClause { column: column.clone(), descending: direction is .Desc })
+    q
+}
+
+/// Appends `ORDER BY column ASC`.
+pub fn QueryBuilder.order_by_asc(move q: QueryBuilder, column: str) -> QueryBuilder {
+    q.order_by(column, .Asc)
+}
+
+/// Appends `ORDER BY column DESC`.
+pub fn QueryBuilder.order_by_desc(move q: QueryBuilder, column: str) -> QueryBuilder {
+    q.order_by(column, .Desc)
+}
+
+/// Sets the row limit.
+pub fn QueryBuilder.limit(move q: QueryBuilder, rows: u64) -> QueryBuilder {
+    q.limit_count = .Some(rows)
+    q
+}
+
+/// Sets the row offset.
+pub fn QueryBuilder.offset(move q: QueryBuilder, rows: u64) -> QueryBuilder {
+    q.offset_count = .Some(rows)
+    q
+}
+
+/// Number of leaf `WHERE` conditions currently attached.
+pub fn QueryBuilder.where_count(q: QueryBuilder) -> u64 {
+    count_entries(q.wheres)
+}
+
+priv fn count_entries(entries: Vec<WhereEntry>) -> u64 {
+    let total: u64 = 0
+    for entry in entries {
+        match entry {
+            .Clause { .. } => total += 1,
+            .Group { entries: children, .. } => total += count_entries(children),
+        }
+    }
+    total
+}
+
+/// Renders the SELECT statement and its bound values for `dialect` without touching a database.
+pub fn QueryBuilder.to_sql(q: QueryBuilder, dialect: sql.Dialect) -> (str, Vec<sql.Val>) {
+    compile_select(q, dialect, .None)
+}
+
+/// Runs the query and decodes every row as `T` (a `sql.Row` struct).
+pub fn QueryBuilder.get<T: sql.Row>(q: QueryBuilder) -> Vec<T> needs { sql.Db } fails { sql.Error } {
+    validate_select(q)?
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let (statement, params): (str, Vec<sql.Val>) = compile_select(q, dialect, .None)
+    let rows: Vec<T> = sql.query_as<T>(statement, params.view_of())?
+    rows
+}
+
+/// Runs the query and returns the first row, or `None`. Any existing limit is replaced by 1;
+/// the offset is preserved.
+pub fn QueryBuilder.first<T: sql.Row>(q: QueryBuilder) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    validate_select(q)?
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let (statement, params): (str, Vec<sql.Val>) = compile_select(q, dialect, .Some(1))
+    let found: Option<T> = sql.query_opt<T>(statement, params.view_of())?
+    found
+}
+
+/// Counts matching rows, ignoring select columns, ordering, limit, and offset.
+pub fn QueryBuilder.count(q: QueryBuilder) -> i64 needs { sql.Db } fails { sql.Error } {
+    validate_filters(q)?
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let (from_sql, params): (str, Vec<sql.Val>) = compile_from(q, dialect)
+    let statement: str = "SELECT count(*) $from_sql"
+    let total: i64 = sql.scalar<i64>(statement, params.view_of())?
+    total
+}
+
+/// Whether at least one row matches (uses `SELECT 1 ... LIMIT 1`).
+pub fn QueryBuilder.exists(q: QueryBuilder) -> bool needs { sql.Db } fails { sql.Error } {
+    validate_filters(q)?
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let (from_sql, params): (str, Vec<sql.Val>) = compile_from(q, dialect)
+    let statement: str = "SELECT 1 $from_sql LIMIT 1"
+    let found: Option<i64> = sql.scalar_opt<i64>(statement, params.view_of())?
+    found is .Some(_)
+}
+
+/// Returns a 1-based page plus total/page metadata. `page` below 1 is treated as 1; `per_page == 0`
+/// returns no rows with `last_page == 0`.
+pub fn QueryBuilder.paginate<T: sql.Row + std.Storable + std.Clone>(q: QueryBuilder, page: u64, per_page: u64) -> Page<T> needs { sql.Db } fails { sql.Error } {
+    validate_select(q)?
+    let total_i64: i64 = QueryBuilder.count(q)?
+    let total: u64 = total_i64.to_u64()
+    let last_page: u64 = if per_page == 0 {
+        0
+    } else if total == 0 {
+        1
+    } else {
+        (total + per_page - 1) / per_page
+    }
+    let current: u64 = if page < 1 { 1 } else { page }
+    let items: Vec<T> = []
+    if per_page == 0 || current > last_page {
+        return Page { items, total, page: current, per_page, last_page }
+    }
+    let paged: QueryBuilder = q.clone().limit(per_page).offset((current - 1) * per_page)
+    let rows: Vec<T> = QueryBuilder.get<T>(paged)?
+    Page { items: rows, total, page: current, per_page, last_page }
+}
+
+/// Sum of `column` over matching rows (`0` when no rows match).
+pub fn QueryBuilder.sum(q: QueryBuilder, column: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    validate_select(q)?
+    if column.len() == 0 { fail sql.Error.Usage }
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let col: str = quote_path_for(dialect, column)
+    let (from_sql, params): (str, Vec<sql.Val>) = compile_from(q, dialect)
+    let statement: str = "SELECT COALESCE(SUM($col), 0) $from_sql"
+    let total: i64 = sql.scalar<i64>(statement, params.view_of())?
+    total
+}
+
+/// Average of `column` over matching rows as `f64` (`0.0` when no rows match).
+pub fn QueryBuilder.avg(q: QueryBuilder, column: str) -> f64 needs { sql.Db } fails { sql.Error } {
+    validate_select(q)?
+    if column.len() == 0 { fail sql.Error.Usage }
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let col: str = quote_path_for(dialect, column)
+    let (from_sql, params): (str, Vec<sql.Val>) = compile_from(q, dialect)
+    let statement: str = "SELECT COALESCE(AVG($col), 0) $from_sql"
+    let value: f64 = sql.scalar<f64>(statement, params.view_of())?
+    value
+}
+
+/// Minimum of `column`, or `None` when no rows match.
+pub fn QueryBuilder.min(q: QueryBuilder, column: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    validate_select(q)?
+    if column.len() == 0 { fail sql.Error.Usage }
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let col: str = quote_path_for(dialect, column)
+    let (from_sql, params): (str, Vec<sql.Val>) = compile_from(q, dialect)
+    let statement: str = "SELECT MIN($col) $from_sql"
+    let value: Option<i64> = sql.scalar_opt<i64>(statement, params.view_of())?
+    value
+}
+
+/// Maximum of `column`, or `None` when no rows match.
+pub fn QueryBuilder.max(q: QueryBuilder, column: str) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    validate_select(q)?
+    if column.len() == 0 { fail sql.Error.Usage }
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let col: str = quote_path_for(dialect, column)
+    let (from_sql, params): (str, Vec<sql.Val>) = compile_from(q, dialect)
+    let statement: str = "SELECT MAX($col) $from_sql"
+    let value: Option<i64> = sql.scalar_opt<i64>(statement, params.view_of())?
+    value
+}
+
+/// Inserts `rows` and updates conflicting rows on `unique_by` columns (SQLite/PostgreSQL
+/// `ON CONFLICT ... DO UPDATE`, MySQL `ON DUPLICATE KEY UPDATE`). Returns the affected row count.
+pub fn QueryBuilder.upsert<R>(
+    q: QueryBuilder,
+    columns: Vec<str>,
+    unique_by: Vec<str>,
+    rows: Vec<R>,
+    encode: fn(R) -> Vec<sql.Val>,
+) -> i64 needs { sql.Db } fails { sql.Error } {
+    if q.table.len() == 0 || columns.len() == 0 || rows.len() == 0 { fail sql.Error.Usage }
+    for col in columns {
+        if col.len() == 0 { fail sql.Error.Usage }
+    }
+    for col in unique_by {
+        if col.len() == 0 { fail sql.Error.Usage }
+    }
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let params: Vec<sql.Val> = []
+    let statement: str = "INSERT INTO ${quote_path_for(dialect, q.table)} ("
+    for i in 0..columns.len() {
+        if i > 0 { statement.push(", ") }
+        statement.push(quote_path_for(dialect, columns[i]))
+    }
+    statement.push(") VALUES ")
+    let first_row: bool = true
+    for row in rows {
+        let vals: Vec<sql.Val> = encode(row)
+        if vals.len() != columns.len() { fail sql.Error.Usage }
+        if first_row {
+            first_row = false
+        } else {
+            statement.push(", ")
+        }
+        statement.push("(")
+        for i in 0..vals.len() {
+            if i > 0 { statement.push(", ") }
+            statement.push("?")
+            params.push(vals[i].clone())
+        }
+        statement.push(")")
+    }
+    if dialect is .Mysql {
+        statement.push(" ON DUPLICATE KEY UPDATE ")
+        let updated: u64 = 0
+        for col in columns {
+            if vec_has(unique_by, col) { continue }
+            if updated > 0 { statement.push(", ") }
+            let quoted: str = quote_path_for(dialect, col)
+            statement.push(quoted)
+            statement.push(" = VALUES(")
+            statement.push(quoted)
+            statement.push(")")
+            updated += 1
+        }
+        if updated == 0 {
+            let first: str = quote_path_for(dialect, columns[0])
+            statement.push(first)
+            statement.push(" = VALUES(")
+            statement.push(first)
+            statement.push(")")
+        }
+    } else {
+        statement.push(" ON CONFLICT (")
+        for i in 0..unique_by.len() {
+            if i > 0 { statement.push(", ") }
+            statement.push(quote_path_for(dialect, unique_by[i]))
+        }
+        statement.push(") DO ")
+        let updated: u64 = 0
+        let set_sql: str = "UPDATE SET "
+        for col in columns {
+            if vec_has(unique_by, col) { continue }
+            if updated > 0 { set_sql.push(", ") }
+            let quoted: str = quote_path_for(dialect, col)
+            set_sql.push(quoted)
+            set_sql.push(" = excluded.")
+            set_sql.push(quoted)
+            updated += 1
+        }
+        if updated == 0 {
+            statement.push("NOTHING")
+        } else {
+            statement.push(set_sql)
+        }
+    }
+    let changed: i64 = sql.exec(statement, params.view_of())?
+    changed
+}
+
+priv fn vec_has(items: Vec<str>, needle: str) -> bool {
+    for item in items {
+        if item == needle { return true }
+    }
+    false
+}
+
+/// Deletes rows matching the builder's conditions and returns how many were removed. Joins and
+/// ordering are not supported for DELETE (fails `sql.Error.Usage`); a builder with no conditions
+/// deletes every row in the table.
+pub fn QueryBuilder.delete(q: QueryBuilder) -> i64 needs { sql.Db } fails { sql.Error } {
+    validate_delete(q)?
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let params: Vec<sql.Val> = []
+    let where_sql: str = compile_wheres(q.wheres, dialect, mut params)
+    let statement: str = "DELETE FROM ${quote_path_for(dialect, q.table)}$where_sql"
+    let changed: i64 = sql.exec(statement, params.view_of())?
+    changed
+}
+
+/// Updates rows matching the builder's conditions and returns how many changed. Joins and
+/// ordering are not supported for UPDATE (fails `sql.Error.Usage`); an empty `values` list fails
+/// `sql.Error.Usage`.
+pub fn QueryBuilder.update(q: QueryBuilder, values: Vec<(str, sql.Val)>) -> i64 needs { sql.Db } fails { sql.Error } {
+    validate_update(q, values)?
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let statement: str = "UPDATE ${quote_path_for(dialect, q.table)} SET "
+    let params: Vec<sql.Val> = []
+    for i in 0..values.len() {
+        if i > 0 { statement.push(", ") }
+        statement.push(quote_path_for(dialect, values[i].0))
+        statement.push(" = ?")
+        params.push(values[i].1.clone())
+    }
+    let where_sql: str = compile_wheres(q.wheres, dialect, mut params)
+    statement.push(where_sql)
+    let changed: i64 = sql.exec(statement, params.view_of())?
+    changed
+}
+
+priv fn push_where(mut q: QueryBuilder, column: str, kind: WhereKind, move values: Vec<sql.Val>) {
+    q.wheres.push(WhereEntry.Clause {
+        connector: Connector.And,
+        clause: WhereClause { column: column.clone(), kind, values },
+    })
+}
+
+priv fn push_group(
+    mut q: QueryBuilder,
+    connector: Connector,
+    any: bool,
+    body: (mut WhereBuilder) -> (),
+) {
+    let builder: WhereBuilder = WhereBuilder.new()
+    body(mut builder)
+    q.wheres.push(WhereEntry.Group { connector, any, entries: builder.q.wheres.clone() })
+}
+
+priv fn validate_filters(q: QueryBuilder) -> () fails { sql.Error } {
+    if q.table.len() == 0 { fail sql.Error.Usage }
+    for join in q.joins {
+        if join.table.len() == 0 || join.left.len() == 0 || join.right.len() == 0 {
+            fail sql.Error.Usage
+        }
+    }
+    validate_entries(q.wheres, true)?
+}
+
+priv fn validate_entries(entries: Vec<WhereEntry>, top: bool) -> () fails { sql.Error } {
+    if top && entries.len() == 0 { return }
+    if !top && entries.len() == 0 { fail sql.Error.Usage }
+    for entry in entries {
+        match entry {
+            .Clause { clause, .. } => {
+                if clause.column.len() == 0 { fail sql.Error.Usage }
+                if (clause.kind is .In || clause.kind is .NotIn) && clause.values.len() == 0 {
+                    fail sql.Error.Usage
+                }
+            },
+            .Group { entries: children, .. } => validate_entries(children, false)?,
+        }
+    }
+}
+
+priv fn validate_select(q: QueryBuilder) -> () fails { sql.Error } {
+    validate_filters(q)?
+    for column in q.columns {
+        if column.len() == 0 { fail sql.Error.Usage }
+    }
+    for order in q.orders {
+        if order.column.len() == 0 { fail sql.Error.Usage }
+    }
+    if q.limit_count is .Some(rows) && rows > std.i64.MAX.to_u64() { fail sql.Error.Usage }
+    if q.offset_count is .Some(rows) && rows > std.i64.MAX.to_u64() { fail sql.Error.Usage }
+}
+
+priv fn validate_delete(q: QueryBuilder) -> () fails { sql.Error } {
+    validate_filters(q)?
+    if q.joins.len() > 0 { fail sql.Error.Usage }
+}
+
+priv fn validate_update(q: QueryBuilder, values: Vec<(str, sql.Val)>) -> () fails { sql.Error } {
+    validate_filters(q)?
+    if q.joins.len() > 0 || values.len() == 0 { fail sql.Error.Usage }
+    for pair in values {
+        if pair.0.len() == 0 { fail sql.Error.Usage }
+    }
+}
+
+priv fn compile_select(q: QueryBuilder, dialect: sql.Dialect, forced_limit: Option<u64>) -> (str, Vec<sql.Val>) {
+    let params: Vec<sql.Val> = []
+    let out: str = "SELECT "
+    if q.is_distinct { out.push("DISTINCT ") }
+    if q.columns.len() == 0 {
+        out.push("*")
+    } else {
+        for i in 0..q.columns.len() {
+            if i > 0 { out.push(", ") }
+            out.push(quote_path_for(dialect, q.columns[i]))
+        }
+    }
+    let (from_sql, from_params): (str, Vec<sql.Val>) = compile_from(q, dialect)
+    out.push(" ")
+    out.push(from_sql)
+    for value in from_params { params.push(value.clone()) }
+    if q.orders.len() > 0 {
+        out.push(" ORDER BY ")
+        for i in 0..q.orders.len() {
+            if i > 0 { out.push(", ") }
+            out.push(quote_path_for(dialect, q.orders[i].column))
+            if q.orders[i].descending { out.push(" DESC") } else { out.push(" ASC") }
+        }
+    }
+    let limit: Option<u64> = match forced_limit {
+        .Some(rows) => .Some(rows),
+        .None => q.limit_count,
+    }
+    if limit is .Some(rows) {
+        out.push(" LIMIT ")
+        out.push_u64(rows)
+        if q.offset_count is .Some(offset_rows) {
+            out.push(" OFFSET ")
+            out.push_u64(offset_rows)
+        }
+    } else if q.offset_count is .Some(offset_rows) {
+        out.push(" LIMIT 9223372036854775807 OFFSET ")
+        out.push_u64(offset_rows)
+    }
+    (out, params)
+}
+
+priv fn compile_from(q: QueryBuilder, dialect: sql.Dialect) -> (str, Vec<sql.Val>) {
+    let params: Vec<sql.Val> = []
+    let out: str = "FROM ${quote_path_for(dialect, q.table)}"
+    for join in q.joins {
+        if join.left_outer { out.push(" LEFT JOIN ") } else { out.push(" INNER JOIN ") }
+        out.push(quote_path_for(dialect, join.table))
+        out.push(" ON ")
+        out.push(quote_path_for(dialect, join.left))
+        out.push(" = ")
+        out.push(quote_path_for(dialect, join.right))
+    }
+    let where_sql: str = compile_wheres(q.wheres, dialect, mut params)
+    out.push(where_sql)
+    (out, params)
+}
+
+priv fn compile_wheres(entries: Vec<WhereEntry>, dialect: sql.Dialect, mut params: Vec<sql.Val>) -> str {
+    if entries.len() == 0 { return "" }
+    let out: str = " WHERE "
+    out.push(compile_entries(entries, dialect, mut params, false, true))
+    out
+}
+
+priv fn compile_entries(
+    entries: Vec<WhereEntry>,
+    dialect: sql.Dialect,
+    mut params: Vec<sql.Val>,
+    any_mode: bool,
+    top: bool,
+) -> str {
+    let out: str = ""
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        if i > 0 {
+            let use_or: bool = if top {
+                match entry {
+                    .Clause { connector, .. } => connector is .Or,
+                    .Group { connector, .. } => connector is .Or,
+                }
+            } else {
+                any_mode
+            }
+            if use_or { out.push(" OR ") } else { out.push(" AND ") }
+        }
+        match entry {
+            .Clause { clause, .. } => out.push(compile_clause(clause, dialect, mut params)),
+            .Group { any, entries: children, .. } => {
+                out.push("(")
+                out.push(compile_entries(children, dialect, mut params, any, false))
+                out.push(")")
+            },
+        }
+    }
+    out
+}
+
+priv fn compile_clause(clause: WhereClause, dialect: sql.Dialect, mut params: Vec<sql.Val>) -> str {
+    let out: str = quote_path_for(dialect, clause.column)
+    match clause.kind {
+        .Eq => push_cmp(mut out, " = ", clause.values, mut params),
+        .Ne => push_cmp(mut out, " <> ", clause.values, mut params),
+        .Gt => push_cmp(mut out, " > ", clause.values, mut params),
+        .Gte => push_cmp(mut out, " >= ", clause.values, mut params),
+        .Lt => push_cmp(mut out, " < ", clause.values, mut params),
+        .Lte => push_cmp(mut out, " <= ", clause.values, mut params),
+        .Like => push_cmp(mut out, " LIKE ", clause.values, mut params),
+        .In => push_in(mut out, " IN (", clause.values, mut params),
+        .NotIn => push_in(mut out, " NOT IN (", clause.values, mut params),
+        .IsNull => out.push(" IS NULL"),
+        .IsNotNull => out.push(" IS NOT NULL"),
+    }
+    out
+}
+
+priv fn push_cmp(mut out: str, op: str, values: Vec<sql.Val>, mut params: Vec<sql.Val>) {
+    out.push(op)
+    out.push("?")
+    for value in values { params.push(value.clone()) }
+}
+
+priv fn push_in(mut out: str, prefix: str, values: Vec<sql.Val>, mut params: Vec<sql.Val>) {
+    out.push(prefix)
+    for i in 0..values.len() {
+        if i > 0 { out.push(", ") }
+        out.push("?")
+        params.push(values[i].clone())
+    }
+    out.push(")")
+}

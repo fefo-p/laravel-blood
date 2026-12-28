@@ -1,0 +1,42 @@
+/// Asset URL helpers: base joining, cache-busting query versions, and manifest lookups.
+namespace laravel
+
+/// Joins `base` and `path` with a single slash between them. Absolute URLs (`http://`, `https://`,
+/// or protocol-relative `//`) are returned unchanged.
+pub fn Asset.url(base: str, path: str) -> str {
+    let p: str = path.trim().clone()
+    if p.starts_with("http://") || p.starts_with("https://") || p.starts_with("//") {
+        return p
+    }
+    let b: str = base.trim().clone()
+    let clean_base: str = if b.ends_with("/") { b[..b.len() - 1].clone() } else { b }
+    let clean_path: str = if p.starts_with("/") { p[1..].clone() } else { p }
+    if clean_base.len() == 0 {
+        let out: str = "/"
+        out.push(clean_path)
+        return out
+    }
+    let out: str = clean_base
+    out.push("/")
+    out.push(clean_path)
+    out
+}
+
+/// Appends a `v=<version>` query parameter (using `?` or `&` as needed); empty versions leave the
+/// URL unchanged.
+pub fn Asset.versioned(url: str, version: str) -> str {
+    if version.len() == 0 { return url.clone() }
+    let out: str = url.clone()
+    if url.contains("?") { out.push("&") } else { out.push("?") }
+    out.push("v=")
+    std.url.encode_form(mut out, version)
+    out
+}
+
+/// Looks up `key` in a manifest of `(source, versioned_path)` pairs.
+pub fn Asset.manifest(manifest: Vec<(str, str)>, key: str) -> Option<str> {
+    for (name, path) in manifest {
+        if name == key { return .Some(path.clone()) }
+    }
+    .None
+}

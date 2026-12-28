@@ -1,0 +1,153 @@
+/// Mail messages and an in-memory (array) transport for local development and tests. Messages
+/// render to RFC 5322-style text with header-injection characters stripped.
+namespace laravel
+
+/// A single email message. At least one of `text_body` or `html_body` should be set.
+pub struct MailMessage {
+    pub from: str,
+    pub to: Vec<str>,
+    pub cc: Vec<str>,
+    pub bcc: Vec<str>,
+    pub reply_to: Option<str>,
+    pub subject: str,
+    pub text_body: Option<str>,
+    pub html_body: Option<str>,
+}
+
+/// Starts a plain-text-ready message from `from` to `to` with `subject`.
+pub fn MailMessage.new(from: str, to: str, subject: str) -> MailMessage {
+    MailMessage {
+        from: from.clone(),
+        to: [to.clone()],
+        cc: [],
+        bcc: [],
+        reply_to: .None,
+        subject: subject.clone(),
+        text_body: .None,
+        html_body: .None,
+    }
+}
+
+/// Sets the plain-text body.
+pub fn MailMessage.text(move m: MailMessage, body: str) -> MailMessage {
+    m.text_body = .Some(body.clone())
+    m
+}
+
+/// Sets the HTML body.
+pub fn MailMessage.html(move m: MailMessage, body: str) -> MailMessage {
+    m.html_body = .Some(body.clone())
+    m
+}
+
+/// Adds a `Cc` recipient.
+pub fn MailMessage.cc(move m: MailMessage, address: str) -> MailMessage {
+    m.cc.push(address.clone())
+    m
+}
+
+/// Adds a `Bcc` recipient (never written into the rendered headers).
+pub fn MailMessage.bcc(move m: MailMessage, address: str) -> MailMessage {
+    m.bcc.push(address.clone())
+    m
+}
+
+/// Sets `Reply-To`.
+pub fn MailMessage.reply_to(move m: MailMessage, address: str) -> MailMessage {
+    m.reply_to = .Some(address.clone())
+    m
+}
+
+/// Renders the message with sanitized headers and a `text/plain`, `text/html`, or
+/// `multipart/alternative` body.
+pub fn MailMessage.render(m: MailMessage) -> str {
+    let out: str = ""
+    push_header(mut out, "From", m.from)
+    push_header(mut out, "To", join_addresses(m.to))
+    if m.cc.len() > 0 {
+        push_header(mut out, "Cc", join_addresses(m.cc))
+    }
+    if m.reply_to is .Some(address) {
+        push_header(mut out, "Reply-To", address)
+    }
+    push_header(mut out, "Subject", m.subject)
+    let has_text: bool = m.text_body is .Some(_)
+    let has_html: bool = m.html_body is .Some(_)
+    if has_text && has_html {
+        out.push("MIME-Version: 1.0\r\n")
+        out.push("Content-Type: multipart/alternative; boundary=\"laravel-bloodline-boundary\"\r\n\r\n")
+        out.push("--laravel-bloodline-boundary\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n")
+        out.push(m.text_body ?? "")
+        out.push("\r\n--laravel-bloodline-boundary\r\nContent-Type: text/html; charset=utf-8\r\n\r\n")
+        out.push(m.html_body ?? "")
+        out.push("\r\n--laravel-bloodline-boundary--\r\n")
+    } else if has_html {
+        out.push("MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n")
+        out.push(m.html_body ?? "")
+    } else {
+        out.push("MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n")
+        out.push(m.text_body ?? "")
+    }
+    out
+}
+
+/// Replaces CR and LF with spaces so a value cannot inject extra headers.
+pub fn mail_header_safe(value: str) -> str {
+    value.replace("\r", " ").replace("\n", " ")
+}
+
+priv fn push_header(mut out: str, name: str, value: str) {
+    let safe: str = mail_header_safe(value)
+    out.push("$name: $safe\r\n")
+}
+
+priv fn join_addresses(addresses: Vec<str>) -> str {
+    let out: str = ""
+    for address in addresses {
+        if out.len() > 0 { out.push(", ") }
+        out.push(mail_header_safe(address))
+    }
+    out
+}
+
+/// An in-memory mail transport that records every sent message in order.
+pub struct Mailer {
+    priv outbox: Vec<MailMessage>,
+}
+
+/// Creates an empty in-memory mailer.
+pub fn Mailer.new() -> Mailer {
+    Mailer { outbox: [] }
+}
+
+/// Sends `message` to the in-memory outbox.
+pub fn Mailer.send(mut mailer: Mailer, message: MailMessage) {
+    mailer.outbox.push(message.clone())
+}
+
+/// Number of messages sent so far.
+pub fn Mailer.len(mailer: Mailer) -> u64 {
+    mailer.outbox.len()
+}
+
+/// Whether no message has been sent.
+pub fn Mailer.is_empty(mailer: Mailer) -> bool {
+    mailer.outbox.len() == 0
+}
+
+/// All sent messages in send order.
+pub fn Mailer.messages(mailer: Mailer) -> Vec<MailMessage> {
+    mailer.outbox.clone()
+}
+
+/// The most recently sent message, or `None`.
+pub fn Mailer.last(mailer: Mailer) -> Option<MailMessage> {
+    let n: u64 = mailer.outbox.len()
+    if n == 0 { return .None }
+    mailer.outbox.get_cloned(n - 1)
+}
+
+/// Clears the outbox.
+pub fn Mailer.clear(mut mailer: Mailer) {
+    mailer.outbox.clear()
+}

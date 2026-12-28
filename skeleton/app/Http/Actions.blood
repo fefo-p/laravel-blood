@@ -1,0 +1,7 @@
+namespace app
+
+/// Action identifiers shared by route registration and the `AppActions` layer.
+pub const ACTION_HOME: u32 = 1
+pub const ACTION_HEALTH: u32 = 2
+pub const ACTION_ASSET_CSS: u32 = 3
+pub const ACTION_DOCS: u32 = 4

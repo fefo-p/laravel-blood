@@ -1,0 +1,8 @@
+/laravel-blood
+/dist/
+/node_modules/
+*.db*
+.env
+.idea/
+editors/
+.DS_Store

@@ -1,0 +1,115 @@
+namespace laravel
+
+priv struct QueueJob {
+    priv label: str,
+    priv succeed_on: u64,
+}
+
+priv fn queue_handler(job: QueueJob, attempt: u64) -> JobResult {
+    if job.label == "fail" { return .Fail("boom") }
+    if job.label == "retry" { return .Retry("try again") }
+    if attempt >= job.succeed_on {
+        .Done
+    } else {
+        .Retry("not yet")
+    }
+}
+
+priv fn qjob(label: str, succeed_on: u64) -> QueueJob {
+    QueueJob { label: label.clone(), succeed_on }
+}
+
+test "queue dispatches and completes a job in one tick" {
+    let q: Queue<QueueJob> = Queue.new(queue_handler)
+    let id: u64 = q.dispatch(qjob("ok", 1), 0)
+    assert id == 1
+    assert q.pending() == 1
+    let report: WorkReport = q.work(0)
+    assert report.processed == 1 && report.succeeded == 1 && report.released == 0 && report.failed == 0
+    assert q.pending() == 0 && q.failed_count() == 0
+}
+
+test "queue retries with linear backoff until the job succeeds" {
+    let q: Queue<QueueJob> = Queue.new(queue_handler)
+    q.set_max_attempts(5)
+    q.set_backoff_ms(1000)
+    q.dispatch(qjob("slow", 3), 0)
+
+    let first: WorkReport = q.work(0)
+    assert first.processed == 1 && first.released == 1
+    assert q.pending() == 1
+    let not_yet: WorkReport = q.work(999)
+    assert not_yet.processed == 0 && q.pending() == 1
+    let second: WorkReport = q.work(1000)
+    assert second.processed == 1 && second.released == 1
+    let idle: WorkReport = q.work(2999)
+    assert idle.processed == 0
+    let third: WorkReport = q.work(3000)
+    assert third.processed == 1 && third.succeeded == 1
+    assert q.pending() == 0 && q.failed_count() == 0
+}
+
+test "queue fails a retrying job after max attempts and keeps it for inspection" {
+    let q: Queue<QueueJob> = Queue.new(queue_handler)
+    let id: u64 = q.dispatch(qjob("retry", 99), 0)
+    let _ = q.work(0)
+    let _ = q.work(1000)
+    let third: WorkReport = q.work(3000)
+    assert third.failed == 1 && third.released == 0
+    assert q.pending() == 0
+    assert q.failed_count() == 1
+    let failed: Vec<FailedJob<QueueJob>> = q.failed()
+    assert failed[0].id == id
+    assert failed[0].attempts == 3
+    assert failed[0].error == "try again"
+    // A fourth tick has nothing left to do.
+    let fourth: WorkReport = q.work(10000)
+    assert fourth.processed == 0
+}
+
+test "queue permanent failure is immediate and retry_failed requeues jobs" {
+    let q: Queue<QueueJob> = Queue.new(queue_handler)
+    q.dispatch(qjob("fail", 99), 0)
+    q.dispatch(qjob("ok", 1), 0)
+    let report: WorkReport = q.work(0)
+    assert report.processed == 2 && report.failed == 1 && report.succeeded == 1
+    assert q.failed_count() == 1
+    assert q.failed()[0].error == "boom"
+    assert q.retry_failed(50) == 1
+    assert q.failed_count() == 0 && q.pending() == 1
+    let retried: WorkReport = q.work(50)
+    assert retried.failed == 1
+    assert q.failed_count() == 1
+}
+
+test "delayed jobs wait until their availability time" {
+    let q: Queue<QueueJob> = Queue.new(queue_handler)
+    q.later(qjob("ok", 1), 500, 100)
+    assert q.work(599).processed == 0
+    assert q.pending() == 1
+    let report: WorkReport = q.work(600)
+    assert report.processed == 1 && report.succeeded == 1
+    q.later(qjob("ok", 1), 0, 0)
+    q.clear()
+    assert q.pending() == 0
+}
+
+test "queue worker helpers drain due jobs and advance simulated time through backoff" {
+    let q: Queue<QueueJob> = Queue.new(queue_handler)
+    q.set_max_attempts(5)
+    q.set_backoff_ms(100)
+    q.dispatch(qjob("slow", 2), 0)
+    q.dispatch(qjob("ok", 1), 0)
+    let drained: WorkReport = q.work_until_empty(0)
+    assert drained.processed == 2 && drained.succeeded == 1 && drained.released == 1 && drained.failed == 0
+    assert q.pending() == 1
+    let advanced: WorkReport = q.work_for(0, 200, 100)
+    assert advanced.processed == 1 && advanced.succeeded == 1
+    assert q.pending() == 0
+    q.later(qjob("ok", 1), 50, 10)
+    let delayed: WorkReport = q.work_until_empty(60)
+    assert delayed.processed == 1 && delayed.succeeded == 1
+    q.later(qjob("ok", 1), 10, 0)
+    assert q.work_until_empty(0).processed == 0
+    q.clear()
+}

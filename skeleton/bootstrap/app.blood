@@ -1,0 +1,16 @@
+namespace laravel
+
+/// Builds the complete application with default settings.
+pub fn build_app() -> laravel.Application<()> {
+    build_app_with(AppSettings.default())
+}
+
+/// Builds the application using `settings.debug` for error detail. Routes are action routes
+/// dispatched through `AppActions`; `AppServiceProvider` adds CORS and web CSRF middleware.
+pub fn build_app_with(settings: AppSettings) -> laravel.Application<()> {
+    let application: laravel.Application<()> = laravel.Application.new<()>().with_debug(settings.debug)
+    laravel.register_middleware(mut application, settings)
+    register_web_routes(mut application)
+    register_api_routes(mut application)
+    application
+}

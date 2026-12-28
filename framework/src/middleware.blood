@@ -1,0 +1,148 @@
+/// Composable HTTP middleware. Built-ins cover CORS and baseline security headers; `Before` and
+/// `After` hooks let an application add authentication, auditing, or response shaping without a
+/// dynamic dispatch layer.
+namespace laravel
+
+/// Cross-origin resource sharing policy. The default denies every cross-origin request; use
+/// [[CorsConfig.permissive]] for a public, uncredentialed API or list explicit origins.
+pub struct CorsConfig {
+    pub allow_origins: Vec<str> = [],
+    pub allow_methods: str = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
+    pub allow_headers: str = "Content-Type, Authorization, Accept, X-Requested-With",
+    pub allow_credentials: bool = false,
+    pub max_age: Option<u64> = .None,
+}
+
+/// Allows any origin without credentials.
+pub fn CorsConfig.permissive() -> CorsConfig {
+    CorsConfig { allow_origins: ["*"] }
+}
+
+/// Allows the listed origins (exact string match) with credentials enabled.
+pub fn CorsConfig.origins(origins: Vec<str>) -> CorsConfig {
+    CorsConfig { allow_origins: origins.clone(), allow_credentials: true }
+}
+
+/// One middleware stage. `Before` may inspect and enrich the request and return a response to
+/// short-circuit the pipeline; `After` observes the request and returns a (possibly new) response.
+pub enum Middleware {
+    Cors(CorsConfig),
+    SecurityHeaders,
+    Csrf(CsrfConfig),
+    Before(fn(move Request) -> Option<Response>),
+    After(fn(move Request, move Response) -> Response),
+}
+
+/// Runs the before-phase of `mw`, returning a response when the pipeline must stop.
+pub fn middleware_before(mw: Middleware, req: Request) -> Option<Response> {
+    if mw is .Before(hook) {
+        let snapshot: Request = req.clone()
+        return hook(move snapshot)
+    }
+    if mw is .Cors(cfg) { return cors_preflight(req, cfg) }
+    if mw is .Csrf(cfg) { return Csrf.check(req, cfg) }
+    .None
+}
+
+/// Runs the after-phase of `mw` over `res`.
+pub fn middleware_after(mw: Middleware, req: Request, move res: Response) -> Response {
+    if mw is .Cors(cfg) { return apply_cors(req, move res, cfg) }
+    if mw is .SecurityHeaders { return apply_security_headers(move res) }
+    if mw is .After(hook) {
+        let snapshot: Request = req.clone()
+        return hook(move snapshot, move res)
+    }
+    res
+}
+
+/// Answers a CORS preflight (`OPTIONS` with `Origin` and `Access-Control-Request-Method`) with
+/// `204` and the configured allow headers. Returns `None` for every other request.
+pub fn cors_preflight(req: Request, cfg: CorsConfig) -> Option<Response> {
+    if !(req.method is .Options) { return .None }
+    if req.header("Origin") is .None || req.header("Access-Control-Request-Method") is .None {
+        return .None
+    }
+    let out: Response = Response.no_content()
+    let with_origin: Response = apply_cors(req, move out, cfg)
+    let has_origin: bool = with_origin.header("Access-Control-Allow-Origin") is .Some(_)
+    if !has_origin { return .Some(Response.no_content()) }
+    let answer: Response = with_origin
+        .with_header("Access-Control-Allow-Methods", cfg.allow_methods)
+    let requested_headers: str = req.header("Access-Control-Request-Headers") ?? ""
+    let allow_headers: str = if cfg.allow_headers.len() > 0 {
+        cfg.allow_headers.clone()
+    } else {
+        requested_headers
+    }
+    let answer: Response = if allow_headers.len() > 0 {
+        answer.with_header("Access-Control-Allow-Headers", allow_headers)
+    } else {
+        answer
+    }
+    let answer: Response = match cfg.max_age {
+        .Some(seconds) => {
+            let max_age: str = ""
+            max_age.push_u64(seconds)
+            answer.with_header("Access-Control-Max-Age", max_age)
+        },
+        .None => answer,
+    }
+    .Some(answer)
+}
+
+/// Adds CORS response headers for `req`'s `Origin` when `cfg` allows it; otherwise returns `res`
+/// unchanged.
+pub fn apply_cors(req: Request, move res: Response, cfg: CorsConfig) -> Response {
+    let .Some(origin) = req.header("Origin") else { return res }
+    let .Some(allowed) = allowed_origin(origin, cfg) else { return res }
+    let out: Response = res.with_header("Access-Control-Allow-Origin", allowed)
+    let out: Response = if allowed != "*" { vary_origin(move out) } else { out }
+    if cfg.allow_credentials && allowed != "*" {
+        out.with_header("Access-Control-Allow-Credentials", "true")
+    } else {
+        out
+    }
+}
+
+priv fn allowed_origin(origin: str, cfg: CorsConfig) -> Option<str> {
+    let exact: Option<str> = .None
+    for candidate in cfg.allow_origins {
+        if candidate == "*" {
+            if !cfg.allow_credentials {
+                return .Some("*")
+            }
+        } else if candidate == origin {
+            exact = .Some(candidate.clone())
+        }
+    }
+    exact
+}
+
+priv fn vary_origin(move res: Response) -> Response {
+    match res.header("Vary") {
+        .Some(existing) => {
+            if existing.lower().contains("origin") {
+                res
+            } else {
+                let merged: str = "$existing, Origin"
+                res.with_header("Vary", merged)
+            }
+        },
+        .None => res.with_header("Vary", "Origin"),
+    }
+}
+
+/// Adds baseline hardening headers to `res` without overwriting values the handler already set.
+pub fn apply_security_headers(move res: Response) -> Response {
+    let out: Response = with_header_if_missing(move res, "X-Content-Type-Options", "nosniff")
+    let out: Response = with_header_if_missing(move out, "X-Frame-Options", "DENY")
+    with_header_if_missing(move out, "Referrer-Policy", "strict-origin-when-cross-origin")
+}
+
+priv fn with_header_if_missing(move res: Response, name: str, value: str) -> Response {
+    if res.header(name) is .None {
+        res.with_header(name, value)
+    } else {
+        res
+    }
+}

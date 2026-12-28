@@ -1,0 +1,166 @@
+/// A typed in-memory repository for model records: auto-incrementing ids, CRUD, predicates, and
+/// pagination. `T` stays a plain application struct; two small functions tell the repository how
+/// to read and assign its id, so no derive or trait is required.
+///
+/// Wrap a repository in `Shared<Mutex<...>>` to share it across request handlers. Durable SQL
+/// backends can implement the same operations behind a service layer.
+namespace laravel
+
+/// One page of repository records.
+pub struct Page<T: std.Storable + std.Clone + Discard> {
+    pub items: Vec<T>,
+    pub total: u64,
+    pub page: u64,
+    pub per_page: u64,
+    pub last_page: u64,
+}
+
+/// A FIFO collection of records keyed by a numeric id.
+pub struct Repository<T: std.Storable + std.Clone + Discard> {
+    priv items: Vec<T>,
+    priv next_id: u64 = 1,
+    pub id_of: fn(T) -> u64,
+    pub assign_id: fn(move T, u64) -> T,
+}
+
+/// Creates an empty repository. `id_of(record)` reads the id; `assign_id(record, id)` returns a
+/// copy of `record` carrying `id`.
+pub fn Repository.new<T: std.Storable + std.Clone>(
+    id_of: fn(T) -> u64,
+    assign_id: fn(move T, u64) -> T,
+) -> Repository<T> {
+    Repository { items: [], id_of, assign_id }
+}
+
+/// Assigns the next id, stores `record`, and returns the stored copy.
+pub fn Repository.insert<T: std.Storable + std.Clone>(mut repo: Repository<T>, record: T) -> T {
+    let id: u64 = repo.next_id
+    repo.next_id += 1
+    let assign: fn(move T, u64) -> T = repo.assign_id
+    let copy: T = record.clone()
+    let made: T = assign(move copy, id)
+    repo.items.push(made.clone())
+    made
+}
+
+/// Number of stored records.
+pub fn Repository.count<T: std.Storable + std.Clone>(repo: Repository<T>) -> u64 {
+    repo.items.len()
+}
+
+/// Copies of all records in insertion order.
+pub fn Repository.all<T: std.Storable + std.Clone>(repo: Repository<T>) -> Vec<T> {
+    repo.items.clone()
+}
+
+/// First record in insertion order, or `None`.
+pub fn Repository.first<T: std.Storable + std.Clone>(repo: Repository<T>) -> Option<T> {
+    repo.items.get_cloned(0)
+}
+
+/// Looks up a record by id.
+pub fn Repository.find<T: std.Storable + std.Clone>(repo: Repository<T>, id: u64) -> Option<T> {
+    let id_of: fn(T) -> u64 = repo.id_of
+    for item in repo.items {
+        if id_of(item) == id {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+/// First record matching `predicate`, or `None`.
+pub fn Repository.find_by<T: std.Storable + std.Clone>(
+    repo: Repository<T>,
+    predicate: (T) -> bool,
+) -> Option<T> {
+    for item in repo.items {
+        if predicate(item) {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+/// Copies of all records matching `predicate`, in insertion order.
+pub fn Repository.filter<T: std.Storable + std.Clone>(
+    repo: Repository<T>,
+    predicate: (T) -> bool,
+) -> Vec<T> {
+    let out: Vec<T> = []
+    for item in repo.items {
+        if predicate(item) {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+/// Replaces the record whose id matches `record`'s id. Returns `false` when no such record exists.
+pub fn Repository.update<T: std.Storable + std.Clone>(mut repo: Repository<T>, record: T) -> bool {
+    let id_of: fn(T) -> u64 = repo.id_of
+    let target: u64 = id_of(record)
+    for i in 0..repo.items.len() {
+        if id_of(repo.items[i]) == target {
+            let copy: T = record.clone()
+            let _old: T = try {
+                repo.items.replace(i, move copy)?
+            } catch {
+                NotFound { .. } => return false,
+            }
+            return true
+        }
+    }
+    false
+}
+
+/// Removes and returns the record with `id`, or `None`.
+pub fn Repository.delete<T: std.Storable + std.Clone>(mut repo: Repository<T>, id: u64) -> Option<T> {
+    let id_of: fn(T) -> u64 = repo.id_of
+    for i in 0..repo.items.len() {
+        if id_of(repo.items[i]) == id {
+            let removed: Option<T> = try {
+                .Some(repo.items.remove(i)?)
+            } catch {
+                NotFound { .. } => .None,
+            }
+            return removed
+        }
+    }
+    .None
+}
+
+/// Returns a 1-based page of records together with pagination metadata. `page` below 1 is treated
+/// as 1; pages past the end are empty. `per_page == 0` yields no items and `last_page == 0`.
+pub fn Repository.paginate<T: std.Storable + std.Clone>(
+    repo: Repository<T>,
+    page: u64,
+    per_page: u64,
+) -> Page<T> {
+    let total: u64 = repo.items.len()
+    let last_page: u64 = if per_page == 0 {
+        0
+    } else if total == 0 {
+        1
+    } else {
+        (total + per_page - 1) / per_page
+    }
+    let current: u64 = if page < 1 { 1 } else { page }
+    let items: Vec<T> = []
+    if per_page > 0 && current <= last_page {
+        let start: u64 = (current - 1) * per_page
+        let end: u64 = std.num.min<u64>(start + per_page, total)
+        for i in start..end {
+            if repo.items.get_cloned(i) is .Some(item) {
+                items.push(item)
+            }
+        }
+    }
+    Page { items, total, page: current, per_page, last_page }
+}
+
+/// Removes every record and resets the id sequence to 1.
+pub fn Repository.clear<T: std.Storable + std.Clone>(mut repo: Repository<T>) {
+    repo.items.clear()
+    repo.next_id = 1
+}

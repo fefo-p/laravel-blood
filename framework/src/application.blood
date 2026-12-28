@@ -1,0 +1,502 @@
+/// The Laravel Bloodline application kernel: routes plus global middleware, dispatch, structured
+/// 404/405/204 answers, and an `http.App` layer for serving a stateless app with `pkg/http`.
+namespace laravel
+
+/// JSON envelope for built-in error answers.
+@derive(std.Json, Eq, Show)
+pub struct ErrorEnvelope {
+    pub error: str,
+    pub status: u16,
+}
+
+/// Failure returned by an `Actions` handler and rendered by `Application.dispatch`. Statuses
+/// below 500 keep their message visible; 5xx messages are logged and hidden unless debug is on.
+@derive(Eq, Show)
+pub struct HandlerError {
+    pub status: u16 = 500,
+    pub message: str,
+}
+
+/// Creates a handler failure with `status` and `message`.
+pub fn HandlerError.new(status: u16, message: str) -> HandlerError {
+    HandlerError { status, message: message.clone() }
+}
+
+/// Creates a `500` handler failure with `message`.
+pub fn HandlerError.server(message: str) -> HandlerError {
+    HandlerError { status: 500, message: message.clone() }
+}
+
+/// Dispatches route action ids to controller functions that may declare `needs` services such as
+/// `sql.Db`, `Sessions`, `CacheStore`, or `Mail`. Implement it with a layer (`layer App.Actions:
+/// laravel.Actions needs { sql.Db }`) and provide that layer at the root or in tests.
+pub service Actions {
+    fn run(action: u32, req: Request) -> Response fails { HandlerError }
+}
+
+/// A complete application: a router, global middleware, named middleware groups (`web` and `api`
+/// by default), and a debug switch. Application state `S` is supplied at dispatch time, so one
+/// `Application<S>` can be tested with isolated state or served through an `http.App` layer that
+/// owns its state.
+pub struct Application<S> {
+    pub router: Router<S>,
+    pub middleware: Vec<Middleware>,
+    pub groups: Map<str, Vec<Middleware>>,
+    pub debug: bool = false,
+}
+
+/// Creates an application with an empty router, no global middleware, and the default `web` and
+/// `api` middleware groups.
+pub fn Application.new<S: ?Discard>() -> Application<S> {
+    Application {
+        router: Router.new<S>(),
+        middleware: [],
+        groups: default_middleware_groups(),
+        debug: false,
+    }
+}
+
+/// Baseline middleware for the default `web` group.
+pub fn default_web_middleware() -> Vec<Middleware> {
+    [Middleware.SecurityHeaders]
+}
+
+/// Baseline middleware for the default `api` group.
+pub fn default_api_middleware() -> Vec<Middleware> {
+    [Middleware.SecurityHeaders]
+}
+
+/// Map seeded on every new application: `web` and `api` with baseline security headers.
+pub fn default_middleware_groups() -> Map<str, Vec<Middleware>> {
+    let groups: Map<str, Vec<Middleware>> = Map.new<str, Vec<Middleware>>()
+    groups.insert("web", default_web_middleware())
+    groups.insert("api", default_api_middleware())
+    groups
+}
+
+/// Replaces the middleware list for named group `group` (`web`, `api`, or an app group).
+pub fn Application.group_middleware<S: ?Discard>(mut app: Application<S>, group: str, middleware: Vec<Middleware>) {
+    app.groups.insert(group.clone(), middleware.clone())
+}
+
+/// Appends one middleware stage to named group `group`, creating the group when absent.
+pub fn Application.add_group_middleware<S: ?Discard>(mut app: Application<S>, group: str, mw: Middleware) {
+    let current: Vec<Middleware> = app.groups.lookup(group) ?? []
+    current.push(mw.clone())
+    app.groups.insert(group.clone(), current)
+}
+
+/// Returns a copy of the middleware stages in named group `group` (empty when unknown).
+pub fn Application.group_middleware_of<S: ?Discard>(app: Application<S>, group: str) -> Vec<Middleware> {
+    app.groups.lookup(group) ?? []
+}
+
+/// Registers routes with the named middleware group applied before any route-scoped middleware.
+pub fn Application.with_group<S: ?Discard>(mut app: Application<S>, group: str, body: (mut Router<S>) -> ()) {
+    let middleware: Vec<Middleware> = app.group_middleware_of(group)
+    app.router.with_many(middleware, body)
+}
+
+/// Enables or disables verbose 500 messages for route-table configuration errors.
+pub fn Application.with_debug<S: ?Discard>(move app: Application<S>, enabled: bool) -> Application<S> {
+    app.debug = enabled
+    app
+}
+
+/// Appends a global middleware stage (runs for every request, including 404 and 405 answers).
+pub fn Application.middleware<S: ?Discard>(mut app: Application<S>, mw: Middleware) {
+    app.middleware.push(mw.clone())
+}
+
+/// Registers a `GET` route.
+pub fn Application.get<S: ?Discard>(mut app: Application<S>, path: str, handler: fn(Request, S) -> Response) {
+    app.router.get(path, handler)
+}
+
+/// Registers a `POST` route.
+pub fn Application.post<S: ?Discard>(mut app: Application<S>, path: str, handler: fn(Request, S) -> Response) {
+    app.router.post(path, handler)
+}
+
+/// Registers a `PUT` route.
+pub fn Application.put<S: ?Discard>(mut app: Application<S>, path: str, handler: fn(Request, S) -> Response) {
+    app.router.put(path, handler)
+}
+
+/// Registers a `PATCH` route.
+pub fn Application.patch<S: ?Discard>(mut app: Application<S>, path: str, handler: fn(Request, S) -> Response) {
+    app.router.patch(path, handler)
+}
+
+/// Registers a `DELETE` route.
+pub fn Application.delete<S: ?Discard>(mut app: Application<S>, path: str, handler: fn(Request, S) -> Response) {
+    app.router.delete(path, handler)
+}
+
+/// Registers an `OPTIONS` route.
+pub fn Application.options<S: ?Discard>(mut app: Application<S>, path: str, handler: fn(Request, S) -> Response) {
+    app.router.options(path, handler)
+}
+
+/// Registers a `HEAD` route.
+pub fn Application.head<S: ?Discard>(mut app: Application<S>, path: str, handler: fn(Request, S) -> Response) {
+    app.router.head(path, handler)
+}
+
+/// Registers a route answering every method.
+pub fn Application.any<S: ?Discard>(mut app: Application<S>, path: str, handler: fn(Request, S) -> Response) {
+    app.router.any(path, handler)
+}
+
+/// Registers a `GET` action route (dispatched through the `Actions` service).
+pub fn Application.get_action<S: ?Discard>(mut app: Application<S>, path: str, action: u32) {
+    app.router.get_action(path, action)
+}
+
+/// Registers a `POST` action route.
+pub fn Application.post_action<S: ?Discard>(mut app: Application<S>, path: str, action: u32) {
+    app.router.post_action(path, action)
+}
+
+/// Registers a `PUT` action route.
+pub fn Application.put_action<S: ?Discard>(mut app: Application<S>, path: str, action: u32) {
+    app.router.put_action(path, action)
+}
+
+/// Registers a `PATCH` action route.
+pub fn Application.patch_action<S: ?Discard>(mut app: Application<S>, path: str, action: u32) {
+    app.router.patch_action(path, action)
+}
+
+/// Registers a `DELETE` action route.
+pub fn Application.delete_action<S: ?Discard>(mut app: Application<S>, path: str, action: u32) {
+    app.router.delete_action(path, action)
+}
+
+/// Registers an `OPTIONS` action route.
+pub fn Application.options_action<S: ?Discard>(mut app: Application<S>, path: str, action: u32) {
+    app.router.options_action(path, action)
+}
+
+/// Registers a `HEAD` action route.
+pub fn Application.head_action<S: ?Discard>(mut app: Application<S>, path: str, action: u32) {
+    app.router.head_action(path, action)
+}
+
+/// Registers an action route answering every method.
+pub fn Application.any_action<S: ?Discard>(mut app: Application<S>, path: str, action: u32) {
+    app.router.any_action(path, action)
+}
+
+/// Registers a `302 Found` redirect route to `location`.
+pub fn Application.redirect<S: ?Discard>(mut app: Application<S>, path: str, location: str) {
+    app.router.redirect(path, location)
+}
+
+/// Registers a `301 Moved Permanently` redirect route to `location`.
+pub fn Application.redirect_permanent<S: ?Discard>(mut app: Application<S>, path: str, location: str) {
+    app.router.redirect_permanent(path, location)
+}
+
+/// Registers RESTful action routes under `path` (see [[Router.resource]]).
+pub fn Application.resource<S: ?Discard>(mut app: Application<S>, path: str, actions: ResourceActions) {
+    app.router.resource(path, actions)
+}
+
+/// Registers routes whose names share `prefix`.
+pub fn Application.name_group<S: ?Discard>(mut app: Application<S>, prefix: str, body: (mut Router<S>) -> ()) {
+    app.router.name_group(prefix, body)
+}
+
+/// Registers routes under a prefix while restoring prior prefix/name state automatically.
+pub fn Application.scope<S: ?Discard>(mut app: Application<S>, prefix: str, name_prefix: str, body: (mut Router<S>) -> ()) {
+    app.router.scope(prefix, name_prefix, body)
+}
+
+/// Assigns a name to the most recently registered route.
+pub fn Application.name<S: ?Discard>(mut app: Application<S>, name: str) {
+    app.router.name(name)
+}
+
+/// Registers routes inside a path prefix.
+pub fn Application.group<S: ?Discard>(mut app: Application<S>, prefix: str, body: (mut Router<S>) -> ()) {
+    app.router.group(prefix, body)
+}
+
+/// Registers routes with scoped middleware.
+pub fn Application.with<S: ?Discard>(mut app: Application<S>, mw: Middleware, body: (mut Router<S>) -> ()) {
+    app.router.with(mw, body)
+}
+
+/// Builds a URL for a named route.
+pub fn Application.url<S: ?Discard>(app: Application<S>, name: str, params: Vec<(str, str)>) -> Option<str> {
+    app.router.url(name, params)
+}
+
+/// Dispatches `req` with a borrow of `state` through routing, before-middleware, handler, and
+/// after-middleware (in reverse order).
+pub fn Application.handle<S: ?Discard>(
+    app: Application<S>,
+    req: Request,
+    state: S,
+) -> Response {
+    let owned: Request = req.clone()
+    handle_owned(app, mut owned, state)
+}
+
+priv fn handle_owned<S: ?Discard>(
+    app: Application<S>,
+    mut req: Request,
+    state: S,
+) -> Response {
+    if app.router.error() is .Some(message) {
+        if app.debug {
+            let body: str = "Route table error: $message\n"
+            return Response.text(500, body)
+        }
+        return Response.text(500, "Internal Server Error\n")
+    }
+
+    let outcome: MatchOutcome = app.router.resolve(req.method, req.path)
+    let route_middleware: Vec<Middleware> = match outcome.route_index {
+        .Some(index) => {
+            req.params = outcome.params.clone()
+            req.route_name = app.router.routes[index].name.clone()
+            app.router.routes[index].middleware.clone()
+        },
+        .None => [],
+    }
+
+    let executed: Vec<Middleware> = []
+    let stopped: Option<Response> = .None
+    for mw in app.middleware {
+        let stage: Middleware = mw.clone()
+        executed.push(stage.clone())
+        let pre: Option<Response> = middleware_before(stage, req)
+        if pre is .Some(answer) {
+            stopped = .Some(answer)
+            break
+        }
+    }
+    if stopped is .None {
+        for mw in route_middleware {
+            let stage: Middleware = mw.clone()
+            executed.push(stage.clone())
+            let pre: Option<Response> = middleware_before(stage, req)
+            if pre is .Some(answer) {
+                stopped = .Some(answer)
+                break
+            }
+        }
+    }
+
+    if stopped is .Some(answer) {
+        return finish_pipeline(executed, req, move answer)
+    }
+    if outcome.status == 200 {
+        let .Some(index) = outcome.route_index else {
+            return error_response(req, 500, "Internal Server Error")
+        }
+        let handler: RouteHandler<S> = app.router.routes[index].handler.clone()
+        let answer: Response = match handler {
+            RouteHandler.Function(handle) => {
+                let borrowed: Response = handle(req.clone(), state)
+                borrowed.clone()
+            },
+            RouteHandler.Action(_) => {
+                error_response(req, 500, "Action route requires Application.dispatch")
+            },
+            RouteHandler.Redirect { location, status } => {
+                Response.new(status).with_header("Location", location)
+            },
+        }
+        return finish_pipeline(executed, req, move answer)
+    }
+    let answer: Response = if outcome.status == 204 {
+        Response.no_content().with_header("Allow", allow_header(outcome.allowed))
+    } else if outcome.status == 405 {
+        error_response(req, 405, "Method Not Allowed")
+            .with_header("Allow", allow_header(outcome.allowed))
+    } else if outcome.status == 404 {
+        error_response(req, 404, "Not Found")
+    } else {
+        error_response(req, 500, "Internal Server Error")
+    }
+    finish_pipeline(executed, req, move answer)
+}
+
+priv fn finish_pipeline(executed: Vec<Middleware>, req: Request, move res: Response) -> Response {
+    let out: Response = res
+    let i: u64 = executed.len()
+    while i > 0 {
+        i -= 1
+        let stage: Middleware = executed[i].clone()
+        let next: Response = middleware_after(stage, req, move out)
+        out = next
+    }
+    out
+}
+
+/// Runs the full kernel lifecycle for `req`: routing, global middleware, middleware groups, the
+/// route handler (including `Actions` service dispatch for action routes), error conversion and
+/// logging, and after middleware. One request log line is written to `Log`; `HandlerError`
+/// failures with status 500 are logged and hidden unless the app is in debug mode.
+pub fn Application.dispatch<S: ?Discard>(
+    app: Application<S>,
+    req: Request,
+    state: S,
+) -> Response needs { Actions, Log } {
+    let owned: Request = req.clone()
+    dispatch_owned(app, mut owned, state)
+}
+
+priv fn dispatch_owned<S: ?Discard>(
+    app: Application<S>,
+    mut req: Request,
+    state: S,
+) -> Response needs { Actions, Log } {
+    let started: u64 = std.perf.now_ns()
+    let method: str = req.method.as_str()
+    let path: str = req.path.clone()
+    if app.router.error() is .Some(message) {
+        Log.error("route table error: $message")
+        let detail: str = if app.debug { "Route table error: $message" } else { "Internal Server Error" }
+        let answer: Response = error_response(req, 500, detail)
+        log_request(method, path, answer.status, started)
+        return answer
+    }
+
+    let outcome: MatchOutcome = app.router.resolve(req.method, req.path)
+    let route_middleware: Vec<Middleware> = match outcome.route_index {
+        .Some(index) => {
+            req.params = outcome.params.clone()
+            req.route_name = app.router.routes[index].name.clone()
+            app.router.routes[index].middleware.clone()
+        },
+        .None => [],
+    }
+
+    let executed: Vec<Middleware> = []
+    let stopped: Option<Response> = .None
+    for mw in app.middleware {
+        let stage: Middleware = mw.clone()
+        executed.push(stage.clone())
+        let pre: Option<Response> = middleware_before(stage, req)
+        if pre is .Some(answer) {
+            stopped = .Some(answer)
+            break
+        }
+    }
+    if stopped is .None {
+        for mw in route_middleware {
+            let stage: Middleware = mw.clone()
+            executed.push(stage.clone())
+            let pre: Option<Response> = middleware_before(stage, req)
+            if pre is .Some(answer) {
+                stopped = .Some(answer)
+                break
+            }
+        }
+    }
+    if stopped is .Some(answer) {
+        let answered: Response = finish_pipeline(executed, req, move answer)
+        log_request(method, path, answered.status, started)
+        return answered
+    }
+
+    if outcome.status == 200 {
+        let .Some(index) = outcome.route_index else {
+            let answer: Response = error_response(req, 500, "Internal Server Error")
+            let answered: Response = finish_pipeline(executed, req, move answer)
+            log_request(method, path, answered.status, started)
+            return answered
+        }
+        let handler: RouteHandler<S> = app.router.routes[index].handler.clone()
+        let answer: Response = match handler {
+            RouteHandler.Function(handle) => {
+                let borrowed: Response = handle(req.clone(), state)
+                borrowed.clone()
+            },
+            RouteHandler.Action(action) => try {
+                Actions.run(action, req)?
+            } catch {
+                e => render_handler_error(req, e, app.debug),
+            },
+            RouteHandler.Redirect { location, status } => {
+                Response.new(status).with_header("Location", location)
+            },
+        }
+        let answered: Response = finish_pipeline(executed, req, move answer)
+        log_request(method, path, answered.status, started)
+        return answered
+    }
+
+    let answer: Response = if outcome.status == 204 {
+        Response.no_content().with_header("Allow", allow_header(outcome.allowed))
+    } else if outcome.status == 405 {
+        error_response(req, 405, "Method Not Allowed")
+            .with_header("Allow", allow_header(outcome.allowed))
+    } else if outcome.status == 404 {
+        error_response(req, 404, "Not Found")
+    } else {
+        error_response(req, 500, "Internal Server Error")
+    }
+    let answered: Response = finish_pipeline(executed, req, move answer)
+    log_request(method, path, answered.status, started)
+    answered
+}
+
+priv fn render_handler_error(req: Request, e: HandlerError, debug: bool) -> Response needs { Log } {
+    if e.status >= 500 {
+        Log.error("${req.method.as_str()} ${req.path} failed: ${e.message}")
+    }
+    let detail: str = if e.status >= 500 && !debug {
+        "Internal Server Error"
+    } else {
+        e.message.clone()
+    }
+    error_response(req, e.status, detail)
+}
+
+priv fn log_request(method: str, path: str, status: u16, started: u64) needs { Log } {
+    let elapsed_ms: u64 = (std.perf.now_ns() - started) / 1_000_000
+    Log.info("$method $path -> $status (${elapsed_ms}ms)")
+}
+
+/// Builds the framework's default error answer: JSON when the request wants JSON, otherwise plain
+/// text with a trailing newline.
+pub fn error_response(req: Request, status: u16, message: str) -> Response {
+    if req.wants_json() {
+        Response.json(status, ErrorEnvelope { error: message.clone(), status })
+    } else {
+        let body: str = "$message\n"
+        Response.text(status, body)
+    }
+}
+
+/// Registers catch-all routes for every concrete method on a `pkg/http` router. The framework's
+/// own router performs path and method matching inside `handle`.
+pub fn register_catch_all(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(http.Method.Get, "/*path", 0u32)?
+    b.add(http.Method.Post, "/*path", 1u32)?
+    b.add(http.Method.Put, "/*path", 2u32)?
+    b.add(http.Method.Patch, "/*path", 3u32)?
+    b.add(http.Method.Delete, "/*path", 4u32)?
+    b.add(http.Method.Options, "/*path", 5u32)?
+}
+
+/// Serves a complete stateless (`S = ()`) application. Provide it beside the host services:
+///
+///     provide { std.sys.Host, Laravel(app) } { http.serve(8080)? }
+pub layer Laravel(move app: Application<()>): http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        register_catch_all(mut b)?
+    }
+
+    fn handle(mut raw: http.Request) -> http.Response {
+        let req: Request = Request.from_http(raw)
+        let state: () = ()
+        let res: Response = app.handle(req, state)
+        res.to_http()
+    }
+}

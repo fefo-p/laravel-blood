@@ -1,0 +1,81 @@
+namespace laravel
+
+@derive(std.Json, Eq, Show)
+priv struct TtGreeting { pub message: str }
+
+priv fn tt_json(_req: Request, _state: ()) -> Response {
+    Response.json(200, TtGreeting { message: "hello" })
+}
+
+priv fn tt_echo(req: Request, _state: ()) -> Response {
+    let msg: str = req.input_value("message") ?? ""
+    Response.json(201, TtGreeting { message: msg })
+}
+
+priv fn tt_cookie(_req: Request, _state: ()) -> Response {
+    Response.text(200, "set").with_cookie(Cookie.new("flavor", "oatmeal").max_age(60))
+}
+
+priv fn tt_redirect(_req: Request, _state: ()) -> Response {
+    Response.redirect("/login")
+}
+
+priv fn tt_boom(_req: Request, _state: ()) -> Response {
+    Response.text(503, "down")
+}
+
+priv fn tt_app() -> Application<()> {
+    let app: Application<()> = Application.new()
+    app.middleware(Middleware.SecurityHeaders)
+    app.get("/greeting", tt_json)
+    app.post("/echo", tt_echo)
+    app.get("/cookie", tt_cookie)
+    app.get("/go", tt_redirect)
+    app.get("/boom", tt_boom)
+    app
+}
+
+test "test client sends requests and inspects status, body, headers, and JSON" {
+    let app: Application<()> = tt_app()
+    let greeting: TestResponse = Test.get(app, (), "/greeting")
+    assert greeting.status == 200 && greeting.is_ok()
+    assert greeting.header("content-type") == .Some("application/json")
+    assert greeting.header("x-frame-options") == .Some("DENY")
+    let parsed: TtGreeting = greeting.json<TtGreeting>()?
+    assert parsed == TtGreeting { message: "hello" }
+}
+
+test "test client posts JSON and form bodies to handlers" {
+    let app: Application<()> = tt_app()
+    let json: TestResponse = Test.post_json(app, (), "/echo", r#"{"message":"from json"}"#)
+    assert json.status == 201
+    assert (json.json<TtGreeting>()?).message == "from json"
+    let form: TestResponse = Test.post_form(app, (), "/echo", "message=from+form")
+    assert form.status == 201
+    assert (form.json<TtGreeting>()?).message == "from form"
+    let put: TestResponse = Test.put_json(app, (), "/echo", r#"{"message":"put"}"#)
+    assert put.status == 405
+    assert put.header("allow") == .Some("POST, OPTIONS")
+}
+
+test "test responses expose cookies, redirects, and error classes" {
+    let app: Application<()> = tt_app()
+    let cookie: TestResponse = Test.get(app, (), "/cookie")
+    assert cookie.cookie("flavor") == .Some("oatmeal")
+    assert (cookie.header("set-cookie") ?? "").contains("Max-Age=60")
+    let redirect: TestResponse = Test.get(app, (), "/go")
+    assert redirect.is_redirect() && redirect.status == 302
+    assert redirect.header("location") == .Some("/login")
+    let missing: TestResponse = Test.get(app, (), "/nope")
+    assert missing.is_client_error() && missing.status == 404
+    let down: TestResponse = Test.get(app, (), "/boom")
+    assert down.is_server_error() && down.status == 503
+}
+
+test "test client can send a fully customized request" {
+    let app: Application<()> = tt_app()
+    let req: Request = Request.get("/greeting").with_header("Accept", "application/json").with_bearer("abc")
+    let res: TestResponse = Test.request(app, (), req)
+    assert res.status == 200
+    assert res.header_values("Vary").len() == 0
+}

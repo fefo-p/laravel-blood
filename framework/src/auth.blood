@@ -1,0 +1,118 @@
+/// Session-backed authentication helpers, authorization gates, and PBKDF2 password hashing.
+/// `Auth.login` stores the authenticated user's numeric identifier and rotates the session
+/// identifier; `Auth.logout` invalidates the session.
+namespace laravel
+
+/// Logs `user_id` in, rotating the session identifier on the next commit.
+pub fn Auth.login(mut session: Session, user_id: u64) {
+    let id: str = ""
+    id.push_u64(user_id)
+    session.put("auth.id", id)
+    session.forget("auth.remember")
+    session.regenerate()
+}
+
+/// Logs `user_id` in and marks the session as remembered (the session lifetime still follows the
+/// configured session store TTL; `Auth.remembered` exposes the flag).
+pub fn Auth.login_remember(mut session: Session, user_id: u64) {
+    let id: str = ""
+    id.push_u64(user_id)
+    session.put("auth.id", id)
+    session.put("auth.remember", "1")
+    session.regenerate()
+}
+
+/// Whether a user is currently logged in.
+pub fn Auth.check(session: Session) -> bool {
+    Auth.id(session) is .Some(_)
+}
+
+/// Whether the session was opened with [[Auth.login_remember]].
+pub fn Auth.remembered(session: Session) -> bool {
+    session.get("auth.remember") == .Some("1")
+}
+
+/// The authenticated user's identifier, or `None` when the session is a guest.
+pub fn Auth.id(session: Session) -> Option<u64> {
+    let .Some(text) = session.get("auth.id") else { return .None }
+    let parsed: u64 = std.num.parse_u64(text) catch { _ => return .None }
+    .Some(parsed)
+}
+
+/// Logs the current user out by clearing and rotating the session.
+pub fn Auth.logout(mut session: Session) {
+    session.invalidate()
+}
+
+/// Application policy registry. Policies are stateless function pointers `fn(user_id, resource) ->
+/// bool` keyed by ability; unknown abilities deny by default.
+pub struct Gate {
+    priv rules: Map<str, fn(u64, str) -> bool>,
+}
+
+/// Creates an empty gate that denies every ability by default.
+pub fn Gate.new() -> Gate {
+    Gate { rules: Map.new<str, fn(u64, str) -> bool>() }
+}
+
+/// Registers or replaces the policy for `ability`.
+pub fn Gate.define(mut gate: Gate, ability: str, policy: fn(u64, str) -> bool) {
+    gate.rules.insert(ability.clone(), policy)
+}
+
+/// Whether `user_id` may perform `ability` on `resource`.
+pub fn Gate.can(gate: Gate, user_id: u64, ability: str, resource: str) -> bool {
+    let .Some(policy) = gate.rules.lookup(ability) else { return false }
+    let check: fn(u64, str) -> bool = policy
+    check(user_id, resource)
+}
+
+/// Whether the authenticated session's user may perform `ability` on `resource` (guests fail).
+pub fn Gate.check(gate: Gate, session: Session, ability: str, resource: str) -> bool {
+    match Auth.id(session) {
+        .Some(user_id) => Gate.can(gate, user_id, ability, resource),
+        .None => false,
+    }
+}
+
+/// Salted PBKDF2-HMAC-SHA256 password hashing. Blood's crypto is pre-alpha/unaudited; verify with
+/// [[PasswordHasher.verify]] and store only the encoded digest plus salt.
+pub struct PasswordHasher {
+    priv iterations: u32 = 100_000,
+    priv key_len: u64 = 32,
+}
+
+/// Creates a hasher with 100,000 PBKDF2 iterations and a 32-byte derived key.
+pub fn PasswordHasher.new() -> PasswordHasher {
+    PasswordHasher {}
+}
+
+/// Returns a copy using `iterations` PBKDF2 iterations (useful for faster tests or tuning).
+pub fn PasswordHasher.with_iterations(move h: PasswordHasher, iterations: u32) -> PasswordHasher {
+    h.iterations = iterations
+    h
+}
+
+/// Derives a hex-encoded PBKDF2-HMAC-SHA256 digest for `password` and `salt`.
+pub fn PasswordHasher.hash(h: PasswordHasher, password: str, salt: str) -> str fails { std.crypto.Pbkdf2Error } {
+    let derived: Vec<u8> = std.crypto.pbkdf2_hmac_sha256(
+        std.bytes.of_str(password),
+        std.bytes.of_str(salt),
+        h.iterations,
+        h.key_len,
+    )?
+    std.enc.hex_str(derived.view_of())
+}
+
+/// Constant-time verification of `encoded` against the derived digest.
+pub fn PasswordHasher.verify(h: PasswordHasher, password: str, salt: str, encoded: str) -> bool {
+    let derived: Option<str> = try {
+        .Some(PasswordHasher.hash(h, password, salt)?)
+    } catch {
+        _ => .None,
+    }
+    match derived {
+        .Some(actual) => constant_time_eq(actual, encoded),
+        .None => false,
+    }
+}

@@ -1,0 +1,98 @@
+namespace laravel
+
+@derive(Eq, Show)
+priv struct RepoNote {
+    priv id: u64,
+    priv title: str,
+    priv published: bool,
+}
+
+priv fn repo_note_id(note: RepoNote) -> u64 {
+    note.id
+}
+
+priv fn repo_note_assign(move note: RepoNote, id: u64) -> RepoNote {
+    RepoNote { id, title: note.title.clone(), published: note.published }
+}
+
+priv fn repo_note(title: str, published: bool) -> RepoNote {
+    RepoNote { id: 0, title: title.clone(), published }
+}
+
+priv fn repo_seed() -> Repository<RepoNote> {
+    let repo: Repository<RepoNote> = Repository.new(repo_note_id, repo_note_assign)
+    repo.insert(repo_note("one", true))
+    repo.insert(repo_note("two", false))
+    repo.insert(repo_note("three", true))
+    repo.insert(repo_note("four", false))
+    repo.insert(repo_note("five", true))
+    repo
+}
+
+test "repository inserts with sequential ids and returns copies" {
+    let repo: Repository<RepoNote> = Repository.new(repo_note_id, repo_note_assign)
+    let a: RepoNote = repo.insert(repo_note("first", true))
+    let b: RepoNote = repo.insert(repo_note("second", false))
+    assert a.id == 1 && b.id == 2
+    assert a.title == "first" && !b.published
+    assert repo.count() == 2
+    let all: Vec<RepoNote> = repo.all()
+    assert all.len() == 2 && all[0].title == "first" && all[1].title == "second"
+    assert (repo.first() ?? a).id == 1
+}
+
+test "repository finds by id and predicate and filters" {
+    let repo: Repository<RepoNote> = repo_seed()
+    let found: RepoNote = repo.find(3) ?? repo_note("", false)
+    assert found.id == 3 && found.title == "three"
+    assert repo.find(99) is .None
+    let unpublished: RepoNote = repo.find_by { n => !n.published } ?? repo_note("", false)
+    assert unpublished.id == 2 && unpublished.title == "two"
+    let published: Vec<RepoNote> = repo.filter { n => n.published }
+    assert published.len() == 3
+    assert published[0].title == "one" && published[1].title == "three" && published[2].title == "five"
+}
+
+test "repository updates existing records in place and rejects unknown ids" {
+    let repo: Repository<RepoNote> = repo_seed()
+    let changed: RepoNote = RepoNote { id: 2, title: "two (edited)", published: true }
+    assert repo.update(changed)
+    let after: RepoNote = repo.find(2) ?? repo_note("", false)
+    assert after.title == "two (edited)" && after.published
+    assert repo.all()[1].title == "two (edited)"
+    assert repo.count() == 5
+    assert !repo.update(RepoNote { id: 42, title: "ghost", published: false })
+}
+
+test "repository deletes records and keeps the id sequence moving forward" {
+    let repo: Repository<RepoNote> = repo_seed()
+    let removed: RepoNote = repo.delete(3) ?? repo_note("", false)
+    assert removed.title == "three"
+    assert repo.delete(3) is .None
+    assert repo.count() == 4
+    assert repo.find(3) is .None
+    let next: RepoNote = repo.insert(repo_note("six", true))
+    assert next.id == 6
+    repo.clear()
+    assert repo.count() == 0
+    assert (repo.insert(repo_note("fresh", false))).id == 1
+}
+
+test "repository paginates with metadata and clamps out-of-range pages" {
+    let repo: Repository<RepoNote> = repo_seed()
+    let first: Page<RepoNote> = repo.paginate(1, 2)
+    assert first.total == 5 && first.page == 1 && first.per_page == 2 && first.last_page == 3
+    assert first.items.len() == 2 && first.items[0].title == "one" && first.items[1].title == "two"
+    let second: Page<RepoNote> = repo.paginate(2, 2)
+    assert second.items.len() == 2 && second.items[0].title == "three" && second.items[1].title == "four"
+    let third: Page<RepoNote> = repo.paginate(3, 2)
+    assert third.items.len() == 1 && third.items[0].title == "five"
+    let past: Page<RepoNote> = repo.paginate(4, 2)
+    assert past.items.len() == 0 && past.total == 5 && past.last_page == 3
+    let clamped: Page<RepoNote> = repo.paginate(0, 2)
+    assert clamped.page == 1 && clamped.items.len() == 2
+    let none: Page<RepoNote> = repo.paginate(1, 0)
+    assert none.items.len() == 0 && none.last_page == 0
+    let empty_repo: Repository<RepoNote> = Repository.new(repo_note_id, repo_note_assign)
+    assert empty_repo.paginate(1, 10).last_page == 1
+}

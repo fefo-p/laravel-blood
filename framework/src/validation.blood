@@ -1,0 +1,725 @@
+/// Declarative request validation in the spirit of Laravel's `required|string|max:255` rules.
+/// Rules are pipe-delimited strings attached to fields of an [[Input]] bag; a [[ValidationResult]]
+/// carries field errors and the cleaned values for typed extraction.
+namespace laravel
+
+/// JSON payload returned for a failed validation: `{ "message": ..., "errors": { field: [...] } }`.
+@derive(std.Json, Show)
+pub struct ValidationErrors {
+    pub message: str,
+    pub errors: Map<str, Vec<str>>,
+}
+
+priv struct FieldRules {
+    priv field: str,
+    priv rules: Vec<str>,
+}
+
+priv struct CustomRule {
+    priv check: fn(str, str) -> bool,
+    priv message: str,
+}
+
+/// A rule set bound to an input bag. Add rules with `v.rules("email", "required|email")`, then
+/// call [[Validator.validate]].
+pub struct Validator {
+    priv input: Input,
+    priv fields: Vec<FieldRules>,
+    priv custom: Map<str, CustomRule>,
+}
+
+/// Creates a validator over `input`.
+pub fn Validator.new(input: Input) -> Validator {
+    Validator { input: input.clone(), fields: [], custom: Map.new<str, CustomRule>() }
+}
+
+/// Registers a custom pipe rule `name`. `check(value, arg)` returns whether the value passes;
+/// `message` may use `{field}` and `{arg}` placeholders.
+pub fn Validator.custom(mut v: Validator, name: str, check: fn(str, str) -> bool, message: str) {
+    v.custom.insert(name.clone(), CustomRule { check, message: message.clone() })
+}
+
+/// Adds pipe-delimited rules (for example `"required|string|min:2|max:80"`) to `field`. Calling
+/// this again for the same field appends more rules.
+pub fn Validator.rules(mut v: Validator, field: str, rules: str) {
+    let parsed: Vec<str> = []
+    for piece in rules.split("|") {
+        let token: str = piece.trim()
+        if token.len() > 0 {
+            parsed.push(token.clone())
+        }
+    }
+    for i in 0..v.fields.len() {
+        if v.fields[i].field == field {
+            for rule in parsed {
+                v.fields[i].rules.push(rule.clone())
+            }
+            return
+        }
+    }
+    v.fields.push(FieldRules { field: field.clone(), rules: parsed })
+}
+
+/// Adds the built-in `required` rule to `field`.
+pub fn Validator.required(mut v: Validator, field: str) {
+    v.rules(field, "required")
+}
+
+/// Adds the built-in `email` rule to `field`.
+pub fn Validator.email(mut v: Validator, field: str) {
+    v.rules(field, "email")
+}
+
+/// Evaluates every field in registration order.
+pub fn Validator.validate(v: Validator) -> ValidationResult {
+    let errors: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
+    for i in 0..v.fields.len() {
+        let fr = v.fields[i]
+        validate_field(v.input, fr.field, fr.rules, v.custom, mut errors)
+    }
+    let values: Map<str, str> = Map.new<str, str>()
+    for (k, val) in v.input.pairs {
+        values.insert(k.clone(), val.clone())
+    }
+    ValidationResult { errors, values }
+}
+
+/// Outcome of [[Validator.validate]].
+pub struct ValidationResult {
+    priv errors: Map<str, Vec<str>>,
+    priv values: Map<str, str>,
+}
+
+/// Whether no field failed.
+pub fn ValidationResult.passed(r: ValidationResult) -> bool {
+    r.errors.is_empty()
+}
+
+/// Whether at least one field failed.
+pub fn ValidationResult.failed(r: ValidationResult) -> bool {
+    !r.errors.is_empty()
+}
+
+/// Total number of error messages across all fields.
+pub fn ValidationResult.error_count(r: ValidationResult) -> u64 {
+    let total: u64 = 0
+    for key in r.errors.keys_view() {
+        let messages: Vec<str> = r.errors.lookup(key) ?? []
+        total += messages.len()
+    }
+    total
+}
+
+/// All errors keyed by field.
+pub fn ValidationResult.errors(r: ValidationResult) -> Map<str, Vec<str>> {
+    r.errors.clone()
+}
+
+/// Messages for one field (empty when the field passed).
+pub fn ValidationResult.field_errors(r: ValidationResult, field: str) -> Vec<str> {
+    r.errors.lookup(field) ?? []
+}
+
+/// First message for one field, or `None`.
+pub fn ValidationResult.first_error(r: ValidationResult, field: str) -> Option<str> {
+    match r.errors.lookup(field) {
+        .Some(messages) => messages.get_cloned(0),
+        .None => .None,
+    }
+}
+
+/// The JSON-ready error payload.
+pub fn ValidationResult.to_errors(r: ValidationResult) -> ValidationErrors {
+    ValidationErrors { message: "The given data was invalid.", errors: r.errors.clone() }
+}
+
+/// A `422 Unprocessable Content` JSON response carrying the errors.
+pub fn ValidationResult.to_response(r: ValidationResult) -> Response {
+    Response.json(422, r.to_errors())
+}
+
+/// Validated string value (works for any present field, validated or not).
+pub fn ValidationResult.string(r: ValidationResult, field: str) -> Option<str> {
+    r.values.lookup(field)
+}
+
+/// Validated `u64` value, or `None` when absent or not an unsigned integer.
+pub fn ValidationResult.u64(r: ValidationResult, field: str) -> Option<u64> {
+    let .Some(text) = r.values.lookup(field) else { return .None }
+    let n: u64 = std.num.parse_u64(text.trim()) catch { _ => return .None }
+    .Some(n)
+}
+
+/// Validated `i64` value, or `None` when absent or not an integer.
+pub fn ValidationResult.i64(r: ValidationResult, field: str) -> Option<i64> {
+    let .Some(text) = r.values.lookup(field) else { return .None }
+    let n: i64 = std.num.parse_i64(text.trim()) catch { _ => return .None }
+    .Some(n)
+}
+
+/// Validated boolean value, or `None` when absent or unrecognized.
+pub fn ValidationResult.bool(r: ValidationResult, field: str) -> Option<bool> {
+    let .Some(text) = r.values.lookup(field) else { return .None }
+    parse_bool_text(text)
+}
+
+/// Raw validated field value.
+pub fn ValidationResult.value(r: ValidationResult, field: str) -> Option<str> {
+    r.values.lookup(field)
+}
+
+/// Every present field as an [[Input]] bag (for passing to services or JSON encoding).
+pub fn ValidationResult.into_input(r: ValidationResult) -> Input {
+    let pairs: Vec<(str, str)> = []
+    for key in r.values.keys_view() {
+        let val: str = r.values.get(key) ?? ""
+        pairs.push((key.clone(), val))
+    }
+    Input { pairs }
+}
+
+priv fn validate_field(
+    input: Input,
+    field: str,
+    rules: Vec<str>,
+    custom: Map<str, CustomRule>,
+    mut errors: Map<str, Vec<str>>,
+) {
+    let required: bool = has_rule(rules, "required")
+    let raw: Option<str> = input.get(field)
+    let is_empty: bool = match raw {
+        .Some(value) => value.trim().len() == 0 || value.trim() == "null",
+        .None => true,
+    }
+    if is_empty {
+        if required {
+            add_error(mut errors, field, "The ${field_label(field)} field is required.".clone())
+        }
+        return
+    }
+    let value: str = raw ?? ""
+    let trimmed: str = value.trim().clone()
+    let numeric_mode: bool = has_rule(rules, "integer") || has_rule(rules, "numeric")
+
+    for token in rules {
+        let name: str = rule_name(token)
+        let arg: str = rule_arg(token)
+        if name == "required" || name == "nullable" || name == "string" {
+            continue
+        }
+        if name == "integer" {
+            let parsed: i64 = std.num.parse_i64(trimmed) catch {
+                _ => {
+                    add_error(mut errors, field, "The ${field_label(field)} field must be an integer.".clone())
+                    continue
+                },
+            }
+            let _ = parsed
+            continue
+        }
+        if name == "numeric" {
+            let parsed: f64 = std.num.parse_f64(trimmed) catch {
+                _ => {
+                    add_error(mut errors, field, "The ${field_label(field)} field must be a number.".clone())
+                    continue
+                },
+            }
+            let _ = parsed
+            continue
+        }
+        if name == "boolean" {
+            if parse_bool_text(value) is .None {
+                add_error(mut errors, field, "The ${field_label(field)} field must be true or false.".clone())
+            }
+            continue
+        }
+        if name == "email" {
+            if !valid_email(trimmed) {
+                add_error(mut errors, field, "The ${field_label(field)} field must be a valid email address.".clone())
+            }
+            continue
+        }
+        if name == "url" {
+            if !valid_url(trimmed) {
+                add_error(mut errors, field, "The ${field_label(field)} field must be a valid URL.".clone())
+            }
+            continue
+        }
+        if name == "uuid" {
+            if !valid_uuid(trimmed) {
+                add_error(mut errors, field, "The ${field_label(field)} field must be a valid UUID.".clone())
+            }
+            continue
+        }
+        if name == "alpha" {
+            if !only_alpha(trimmed) {
+                add_error(mut errors, field, "The ${field_label(field)} field may only contain letters.".clone())
+            }
+            continue
+        }
+        if name == "alphanumeric" || name == "alpha_numeric" {
+            if !only_alnum(trimmed) {
+                add_error(mut errors, field, "The ${field_label(field)} field may only contain letters and numbers.".clone())
+            }
+            continue
+        }
+        if name == "digits" {
+            if !only_digits(trimmed) {
+                add_error(mut errors, field, "The ${field_label(field)} field must contain only digits.".clone())
+            } else if arg.len() > 0 {
+                let want: u64 = std.num.parse_u64(arg) catch { _ => 0 }
+                if want > 0 && trimmed.len() != want {
+                    add_error(mut errors, field, "The ${field_label(field)} field must be $want digits.".clone())
+                }
+            }
+            continue
+        }
+        if name == "min" {
+            let limit: Option<f64> = parse_number(arg)
+            let .Some(bound) = limit else {
+                add_error(mut errors, field, "The ${field_label(field)} field has an invalid min rule.".clone())
+                continue
+            }
+            if numeric_mode {
+                if numeric_value(trimmed) is .Some(actual) && actual < bound {
+                    add_error(mut errors, field, "The ${field_label(field)} field must be at least ${arg}.".clone())
+                }
+            } else {
+                let count: u64 = value.char_count()
+                if count.to_f64() < bound {
+                    add_error(mut errors, field, "The ${field_label(field)} field must be at least ${arg} characters.".clone())
+                }
+            }
+            continue
+        }
+        if name == "max" {
+            let limit: Option<f64> = parse_number(arg)
+            let .Some(bound) = limit else {
+                add_error(mut errors, field, "The ${field_label(field)} field has an invalid max rule.".clone())
+                continue
+            }
+            if numeric_mode {
+                if numeric_value(trimmed) is .Some(actual) && actual > bound {
+                    add_error(mut errors, field, "The ${field_label(field)} field must not be greater than ${arg}.".clone())
+                }
+            } else {
+                let count: u64 = value.char_count()
+                if count.to_f64() > bound {
+                    add_error(mut errors, field, "The ${field_label(field)} field must not be greater than ${arg} characters.".clone())
+                }
+            }
+            continue
+        }
+        if name == "between" {
+            let (lo_opt, hi_opt) = parse_range(arg)
+            let (.Some(lo), .Some(hi)) = (lo_opt, hi_opt) else {
+                add_error(mut errors, field, "The ${field_label(field)} field has an invalid between rule.".clone())
+                continue
+            }
+            let unit: str = if numeric_mode { "" } else { " characters" }
+            if numeric_mode {
+                if numeric_value(trimmed) is .Some(actual) && (actual < lo || actual > hi) {
+                    add_error(mut errors, field, "The ${field_label(field)} field must be between ${arg[..comma_index(arg)]} and ${arg[comma_index(arg) + 1..]}$unit.".clone())
+                }
+            } else {
+                let count: f64 = value.char_count().to_f64()
+                if count < lo || count > hi {
+                    add_error(mut errors, field, "The ${field_label(field)} field must be between ${arg[..comma_index(arg)]} and ${arg[comma_index(arg) + 1..]}$unit.".clone())
+                }
+            }
+            continue
+        }
+        if name == "size" {
+            let .Some(target) = parse_number(arg) else {
+                add_error(mut errors, field, "The ${field_label(field)} field has an invalid size rule.".clone())
+                continue
+            }
+            if numeric_mode {
+                if numeric_value(trimmed) is .Some(actual) && actual != target {
+                    add_error(mut errors, field, "The ${field_label(field)} field must be ${arg}.".clone())
+                }
+            } else {
+                if value.char_count().to_f64() != target {
+                    add_error(mut errors, field, "The ${field_label(field)} field must be ${arg} characters.".clone())
+                }
+            }
+            continue
+        }
+        if name == "in" || name == "not_in" {
+            let options: Vec<str> = split_choices(arg)
+            let found: bool = choice_contains(options, trimmed)
+            if name == "in" && !found {
+                add_error(mut errors, field, "The ${field_label(field)} field must be one of: ${choices_display(options)}.".clone())
+            } else if name == "not_in" && found {
+                add_error(mut errors, field, "The ${field_label(field)} field must not be one of: ${choices_display(options)}.".clone())
+            }
+            continue
+        }
+        if name == "confirmed" {
+            let confirmation_key: str = "${field}_confirmation"
+            let confirmation: str = input.get(confirmation_key) ?? ""
+            if confirmation != value {
+                add_error(mut errors, field, "The ${field_label(field)} field confirmation does not match.".clone())
+            }
+            continue
+        }
+        if name == "same" || name == "different" {
+            let other: str = arg.clone()
+            let other_value: str = input.get(other) ?? ""
+            if name == "same" && other_value != value {
+                add_error(mut errors, field, "The ${field_label(field)} field must match the ${field_label(other)} field.".clone())
+            } else if name == "different" && other_value == value {
+                add_error(mut errors, field, "The ${field_label(field)} field must be different from the ${field_label(other)} field.".clone())
+            }
+            continue
+        }
+        if name == "starts_with" {
+            if !value.starts_with(arg) {
+                add_error(mut errors, field, "The ${field_label(field)} field must start with $arg.".clone())
+            }
+            continue
+        }
+        if name == "ends_with" {
+            if !value.ends_with(arg) {
+                add_error(mut errors, field, "The ${field_label(field)} field must end with $arg.".clone())
+            }
+            continue
+        }
+        if name == "lowercase" {
+            if value != value.lower() {
+                add_error(mut errors, field, "The ${field_label(field)} field must be lowercase.".clone())
+            }
+            continue
+        }
+        if name == "uppercase" {
+            if value != value.upper() {
+                add_error(mut errors, field, "The ${field_label(field)} field must be uppercase.".clone())
+            }
+            continue
+        }
+        match custom.lookup(name.clone()) {
+            .Some(rule) => {
+                let check: fn(str, str) -> bool = rule.check
+                if !check(value.clone(), arg.clone()) {
+                    let message: str = rule.message
+                        .replace("{field}", field_label(field))
+                        .replace("{arg}", arg)
+                    add_error(mut errors, field, message)
+                }
+            },
+            .None => add_error(mut errors, field, "The ${field_label(field)} field has an invalid validation rule `$name`.".clone()),
+        }
+    }
+}
+
+priv fn add_error(mut errors: Map<str, Vec<str>>, field: str, message: str) {
+    let list: Vec<str> = errors.lookup(field) ?? []
+    list.push(message.clone())
+    errors.insert(field.clone(), list)
+}
+
+priv fn has_rule(rules: Vec<str>, wanted: str) -> bool {
+    for token in rules {
+        if rule_name(token) == wanted { return true }
+    }
+    false
+}
+
+priv fn rule_name(token: str) -> str {
+    let colon: u64 = std.text.find(token, ":") ?? token.len()
+    token[..colon].trim().clone()
+}
+
+priv fn rule_arg(token: str) -> str {
+    let colon: u64 = std.text.find(token, ":") ?? token.len()
+    if colon >= token.len() { return "" }
+    token[colon + 1..].trim().clone()
+}
+
+/// Field name as shown in messages (`"email_address"` becomes `"email address"`).
+pub fn field_label(field: str) -> str {
+    field.trim().replace("_", " ")
+}
+
+priv fn parse_number(text: str) -> Option<f64> {
+    let v: f64 = std.num.parse_f64(text.trim()) catch { _ => return .None }
+    .Some(v)
+}
+
+priv fn numeric_value(trimmed: str) -> Option<f64> {
+    parse_number(trimmed)
+}
+
+priv fn parse_range(arg: str) -> (Option<f64>, Option<f64>) {
+    let parts: Vec<str> = arg.split(",")
+    if parts.len() != 2 { return (.None, .None) }
+    (parse_number(parts[0]), parse_number(parts[1]))
+}
+
+priv fn comma_index(arg: str) -> u64 {
+    std.text.find(arg, ",") ?? 0
+}
+
+priv fn split_choices(arg: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for piece in arg.split(",") {
+        let t: str = piece.trim()
+        if t.len() > 0 { out.push(t.clone()) }
+    }
+    out
+}
+
+priv fn choice_contains(choices: Vec<str>, value: str) -> bool {
+    for choice in choices {
+        if choice == value { return true }
+    }
+    false
+}
+
+priv fn choices_display(choices: Vec<str>) -> str {
+    let out: str = ""
+    for choice in choices {
+        if out.len() > 0 { out.push(", ") }
+        out.push(choice)
+    }
+    out
+}
+
+/// Basic RFC-style email shape check: one `@`, a non-empty dot-atom local part, and a dotted
+/// ASCII hostname whose labels are 1–63 letters, digits, or hyphens and whose final label is at
+/// least two bytes.
+pub fn valid_email(text: str) -> bool {
+    if text.len() == 0 || text.len() > 254 { return false }
+    let bytes: [u8] = text
+    let at: u64 = 0
+    let at_count: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == '@' {
+            at = i
+            at_count += 1
+        }
+    }
+    if at_count != 1 || at == 0 || at + 1 >= bytes.len() { return false }
+    let local_len: u64 = at
+    let domain_len: u64 = bytes.len() - at - 1
+    if local_len > 64 || domain_len > 253 { return false }
+    if bytes[0] == '.' || bytes[at - 1] == '.' { return false }
+    let prev_dot: bool = false
+    for i in 0..at {
+        let b: u8 = bytes[i]
+        if b == '.' {
+            if prev_dot { return false }
+            prev_dot = true
+            continue
+        }
+        prev_dot = false
+        if !email_local_byte(b) { return false }
+    }
+    let domain: [u8] = bytes[at + 1..]
+    if domain[0] == '.' || domain[domain.len() - 1] == '.' || domain[0] == '-' || domain[domain.len() - 1] == '-' {
+        return false
+    }
+    let label_len: u64 = 0
+    let dots: u64 = 0
+    let last_label: u64 = 0
+    let prev_dash: bool = false
+    for i in 0..domain.len() {
+        let b: u8 = domain[i]
+        if b == '.' {
+            if label_len == 0 || label_len > 63 || prev_dash { return false }
+            dots += 1
+            last_label = 0
+            label_len = 0
+            prev_dash = false
+            continue
+        }
+        if b == '-' {
+            if label_len == 0 { return false }
+            prev_dash = true
+            label_len += 1
+            last_label += 1
+            if label_len > 63 { return false }
+            continue
+        }
+        prev_dash = false
+        let alnum: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if !alnum { return false }
+        label_len += 1
+        last_label += 1
+        if label_len > 63 { return false }
+    }
+    if label_len == 0 || prev_dash || dots == 0 || last_label < 2 { return false }
+    true
+}
+
+priv fn email_local_byte(b: u8) -> bool {
+    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+        return true
+    }
+    b == '!' || b == '#' || b == '$' || b == '%' || b == '&' || b == '\'' || b == '*'
+        || b == '+' || b == '-' || b == '/' || b == '=' || b == '?' || b == '^' || b == '_'
+        || b == '`' || b == '{' || b == '|' || b == '}' || b == '~'
+}
+
+/// Structural URL check for absolute `http://` and `https://` URLs with a plausible host.
+pub fn valid_url(text: str) -> bool {
+    if text.len() < 10 { return false }
+    let lower: str = text.lower()
+    let rest: str = if lower.starts_with("https://") {
+        text[8..].clone()
+    } else if lower.starts_with("http://") {
+        text[7..].clone()
+    } else {
+        return false
+    }
+    let bytes: [u8] = rest
+    if bytes.len() == 0 { return false }
+    for b in bytes {
+        if b <= 32 || b == 127 { return false }
+    }
+    let end: u64 = std.text.find(rest, "/") ?? rest.len()
+    let q: u64 = std.text.find(rest, "?") ?? rest.len()
+    let h: u64 = std.text.find(rest, "#") ?? rest.len()
+    let authority_end: u64 = end
+    if q < authority_end { authority_end = q }
+    if h < authority_end { authority_end = h }
+    let authority: str = if authority_end > 0 { rest[..authority_end].clone() } else { return false }
+    if authority.contains("@") { return false }
+    let colon: u64 = std.text.find(authority, ":") ?? authority.len()
+    let host: str = if colon < authority.len() { authority[..colon].clone() } else { authority }
+    if host.len() == 0 { return false }
+    if host == "localhost" { return true }
+    if host.starts_with("[") && host.ends_with("]") { return host.len() > 2 }
+    if !host.contains(".") || host.starts_with(".") || host.ends_with(".") || host.contains("..") {
+        return false
+    }
+    let host_bytes: [u8] = host
+    for b in host_bytes {
+        let ok: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+            || b == '-' || b == '.'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Matches the canonical 8-4-4-4-12 hyphenated hexadecimal UUID shape.
+pub fn valid_uuid(text: str) -> bool {
+    let bytes: [u8] = text
+    if bytes.len() != 36 { return false }
+    for i in 0..36 {
+        let b: u8 = bytes[i]
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if b != '-' { return false }
+        } else if !is_hex(b) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_hex(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn only_alpha(text: str) -> bool {
+    let bytes: [u8] = text
+    if bytes.len() == 0 { return false }
+    for b in bytes {
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) { return false }
+    }
+    true
+}
+
+priv fn only_alnum(text: str) -> bool {
+    let bytes: [u8] = text
+    if bytes.len() == 0 { return false }
+    for b in bytes {
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')) { return false }
+    }
+    true
+}
+
+priv fn only_digits(text: str) -> bool {
+    let bytes: [u8] = text
+    if bytes.len() == 0 { return false }
+    for b in bytes {
+        if !(b >= '0' && b <= '9') { return false }
+    }
+    true
+}
+
+/// Explicit validation error bag with per-field messages and aggregate count.
+@derive(Eq, Show)
+pub struct ErrorBag {
+    priv errors: Map<str, Vec<str>>,
+}
+
+pub fn ErrorBag.new() -> ErrorBag {
+    ErrorBag { errors: Map.new<str, Vec<str>>() }
+}
+
+pub fn ErrorBag.add(mut bag: ErrorBag, field: str, message: str) {
+    let messages: Vec<str> = bag.errors.lookup(field.clone()) ?? []
+    messages.push(message.clone())
+    bag.errors.insert(field.clone(), messages)
+}
+
+pub fn ErrorBag.has(bag: ErrorBag, field: str) -> bool {
+    bag.errors.contains(field)
+}
+
+pub fn ErrorBag.first(bag: ErrorBag, field: str) -> Option<str> {
+    match bag.errors.lookup(field) {
+        .Some(messages) => messages.get_cloned(0),
+        .None => .None,
+    }
+}
+
+pub fn ErrorBag.all(bag: ErrorBag) -> Map<str, Vec<str>> {
+    bag.errors.clone()
+}
+
+pub fn ErrorBag.is_empty(bag: ErrorBag) -> bool {
+    bag.errors.is_empty()
+}
+
+pub fn ErrorBag.count(bag: ErrorBag) -> u64 {
+    let total: u64 = 0
+    for key in bag.errors.keys_view() {
+        let messages: Vec<str> = bag.errors.lookup(key) ?? []
+        total += messages.len()
+    }
+    total
+}
+
+/// Converts a validation result into an [[ErrorBag]].
+pub fn ValidationResult.to_error_bag(r: ValidationResult) -> ErrorBag {
+    ErrorBag { errors: r.errors.clone() }
+}
+
+/// Form-request helper: snapshots a request's input and applies a list of `(field, rules)` pairs
+/// with the same pipe rule syntax as [[Validator.rules]].
+pub struct FormRequest {
+    priv input: Input,
+}
+
+pub fn FormRequest.new(req: Request) -> FormRequest {
+    FormRequest { input: req.input() }
+}
+
+pub fn FormRequest.input(fr: FormRequest) -> Input {
+    fr.input.clone()
+}
+
+pub fn FormRequest.validator(fr: FormRequest, rules: Vec<(str, str)>) -> Validator {
+    let v: Validator = Validator.new(fr.input)
+    for (field, rule) in rules {
+        v.rules(field, rule)
+    }
+    v
+}
+
+pub fn FormRequest.validate(fr: FormRequest, rules: Vec<(str, str)>) -> ValidationResult {
+    let v: Validator = FormRequest.validator(fr, rules)
+    v.validate()
+}

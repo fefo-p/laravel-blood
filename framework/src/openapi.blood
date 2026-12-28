@@ -1,0 +1,79 @@
+/// Minimal OpenAPI 3.1 emission from an application's route table. Emits paths, methods, path
+/// parameters, operation ids (route names when present), and generic 200 responses; schemas and
+/// request/response bodies are documented separately.
+namespace laravel
+
+/// Renders a minimal OpenAPI 3.1 JSON document for `app`'s registered routes.
+pub fn OpenApi.document<S: ?Discard>(app: Application<S>, title: str, version: str) -> str {
+    let paths: Map<str, Vec<(str, str)>> = Map.new<str, Vec<(str, str)>>()
+    for route in app.router.routes {
+        let method: str = match route.method {
+            .Get => "get",
+            .Post => "post",
+            .Put => "put",
+            .Patch => "patch",
+            .Delete => "delete",
+            .Options => "options",
+            .Head => "head",
+            .Any => "get",
+            .Connect | .Trace | .Query => continue,
+        }
+        let current: Vec<(str, str)> = paths.lookup(route.path.clone()) ?? []
+        let duplicate: bool = false
+        for (existing, _name) in current.clone() {
+            if existing == method { duplicate = true }
+        }
+        if !duplicate {
+            let op_name: str = if route.name.len() > 0 { route.name.clone() } else { "${method}_${route.path}" }
+            current.push((method.clone(), op_name))
+            paths.insert(route.path.clone(), current)
+        }
+    }
+    let out: str = "{\"openapi\":\"3.1.0\",\"info\":{\"title\":"
+    out.push(std.json.encode(title))
+    out.push(",\"version\":")
+    out.push(std.json.encode(version))
+    out.push("},\"paths\":{")
+    let first_path: bool = true
+    for path in paths.keys_view() {
+        if !first_path { out.push(",") }
+        first_path = false
+        out.push(std.json.encode(path.clone()))
+        out.push(":{")
+        let params: Vec<str> = path_params(path)
+        if params.len() > 0 {
+            out.push("\"parameters\":[")
+            for i in 0..params.len() {
+                if i > 0 { out.push(",") }
+                out.push("{\"name\":")
+                out.push(std.json.encode(params[i].clone()))
+                out.push(",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"string\"}}")
+            }
+            out.push("],")
+        }
+        let ops: Vec<(str, str)> = paths.lookup(path.clone()) ?? []
+        for i in 0..ops.len() {
+            if i > 0 { out.push(",") }
+            out.push(std.json.encode(ops[i].0.clone()))
+            out.push(":{\"operationId\":")
+            out.push(std.json.encode(ops[i].1.clone()))
+            out.push(",\"responses\":{\"200\":{\"description\":\"OK\"}}}")
+        }
+        out.push("}")
+    }
+    out.push("}}")
+    out
+}
+
+priv fn path_params(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for segment in path.split("/") {
+        let seg: str = segment.trim().clone()
+        if seg.starts_with("{") && seg.ends_with("}") {
+            let inner: str = seg[1..seg.len() - 1].clone()
+            let name: str = if inner.ends_with("?") { inner[..inner.len() - 1].clone() } else { inner }
+            if name.len() > 0 { out.push(name) }
+        }
+    }
+    out
+}

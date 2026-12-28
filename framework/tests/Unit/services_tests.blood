@@ -1,0 +1,207 @@
+namespace laravel
+
+test "log service records levels, clears, and null discards" {
+    provide { Log.Memory } {
+        Log.info("hello")
+        Log.warn("careful")
+        Log.error("boom")
+        let records: Vec<LogRecord> = Log.entries()
+        assert records.len() == 3
+        assert records[0] == LogRecord { level: "info", message: "hello" }
+        assert records[1] == LogRecord { level: "warn", message: "careful" }
+        assert records[2] == LogRecord { level: "error", message: "boom" }
+        Log.clear()
+        assert Log.entries().len() == 0
+    }
+    provide { Log.Null } {
+        Log.info("ignored")
+        assert Log.entries().len() == 0
+        Log.clear()
+    }
+}
+
+test "sessions service configures, resumes flash data, and expires sessions" {
+    provide { std.sys.Random.Fixed, Sessions.Memory } {
+        Sessions.configure("acme_session", 1_000, true, "Strict")?
+        assert Sessions.len()? == 0
+
+        let first: Session = Sessions.begin(Request.get("/"), 10_000)?
+        assert first.id.len() == 43 && first.id != "session-1"
+        first.put("user", "ada")
+        first.flash("status", "Saved")
+        let cookie: Cookie = Sessions.commit(first, 10_000)?
+        assert cookie.name == "acme_session"
+        assert cookie.value == first.id
+        assert cookie.secure && cookie.same_site == "Strict" && cookie.max_age == .Some(1)
+        assert Sessions.len()? == 1 && Sessions.has(first.id)?
+
+        let resumed: Session = Sessions.begin(Request.get("/").with_cookie("acme_session", first.id), 10_500)?
+        assert resumed.get("user") == .Some("ada")
+        assert resumed.flash_value("status") == .Some("Saved")
+        assert resumed.get("status") == .Some("Saved")
+        let refreshed: Cookie = Sessions.commit(resumed, 10_500)?
+        assert refreshed.value == first.id
+
+        let after_flash: Session = Sessions.begin(Request.get("/").with_cookie("acme_session", first.id), 11_000)?
+        assert after_flash.get("user") == .Some("ada")
+        assert after_flash.get("status") is .None
+        let _ = Sessions.commit(after_flash, 11_000)?
+
+        let timed_out: Session = Sessions.begin(Request.get("/").with_cookie("acme_session", first.id), 13_000)?
+        assert timed_out.id.len() == 43 && timed_out.id != first.id
+        assert timed_out.get("user") is .None
+        assert Sessions.gc(13_000)? == 1
+        assert !Sessions.has(first.id)?
+        assert Sessions.len()? == 0
+
+        let fresh: Session = Sessions.begin(Request.get("/"), 14_000)?
+        fresh.put("user", "grace")
+        let fresh_cookie: Cookie = Sessions.commit(fresh, 14_000)?
+        assert fresh_cookie.value == fresh.id
+        assert Sessions.len()? == 1 && Sessions.has(fresh.id)?
+        assert Sessions.destroy(fresh.id)?
+        assert !Sessions.destroy(fresh.id)?
+        assert Sessions.len()? == 0
+    }
+}
+
+test "secure session store derives unpredictable ids and remains deterministic for a secret" {
+    let a: SessionStore = SessionStore.new_secure("test-secret")
+    let b: SessionStore = SessionStore.new_secure("test-secret")
+    let c: SessionStore = SessionStore.new_secure("other-secret")
+    let sa: Session = a.begin(Request.get("/"), 1)
+    let sb: Session = b.begin(Request.get("/"), 1)
+    let sc: Session = c.begin(Request.get("/"), 1)
+    assert sa.id == sb.id
+    assert sa.id != sc.id
+    assert sa.id.len() == 43 && sa.id != "session-1"
+    assert SessionStore.derive_id("test-secret", 1) == sa.id
+}
+
+test "cache service stores ttl values, increments, and flushes" {
+    provide { CacheStore.Memory } {
+        CacheStore.put("user:1", "Ada", .Some(1_000), 10_000)?
+        assert CacheStore.get("user:1", 10_500)? == .Some("Ada")
+        assert CacheStore.has("user:1", 10_999)?
+        assert CacheStore.get("user:1", 11_000)? is .None
+        assert CacheStore.len()? == 0
+
+        CacheStore.forever("site", "Bloodline")?
+        CacheStore.put("temp", "x", .Some(100), 20_000)?
+        assert CacheStore.get("site", 99_000)? == .Some("Bloodline")
+        assert CacheStore.increment("hits", 2, 20_000)? == 2
+        assert CacheStore.increment("hits", 3, 20_000)? == 5
+        assert CacheStore.get("hits", 20_000)? == .Some("5")
+        assert CacheStore.gc(20_100)? == 1
+        assert CacheStore.forget("site")?
+        assert !CacheStore.forget("missing")?
+        CacheStore.flush()?
+        assert CacheStore.len()? == 0
+    }
+    provide { CacheStore.Memory } {
+        assert CacheStore.len()? == 0
+    }
+}
+
+test "database session and cache stores persist across layer restarts" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-bloodline-stores")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db_path: str = std.path.join(std.r#test.TempDir.path(dir), "stores.db")
+
+        let saved_id: str = ""
+        provide {
+            std.sys.Clock.Fixed,
+            std.sys.Random.Fixed,
+            sql.sqlite.Open(db_path, .{}),
+            Sessions.Database,
+            CacheStore.Database,
+        } {
+            Sessions.configure("db_session", 1_000, false, "Lax")?
+            assert Sessions.len()? == 0
+
+            let s: Session = Sessions.begin(Request.get("/"), 10_000)?
+            saved_id = s.id.clone()
+            assert saved_id.len() == 43 && saved_id != "session-1"
+            s.put("user", "ada")
+            s.flash("notice", "saved")
+            let cookie: Cookie = Sessions.commit(s, 10_000)?
+            assert cookie.name == "db_session" && cookie.value == saved_id
+            assert Sessions.has(saved_id)? && Sessions.len()? == 1
+
+            CacheStore.put("user:1", "Ada", .Some(1_000), 10_000)?
+            CacheStore.forever("site", "Bloodline")?
+            CacheStore.put("window", "10", .Some(50), 1_000)?
+            assert CacheStore.increment("window", 5, 1_049)? == 15
+            assert CacheStore.get("window", 1_049)? == .Some("15")
+            assert CacheStore.get("window", 1_050)? is .None
+            assert CacheStore.increment("hits", 2, 2_000)? == 2
+            assert CacheStore.increment("hits", 3, 2_000)? == 5
+            assert CacheStore.increment("hits", -2, 2_000)? == 3
+            assert CacheStore.get("hits", 2_000)? == .Some("3")
+            assert CacheStore.get("user:1", 10_500)? == .Some("Ada")
+            assert CacheStore.get("user:1", 11_000)? is .None
+            assert CacheStore.has("site", 99_000)?
+            CacheStore.put("expires", "x", .Some(10), 1_000)?
+            assert CacheStore.gc(1_010)? == 1
+        }
+
+        provide {
+            std.sys.Clock.Fixed,
+            std.sys.Random.Fixed,
+            sql.sqlite.Open(db_path, .{}),
+            Sessions.Database,
+            CacheStore.Database,
+        } {
+            Sessions.configure("db_session", 1_000, false, "Lax")?
+            let resumed: Session = Sessions.begin(Request.get("/").with_cookie("db_session", saved_id), 11_000)?
+            assert resumed.id == saved_id
+            assert resumed.get("user") == .Some("ada")
+            assert resumed.get("notice") == .Some("saved")
+            let cookie: Cookie = Sessions.commit(resumed, 11_000)?
+            assert cookie.value == saved_id
+            assert Sessions.len()? == 1
+
+            assert CacheStore.get("site", 99_000)? == .Some("Bloodline")
+            assert CacheStore.get("hits", 2_000)? == .Some("3")
+            assert CacheStore.get("window", 1_050)? is .None
+            assert CacheStore.forget("site")?
+            assert !CacheStore.forget("missing")?
+            assert CacheStore.len()? == 1
+            CacheStore.flush()?
+            assert CacheStore.len()? == 0
+
+            let rotated: Session = Sessions.begin(Request.get("/v").with_cookie("db_session", saved_id), 11_100)?
+            rotated.regenerate()
+            let c2: Cookie = Sessions.commit(rotated, 11_100)?
+            assert c2.value != saved_id
+            assert !Sessions.has(saved_id)?
+            assert Sessions.has(c2.value)?
+            assert Sessions.destroy(c2.value)?
+            assert Sessions.len()? == 0
+        }
+    }
+}
+
+test "mail service records sent messages in memory" {
+    provide { Mail.Memory } {
+        assert Mail.is_empty()
+        assert Mail.last() is .None
+        Mail.send(MailMessage.new("from@example.com", "ada@example.com", "Welcome").text("Hello Ada"))
+        Mail.send(MailMessage.new("from@example.com", "grace@example.com", "Second").html("<p>Hi</p>"))
+        assert Mail.len() == 2 && !Mail.is_empty()
+        assert Mail.messages()[0].subject == "Welcome"
+        match Mail.last() {
+            .Some(last) => {
+                assert last.subject == "Second"
+                assert last.html_body == .Some("<p>Hi</p>")
+            },
+            .None => assert false,
+        }
+        Mail.clear()
+        assert Mail.len() == 0 && Mail.is_empty()
+    }
+    provide { Mail.Memory } {
+        assert Mail.is_empty()
+    }
+}

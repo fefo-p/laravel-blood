@@ -1,0 +1,100 @@
+namespace laravel
+
+test "Config reads dotenv text and falls back for missing or invalid values" {
+    let cfg: Config = Config.from_dotenv(r#"
+# comment
+APP_NAME="Laravel Bloodline"
+APP_ENV=local
+APP_DEBUG=true
+APP_PORT=8080
+SESSION_LIFETIME=3600
+NEGATIVE=-7
+QUOTED='single quoted'
+# INLINE_COMMENT=ignored
+EMPTY=
+"#, ".env.test")?
+    assert Config.source(cfg) == ".env.test"
+    assert Config.len(cfg) == 8
+    assert cfg.get("APP_NAME", "fallback") == "Laravel Bloodline"
+    assert cfg.get("APP_ENV", "production") == "local"
+    assert cfg.get("MISSING", "fallback") == "fallback"
+    assert cfg.bool("APP_DEBUG", false) == true
+    assert cfg.bool("MISSING", true) == true
+    assert cfg.u16("APP_PORT", 9000) == 8080
+    assert cfg.u64("SESSION_LIFETIME", 10) == 3600
+    assert cfg.i64("NEGATIVE", 0) == -7
+    assert cfg.get("QUOTED", "") == "single quoted"
+    assert cfg.get("EMPTY", "fallback") == ""
+    assert cfg.has("APP_NAME") && !cfg.has("MISSING")
+    assert cfg.get_optional("APP_NAME") == .Some("Laravel Bloodline")
+    assert cfg.get_optional("MISSING") is .None
+    assert cfg.require("APP_NAME")? == "Laravel Bloodline"
+    let missing: Result<str, ConfigError> = try cfg.require("REQUIRED_KEY")
+    assert missing is Result.Err { .. }
+
+    // Wrong types and absent keys return the caller's fallback.
+    assert cfg.bool("APP_NAME", false) == false
+    assert cfg.u16("APP_PORT_2", 1234) == 1234
+    assert cfg.u64("NEGATIVE", 99) == 99
+    assert cfg.i64("APP_PORT", 0) == 8080
+    assert cfg.i64("APP_NAME", -5) == -5
+}
+
+test "Config with_override and from_pairs layer values with later wins" {
+    let base: Config = Config.from_pairs([("APP_NAME", "Base"), ("APP_PORT", "8000"), ("APP_DEBUG", "false")])
+    let changed: Config = base.clone().with_override("APP_NAME", "Override").with_override("APP_PORT", "9000")
+    assert changed.get("APP_NAME", "") == "Override"
+    assert changed.u16("APP_PORT", 8080) == 9000
+    assert changed.bool("APP_DEBUG", true) == false
+    assert base.get("APP_NAME", "") == "Base"
+    assert changed.get("MISSING", "default") == "default"
+}
+
+test "Config.load reads the .env file, allows selected environment overrides, and tolerates a missing file" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.write_text("/.env", "APP_NAME=\"From File\"\nAPP_ENV=local\nAPP_PORT=9001\nSESSION_LIFETIME=120\n")?
+        std.sys.Env.Test.set("APP_PORT", "9100")
+        std.sys.Env.Test.set("APP_NAME", "From Environment")
+        std.sys.Env.Test.set("NOT_LISTED", "ignored")
+
+        let cfg: Config = Config.load("/.env", ["APP_NAME", "APP_PORT"])?
+        assert cfg.get("APP_NAME", "fallback") == "From Environment"
+        assert cfg.u16("APP_PORT", 8080) == 9100
+        assert cfg.get("APP_ENV", "production") == "local"
+        assert cfg.u64("SESSION_LIFETIME", 10) == 120
+        assert !cfg.has("NOT_LISTED")
+        assert cfg.get("MISSING", "fallback") == "fallback"
+        assert Config.source(cfg) == "/.env"
+
+        // A missing .env is not an error: defaults answer every getter.
+        let absent: Config = Config.load("/does-not-exist.env", [])?
+        assert Config.len(absent) == 0
+        assert absent.get("APP_NAME", "Default Name") == "Default Name"
+        assert absent.u16("APP_PORT", 8080) == 8080
+        assert absent.bool("APP_DEBUG", false) == false
+
+        // Loading again after the file changes returns the new values (restart behavior).
+        std.sys.write_text("/.env", "APP_NAME=\"First Restart\"\nAPP_PORT=8001\n")?
+        let first: Config = Config.load("/.env", [])?
+        assert first.get("APP_NAME", "") == "First Restart" && first.u16("APP_PORT", 0) == 8001
+        std.sys.write_text("/.env", "APP_NAME=\"Second Restart\"\nAPP_PORT=8002\n")?
+        let second: Config = Config.load("/.env", [])?
+        assert second.get("APP_NAME", "") == "Second Restart" && second.u16("APP_PORT", 0) == 8002
+        assert first.get("APP_NAME", "") == "First Restart"
+
+        // A malformed .env reports a redacted ConfigError.
+        std.sys.write_text("/.bad.env", "THIS IS NOT A VALID LINE\nSECRET=do-not-echo\n")?
+        let malformed: Result<Config, ConfigError> = try Config.load("/.bad.env", [])
+        assert malformed is Result.Err { .. }
+    }
+}
+
+test "Config.from_dotenv rejects malformed text with ConfigError" {
+    let bad: Result<Config, ConfigError> = try Config.from_dotenv("NOT_A_VALID_LINE\n", "bad.env")
+    assert bad is Result.Err { .. }
+    let message: str = match bad {
+        .Err(err) => err.message,
+        .Ok(_) => "",
+    }
+    assert message.len() > 0
+}

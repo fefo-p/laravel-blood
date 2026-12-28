@@ -1,0 +1,10 @@
+namespace app
+
+@derive(std.Json, Eq, Show)
+pub struct Health {
+    pub status: str,
+}
+
+pub fn health() -> laravel.Response {
+    laravel.Response.json(200, Health { status: "ok" })
+}

@@ -1,0 +1,149 @@
+/// Application security helpers: HMAC-signed cookies and stateless CSRF tokens derived from the
+/// session identifier and an application secret.
+namespace laravel
+
+/// Signs cookie values with HMAC-SHA256. The signed form is `base64url(value).hex(hmac)`; the
+/// signature is verified in constant time by [[CookieSigner.verify]].
+pub struct CookieSigner {
+    priv key: Vec<u8>,
+}
+
+/// Creates a signer from an application secret (for example `APP_KEY`).
+pub fn CookieSigner.new(key: str) -> CookieSigner {
+    CookieSigner { key: std.bytes.of_str(key) }
+}
+
+/// Signs `value` with the URL-safe base64 payload and hex HMAC-SHA256 tag.
+pub fn CookieSigner.sign(signer: CookieSigner, value: str) -> str {
+    let encoded: str = std.enc.base64_str(std.bytes.of_str(value), .UrlNoPad)
+    let mac: [u8; 32] = std.crypto.hmac_sha256(signer.key.view_of(), std.bytes.of_str(encoded))
+    let tag: str = std.enc.hex_str(mac)
+    let out: str = ""
+    out.push(encoded)
+    out.push(".")
+    out.push(tag)
+    out
+}
+
+/// Verifies a signed value and returns the original text, or `None` when the signature is absent,
+/// malformed, or does not match.
+pub fn CookieSigner.verify(signer: CookieSigner, signed: str) -> Option<str> {
+    let dot: u64 = std.text.find(signed, ".") ?? signed.len()
+    if dot == 0 || dot >= signed.len() { return .None }
+    let encoded: str = signed[..dot].clone()
+    let tag: str = signed[dot + 1..].clone()
+    if tag.len() == 0 { return .None }
+    let mac: [u8; 32] = std.crypto.hmac_sha256(signer.key.view_of(), std.bytes.of_str(encoded))
+    let expected: str = std.enc.hex_str(mac)
+    if !constant_time_eq(tag, expected) { return .None }
+    let decoded: Option<Vec<u8>> = try {
+        .Some(std.enc.base64_decode_vec_with(std.bytes.of_str(encoded), .UrlNoPad, .Strict)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    let .Some(bytes) = decoded else { return .None }
+    let text: Option<str> = try {
+        .Some(std.bytes.to_str(bytes.view_of())?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    text
+}
+
+/// Returns a copy of `c` with its value signed.
+pub fn CookieSigner.sign_cookie(signer: CookieSigner, c: Cookie) -> Cookie {
+    let out: Cookie = c.clone()
+    out.value = signer.sign(out.value)
+    out
+}
+
+/// Returns a copy of `c` with the verified, decoded value, or `None` when the signature is invalid.
+pub fn CookieSigner.verify_cookie(signer: CookieSigner, c: Cookie) -> Option<Cookie> {
+    let .Some(value) = signer.verify(c.value) else { return .None }
+    let out: Cookie = c.clone()
+    out.value = value
+    .Some(out)
+}
+
+/// Attaches `cookie` to the response with its value signed by `signer`.
+pub fn Response.with_signed_cookie(move r: Response, signer: CookieSigner, cookie: Cookie) -> Response {
+    let signed: Cookie = signer.sign_cookie(cookie)
+    r.with_cookie(signed)
+}
+
+/// Reads cookie `name` and returns its verified value, or `None` when absent or tampered with.
+pub fn Request.signed_cookie(r: Request, signer: CookieSigner, name: str) -> Option<str> {
+    let .Some(raw) = r.cookie(name) else { return .None }
+    signer.verify(raw)
+}
+
+/// Constant-time byte comparison for equal-length secrets and signatures.
+pub fn constant_time_eq(a: str, b: str) -> bool {
+    let left: [u8] = a
+    let right: [u8] = b
+    if left.len() != right.len() { return false }
+    let diff: u8 = 0
+    for i in 0..left.len() {
+        diff |= left[i] ^ right[i]
+    }
+    diff == 0
+}
+
+/// CSRF configuration for [[Middleware.Csrf]]. Tokens are HMAC-SHA256(secret, session cookie id),
+/// so they rotate when the session identifier rotates and need no server-side token table.
+pub struct CsrfConfig {
+    pub secret: str = "",
+    pub session_cookie: str = "laravel_session",
+    pub field_name: str = "_token",
+    pub header_name: str = "X-CSRF-Token",
+}
+
+/// Creates a CSRF configuration bound to `secret` and the default session cookie/field/header names.
+pub fn CsrfConfig.new(secret: str) -> CsrfConfig {
+    CsrfConfig { secret: secret.clone() }
+}
+
+/// Derives the CSRF token for `session_id` under `secret`.
+pub fn Csrf.token(secret: str, session_id: str) -> str {
+    let message: str = "csrf:$session_id"
+    let mac: [u8; 32] = std.crypto.hmac_sha256(std.bytes.of_str(secret), std.bytes.of_str(message))
+    std.enc.hex_str(mac)
+}
+
+/// Whether `token` is the valid CSRF token for `session_id` under `secret`.
+pub fn Csrf.verify(secret: str, session_id: str, token: str) -> bool {
+    if session_id.len() == 0 || token.len() == 0 { return false }
+    let expected: str = Csrf.token(secret, session_id)
+    constant_time_eq(token, expected)
+}
+
+/// Checks an unsafe request against [[CsrfConfig]]. Returns `None` for safe methods and valid
+/// tokens; otherwise returns a `419` response (JSON when the request wants JSON).
+pub fn Csrf.check(req: Request, cfg: CsrfConfig) -> Option<Response> {
+    if req.method is .Get || req.method is .Head || req.method is .Options || req.method is .Trace {
+        return .None
+    }
+    if cfg.secret.len() == 0 {
+        return .Some(csrf_failure(req))
+    }
+    let .Some(session_id) = req.cookie(cfg.session_cookie) else {
+        return .Some(csrf_failure(req))
+    }
+    let candidate: Option<str> = match req.header(cfg.header_name) {
+        .Some(value) => .Some(value),
+        .None => req.input_value(cfg.field_name),
+    }
+    let .Some(raw) = candidate else {
+        return .Some(csrf_failure(req))
+    }
+    let token: str = raw.trim().clone()
+    if Csrf.verify(cfg.secret, session_id, token) {
+        .None
+    } else {
+        .Some(csrf_failure(req))
+    }
+}
+
+priv fn csrf_failure(req: Request) -> Response {
+    error_response(req, 419, "CSRF token mismatch")
+}

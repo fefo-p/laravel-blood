@@ -1,0 +1,48 @@
+namespace laravel
+
+test "MySQL native password scramble matches the protocol vector" {
+    let salt: Vec<u8> = []
+    let text: str = "12345678901234567890"
+    let bytes: [u8] = text
+    for b in bytes { salt.push(b) }
+    let expected: [u8; 20] = [0x0f, 0x8b, 0x90, 0x33, 0xe0, 0x89, 0x7c, 0x0a, 0x83, 0x38, 0xeb, 0xe3, 0xde, 0xa9, 0x01, 0x0d, 0xda, 0x47, 0xab, 0x56]
+    assert mysql_native_auth("secret", salt.view_of()) == expected
+    assert mysql_native_auth("", salt.view_of()).len() == 0
+}
+
+test "MySQL binding inlines escaped literals and ignores question marks in strings and comments" {
+    let statement: str = "SELECT ?, ?, ?, ?, ?"
+    let bound: str = mysql_bind(statement, [
+        sql.text("O'Reilly \\ path"),
+        sql.int(42),
+        sql.null(),
+        sql.bytes([0xde, 0xad]),
+        sql.bool(true),
+    ])?
+    assert bound == r#"SELECT 'O\'Reilly \\ path', 42, NULL, X'dead', 1"#
+
+    assert mysql_bind("SELECT '?' AS q, \"?\" AS d, ? -- ?\n", [sql.text("ok")])? == "SELECT '?' AS q, \"?\" AS d, 'ok' -- ?\n"
+    assert mysql_bind("SELECT ? /* ? */", [sql.int(-3)])? == "SELECT -3 /* ? */"
+    assert mysql_bind("SELECT ?", [sql.real(1.5)])? == "SELECT 1.5"
+    assert mysql_bind("SELECT 1", [])? == "SELECT 1"
+
+    let too_few: Result<str, sql.Error> = try mysql_bind("SELECT ?, ?", [sql.int(1)])
+    assert too_few == Result.Err { error: sql.Error.Usage }
+    let too_many: Result<str, sql.Error> = try mysql_bind("SELECT ?", [sql.int(1), sql.int(2)])
+    assert too_many == Result.Err { error: sql.Error.Usage }
+    let text_bytes: [u8] = [97u8, 0u8, 10u8, 13u8, 26u8]
+    let quoted: str = mysql_bind("SELECT ?", [sql.bytes(text_bytes)])?
+    assert quoted == "SELECT X'61000a0d1a'"
+}
+
+test "MySQL identifier quoting uses backticks and doubles embedded backticks" {
+    assert quote_ident_for(.Mysql, "posts") == "`posts`"
+    assert quote_ident_for(.Mysql, "odd`name") == "`odd``name`"
+    assert quote_path_for(.Mysql, "posts.id") == "`posts`.`id`"
+    assert quote_ident_for(.Postgres, "posts") == "\"posts\""
+    assert quote_path_for(.Sqlite, "posts.id") == "\"posts\".\"id\""
+    assert mysql_error([0xff, 0x26, 0x04]) == sql.Error.UniqueViolation
+    assert mysql_error([0xff, 0xac, 0x05]) == sql.Error.ForeignKeyViolation
+    assert mysql_error([0xff, 0xb5, 0x04]) == sql.Error.Busy
+    assert mysql_error([0xff, 0x28, 0x04]) == sql.Error.Syntax { at: 0 }
+}

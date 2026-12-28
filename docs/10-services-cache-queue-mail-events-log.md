@@ -1,0 +1,167 @@
+# 10 — Services, cache, queue, mail, events, and logging
+
+This chapter covers the supporting services available to controllers and helpers.
+
+## CacheStore
+
+The `laravel.CacheStore` service stores string values with optional TTL. Time is always explicit (`now_ms`) so tests are deterministic.
+
+```blood
+let now: u64 = std.perf.now_ns() / 1_000_000
+
+laravel.CacheStore.put("stats:projects", "12", .Some(15_000), now)?  // 15s TTL
+laravel.CacheStore.forever("site:tagline", "Plan work. Ship with clarity.")?
+let cached: Option<str> = laravel.CacheStore.get("stats:projects", now)?
+let exists: bool = laravel.CacheStore.has("stats:projects", now)?
+let hits: i64 = laravel.CacheStore.increment("api:requests", 1, now)?
+let removed: bool = laravel.CacheStore.forget("stats:projects")?
+laravel.CacheStore.flush()?
+let size: u64 = laravel.CacheStore.len()?
+let expired: u64 = laravel.CacheStore.gc(now)?
+```
+
+- Production uses `CacheStore.Database` (`cache_entries` table, migration 900002 auto-applied at boot); tests use `CacheStore.Memory`.
+- All operations declare `fails { sql.Error }`; callers use `?` or handle errors.
+- Cache JSON or simple strings; decode with `std.json.decode<T>(text)` inside `try`/`catch` when the cached shape might change (see Helix `dashboard_stats`).
+- Invalidate keys when writes change the computed value. Do not cache per-user secrets unless the key includes the user id.
+- `.Memory` layers are shared via `Shared<Mutex<...>>` within one `provide` scope and reset per test/process.
+
+## Queue and DatabaseQueue
+
+`laravel.Queue<J>` is an in-memory FIFO queue with delayed dispatch, retries, and failed-job inspection. `laravel.DatabaseQueue<J>` persists jobs as JSON rows in `queue_jobs` (migration 900003, auto-applied by `DatabaseQueue.new`). Use `DatabaseQueue` in production.
+
+```blood
+@derive(std.Json, Eq, Show)
+pub struct TaskNotification {
+    pub task_id: u64,
+    pub project_id: u64,
+    pub title: str,
+}
+
+fn handle_notification(job: TaskNotification, _attempt: u64) -> laravel.JobResult {
+    laravel.Log.info("notify task ${job.task_id}: ${job.title}")
+    .Done
+}
+
+pub fn enqueue(task: TaskNotification, now_ms: u64) -> () needs { sql.Db } fails { sql.Error } {
+    let queue: laravel.DatabaseQueue<TaskNotification> = laravel.DatabaseQueue.new(handle_notification)?
+    queue.set_max_attempts(3)
+    queue.set_backoff_ms(1_000)
+    let _id: i64 = queue.dispatch(task, now_ms)?
+}
+
+pub fn drain(now_ms: u64) -> laravel.WorkReport needs { sql.Db } fails { sql.Error } {
+    let queue: laravel.DatabaseQueue<TaskNotification> = laravel.DatabaseQueue.new(handle_notification)?
+    queue.work(now_ms)?
+}
+```
+
+- Handler signature: `fn(J, u64) -> JobResult` where attempt starts at 1. Return `.Done`, `.Retry(reason)` (retried until `max_attempts`, waiting `backoff_ms * attempt` ms), or `.Fail(reason)`.
+- `dispatch(job, now_ms)` runs immediately (available now); `later(job, delay_ms, now_ms)` schedules; `pending()`, `failed_count()`, `failed()`, `retry_failed(now_ms)`, `work(now_ms)`, `clear()`.
+- `WorkReport { processed, succeeded, released, failed }`.
+- In-memory `Queue` has the same handler/retry semantics plus `work_until_empty(q, now)` and `work_for(q, start, duration, tick)` for simulated time; tests cover both drivers.
+- A request/controller action should enqueue work and let an explicit worker action/process drain it (`queue.work(now_ms)`), or provide a separate worker loop. There is no background daemon built in.
+
+## Mail
+
+`laravel.Mail` is a service:
+
+```blood
+pub fn notify_task(task: Task, recipient: str) -> () needs { laravel.Mail } {
+    let subject: str = "New task: ${task.title}"
+    let body: str = "Task #${task.id} was added to project #${task.project_id}."
+    laravel.Mail.send(
+        laravel.MailMessage.new("noreply@example.com", recipient, subject).text(body)
+    )
+}
+```
+
+`MailMessage` supports `.text(body)`, `.html(body)` (both render `multipart/alternative`), `.cc`, `.bcc`, `.reply_to`. Header values are sanitized against CR/LF injection. `send`, `len`, `is_empty`, `messages`, `last`, `clear` are service operations.
+
+Layers: `Mail.Memory` keeps an in-memory outbox for tests (`Mail.len()`, `Mail.last()`, `Mail.messages()`); `Mail.Log` renders each message through `Log.info` and keeps no outbox (production starter). There is no SMTP transport yet.
+
+## Events
+
+`laravel.EventDispatcher` is a pure synchronous event bus. Listeners are function pointers `fn(event: str, payload: str) -> str` that transform the payload in registration order:
+
+```blood
+fn add_prefix(event: str, payload: str) -> str {
+    let out: str = ""
+    out.push(event)
+    out.push(": ")
+    out.push(payload)
+    out
+}
+
+fn add_check_mark(_event: str, payload: str) -> str {
+    let out: str = ""
+    out.push(payload)
+    out.push(" ✓")
+    out
+}
+
+pub fn record_activity(event: str, payload: str) -> str needs { laravel.Log } {
+    let dispatcher: laravel.EventDispatcher = laravel.EventDispatcher.new()
+    dispatcher.listen(event.clone(), add_prefix)
+    dispatcher.listen(event.clone(), add_check_mark)
+    let line: str = dispatcher.dispatch(event, payload)
+    laravel.Log.info(line)
+    line
+}
+```
+
+`forget(event)`, `has_listeners`, `listener_count`, `event_names`, and `clear` are available. Because function-pointer listener lists cannot be stored in a `Shared<Mutex<...>>` service in Blood 0.0.25, construct/build an `EventDispatcher` where it is used (or keep it as a pure value passed through helpers).
+
+## Logging
+
+`laravel.Log` service operations: `write(level, message)`, `info`, `warn`, `error`, `entries()`, `clear()`.
+
+- `Log.Stdio` (default; needs `std.sys.Stdio`) writes `[level] message` to stderr.
+- `Log.Json` (needs `std.sys.Stdio`) writes `{"level":...,"message":...}` one JSON line per record to stderr. The starter production app uses `Log.Json`.
+- `Log.Memory` records `LogRecord` values for tests (`Log.entries()`, `Log.clear()`).
+- `Log.Null` discards everything.
+
+`Application.dispatch` logs one `info` request line per request (`GET / -> 200 (1ms)`) and logs 5xx handler errors through `Log.error`. Use `Log.info`/`warn`/`error` in controllers to record domain events.
+
+## Service-bound example: cached dashboard
+
+```blood
+@derive(Copy, std.Json, Eq, Show)
+pub struct DashboardStats {
+    pub projects: u64,
+    pub tasks: u64,
+    pub done: u64,
+}
+
+pub fn dashboard_stats(now_ms: u64) -> DashboardStats needs { sql.Db, laravel.CacheStore } fails { sql.Error } {
+    if laravel.CacheStore.get("stats:dashboard", now_ms) is .Some(text) {
+        let cached: Option<DashboardStats> = try {
+            .Some(std.json.decode<DashboardStats>(text)?)
+        } catch {
+            _ => .None,
+        }
+        if cached is .Some(stats) {
+            return stats
+        }
+    }
+    let projects: u64 = laravel.QueryBuilder.table("projects").count()?.to_u64()
+    let tasks: u64 = laravel.QueryBuilder.table("tasks").count()?.to_u64()
+    let done: u64 = laravel.QueryBuilder.table("tasks").where_eq("status", sql.text("done")).count()?.to_u64()
+    let stats: DashboardStats = DashboardStats { projects, tasks, done }
+    laravel.CacheStore.put("stats:dashboard", std.json.encode(stats), .Some(15_000), now_ms)?
+    stats
+}
+
+pub fn invalidate_dashboard() -> () needs { laravel.CacheStore } fails { sql.Error } {
+    let _ = laravel.CacheStore.forget("stats:dashboard")?
+}
+```
+
+Steps to add a cached page or API:
+1. Create a stats struct deriving `std.Json` (plus `Copy` if all fields copy and lint asks for it).
+2. Implement a helper with `needs { sql.Db, laravel.CacheStore }` that reads cache, decodes defensively, recomputes with `QueryBuilder`, and stores with a TTL.
+3. Call `invalidate` on project/task mutations.
+4. Add the service(s) to the controller `needs`, to `AppActions`'s `needs`, and to every `provide` block (production and tests).
+5. Test cache hits/misses and invalidation by checking outputs before/after writes.
+
+Next: [Chapter 11 — Testing](11-testing.md).

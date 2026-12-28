@@ -1,0 +1,120 @@
+namespace laravel
+
+priv fn sec_echo(_req: Request, _state: ()) -> Response {
+    Response.text(200, "ok")
+}
+
+test "cookie signer signs, verifies, and rejects tampered or wrongly keyed cookies" {
+    let signer: CookieSigner = CookieSigner.new("test-secret-key")
+    let signed: str = signer.sign("dark mode=true")
+    assert signed != "dark mode=true"
+    assert signed.contains(".")
+    assert signer.verify(signed) == .Some("dark mode=true")
+    assert signer.verify(signer.sign("héllo ✓")) == .Some("héllo ✓")
+    assert CookieSigner.new("other-key").verify(signed) is .None
+    assert signer.verify("tampered") is .None
+    assert signer.verify("") is .None
+    assert signer.verify("a.b") is .None
+
+    let cookie: Cookie = Cookie.new("prefs", "dark mode=true").max_age(60)
+    let signed_cookie: Cookie = signer.sign_cookie(cookie)
+    assert signed_cookie.name == "prefs" && signed_cookie.value == signed
+    match signer.verify_cookie(signed_cookie) {
+        .Some(decoded) => assert decoded.value == "dark mode=true",
+        .None => assert false,
+    }
+
+    let res: Response = Response.text(200, "ok").with_signed_cookie(signer, Cookie.new("prefs", "dark"))
+    let tr: TestResponse = TestResponse.from_response(res)
+    let raw: str = tr.cookie("prefs") ?? ""
+    assert raw.len() > 0 && signer.verify(raw) == .Some("dark")
+
+    let req: Request = Request.get("/").with_cookie("prefs", signed)
+    assert req.signed_cookie(signer, "prefs") == .Some("dark mode=true")
+    assert req.signed_cookie(CookieSigner.new("wrong-key"), "prefs") is .None
+    assert req.signed_cookie(signer, "missing") is .None
+}
+
+test "constant-time comparison and CSRF tokens bind to the secret and session id" {
+    assert constant_time_eq("abc", "abc")
+    assert !constant_time_eq("abc", "abd")
+    assert !constant_time_eq("abc", "abcd")
+    assert !constant_time_eq("", "a")
+
+    let token: str = Csrf.token("secret-a", "session-a")
+    assert token.len() == 64
+    assert token == Csrf.token("secret-a", "session-a")
+    assert token != Csrf.token("secret-b", "session-a")
+    assert token != Csrf.token("secret-a", "session-b")
+    assert Csrf.verify("secret-a", "session-a", token)
+    assert !Csrf.verify("secret-a", "session-a", "bad")
+    assert !Csrf.verify("secret-a", "session-a", "")
+    assert !Csrf.verify("secret-a", "", token)
+}
+
+test "CSRF middleware protects unsafe web requests and returns text or JSON 419" {
+    let cfg: CsrfConfig = CsrfConfig { secret: "csrf-secret", session_cookie: "sess" }
+    let app: Application<()> = Application.new()
+    app.add_group_middleware("web", Middleware.Csrf(cfg))
+    app.with_group("web", |mut web: Router<()>| {
+        web.get("/ok", sec_echo)
+        web.post("/submit", sec_echo)
+    })
+
+    let get: Response = app.handle(Request.get("/ok"), ())
+    assert get.status == 200
+
+    let missing: Response = app.handle(Request.post("/submit"), ())
+    assert missing.status == 419 && missing.text_body() == .Some("CSRF token mismatch\n")
+
+    let token: str = Csrf.token("csrf-secret", "session-1")
+    let form_body: str = "_token=$token"
+    let valid: Response = app.handle(
+        Request.post("/submit").with_cookie("sess", "session-1").with_form(form_body),
+        (),
+    )
+    assert valid.status == 200 && valid.text_body() == .Some("ok")
+
+    let header: Response = app.handle(
+        Request.post("/submit")
+            .with_cookie("sess", "session-1")
+            .with_header("X-CSRF-Token", token),
+        (),
+    )
+    assert header.status == 200
+
+    let wrong_token: Response = app.handle(
+        Request.post("/submit").with_cookie("sess", "session-1").with_form("_token=wrong"),
+        (),
+    )
+    assert wrong_token.status == 419
+
+    let wrong_session: Response = app.handle(
+        Request.post("/submit").with_cookie("sess", "session-2").with_form(form_body),
+        (),
+    )
+    assert wrong_session.status == 419
+
+    let json_req: Request = Request.post("/submit")
+        .with_header("Accept", "application/json")
+        .with_cookie("sess", "session-1")
+    let json_res: Response = app.handle(json_req, ())
+    assert json_res.status == 419
+    let env: ErrorEnvelope = json_res.json_body<ErrorEnvelope>()?
+    assert env == ErrorEnvelope { error: "CSRF token mismatch", status: 419 }
+
+    let options: Response = app.handle(Request.new(.Options, "/submit").with_cookie("sess", "session-1"), ())
+    assert options.status == 204
+
+    let empty_secret_app: Application<()> = Application.new()
+    empty_secret_app.add_group_middleware("web", Middleware.Csrf(CsrfConfig.new("")))
+    empty_secret_app.with_group("web", |mut web: Router<()>| {
+        web.post("/submit", sec_echo)
+    })
+    let token_with_empty: str = Csrf.token("", "session-1")
+    let fail_closed: Response = empty_secret_app.handle(
+        Request.post("/submit").with_cookie("laravel_session", "session-1").with_form("_token=$token_with_empty"),
+        (),
+    )
+    assert fail_closed.status == 419
+}

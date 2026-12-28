@@ -1,0 +1,18 @@
+namespace laravel
+
+/// Registers the server-rendered HTML routes, health check, and compiled CSS asset under the
+/// default `web` middleware group (CSRF applies to unsafe methods).
+pub fn register_web_routes(mut application: laravel.Application<()>) {
+    application.with_group("web", |mut web: laravel.Router<()>| {
+        web.get_action("/", app.ACTION_HOME)
+        web.name("home")
+        web.get_action("/health", app.ACTION_HEALTH)
+        web.name("health")
+        web.get_action("/assets/app.css", app.ACTION_ASSET_CSS)
+        web.name("assets.css")
+        web.redirect("/docs", "/docs/README.md")
+        web.name("docs")
+        web.get_action("/docs/{file}", app.ACTION_DOCS)
+        web.name("docs.page")
+    })
+}

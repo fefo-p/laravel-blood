@@ -1,0 +1,60 @@
+namespace laravel
+
+@derive(std.Json, Eq, Show)
+priv struct DbQueueJob {
+    priv label: str,
+    priv succeed_on: u64,
+}
+
+priv fn db_queue_handler(job: DbQueueJob, attempt: u64) -> JobResult {
+    if job.label == "fail" { return .Fail("boom") }
+    if job.label == "retry" { return .Retry("try again") }
+    if attempt >= job.succeed_on { .Done } else { .Retry("not yet") }
+}
+
+priv fn db_job(label: str, succeed_on: u64) -> DbQueueJob {
+    DbQueueJob { label: label.clone(), succeed_on }
+}
+
+test "database queue persists jobs, retries with backoff, and tracks failures" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let q: DatabaseQueue<DbQueueJob> = DatabaseQueue.new(db_queue_handler)?
+        q.set_max_attempts(3)
+        q.set_backoff_ms(100)
+        let first_id: i64 = q.dispatch(db_job("slow", 3), 0)?
+        assert first_id == 1
+        q.later(db_job("ok", 1), 50, 0)?
+        q.dispatch(db_job("fail", 99), 0)?
+        assert q.pending()? == 3
+        assert q.failed_count()? == 0
+
+        let first: WorkReport = q.work(0)?
+        assert first.processed == 2 && first.succeeded == 0 && first.failed == 1 && first.released == 1
+        assert q.pending()? == 2 && q.failed_count()? == 1
+        let failed: Vec<FailedJob<DbQueueJob>> = q.failed()?
+        assert failed.len() == 1 && failed[0].error == "boom" && failed[0].job.label == "fail"
+
+        let delayed: WorkReport = q.work(50)?
+        assert delayed.processed == 1 && delayed.succeeded == 1
+        assert q.pending()? == 1
+        let early: WorkReport = q.work(99)?
+        assert early.processed == 0
+        let second: WorkReport = q.work(100)?
+        assert second.processed == 1 && second.released == 1
+        let idle: WorkReport = q.work(299)?
+        assert idle.processed == 0
+        let third: WorkReport = q.work(300)?
+        assert third.processed == 1 && third.succeeded == 1
+        assert q.pending()? == 0
+
+        // A fresh value over the same database still sees the persisted failure.
+        let reopened: DatabaseQueue<DbQueueJob> = DatabaseQueue.new(db_queue_handler)?
+        assert reopened.failed_count()? == 1
+        assert reopened.retry_failed(400)? == 1
+        assert reopened.pending()? == 1
+        let retried: WorkReport = reopened.work(400)?
+        assert retried.failed == 1
+        reopened.clear()?
+        assert reopened.pending()? == 0 && reopened.failed_count()? == 0
+    }
+}

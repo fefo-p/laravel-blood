@@ -1,0 +1,44 @@
+openapi: 3.1.0
+info:
+  title: Laravel Bloodline App API
+  version: 0.1.0
+  license:
+    name: MIT
+    identifier: MIT
+  description: |
+    Starter OpenAPI contract for the generated Laravel Bloodline application. Keep this file in
+    sync as you add API routes under `/api`.
+servers:
+  - url: /
+    description: Same origin as the application
+security: []
+tags:
+  - name: Health
+    description: Process liveness checks.
+paths:
+  /health:
+    get:
+      tags: [Health]
+      operationId: health
+      summary: Liveness probe
+      responses:
+        "200":
+          description: The application is accepting requests.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+              example:
+                status: ok
+        "4XX":
+          description: Malformed HTTP request rejected before dispatch.
+components:
+  schemas:
+    Health:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: ok

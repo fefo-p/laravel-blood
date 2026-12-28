@@ -1,0 +1,12 @@
+namespace laravel
+
+/// Registers the JSON API under `/api` in the default `api` middleware group (CORS + security
+/// headers, CSRF-exempt). Add your API action routes inside the group.
+pub fn register_api_routes(mut application: laravel.Application<()>) {
+    application.with_group("api", |mut grouped: laravel.Router<()>| {
+        grouped.group("/api", |mut api: laravel.Router<()>| {
+            api.get_action("/health", app.ACTION_HEALTH)
+            api.name("api.health")
+        })
+    })
+}

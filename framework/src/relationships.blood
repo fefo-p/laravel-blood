@@ -1,0 +1,1300 @@
+/// Eloquent-style relationships over [[SqlRepository]] and [[QueryBuilder]]:
+/// [[HasOne]], [[HasMany]], [[BelongsTo]], and [[BelongsToMany]].
+///
+/// Lazy accessors (`get`, `get_many`) query for one parent or a batch. Eager loading
+/// (`eager_load`) batches children by key into an [[EagerMany]] / [[EagerOne]] lookup, and
+/// `eager_load_with` maps each parent together with its loaded relation in one pass — one query
+/// for has-one/has-many/belongs-to, two queries for belongs-to-many (pivot rows + related rows),
+/// regardless of how many parents are loaded.
+namespace laravel
+
+/// Relation results for a to-many load, keyed by parent key value.
+pub struct EagerMany<C: sql.Row + std.Storable + std.Clone + Discard> {
+    priv groups: Map<i64, Vec<C>>,
+}
+
+/// Related rows for `parent_key` (empty when there are none).
+pub fn EagerMany.get<C: sql.Row + std.Storable + std.Clone>(g: EagerMany<C>, parent_key: i64) -> Vec<C> {
+    g.groups.lookup(parent_key) ?? []
+}
+
+/// Whether at least one related row was loaded for `parent_key`.
+pub fn EagerMany.contains<C: sql.Row + std.Storable + std.Clone>(g: EagerMany<C>, parent_key: i64) -> bool {
+    g.groups.contains(parent_key)
+}
+
+/// Number of parent keys with at least one related row.
+pub fn EagerMany.len<C: sql.Row + std.Storable + std.Clone>(g: EagerMany<C>) -> u64 {
+    g.groups.len()
+}
+
+/// Relation results for a to-one load, keyed by parent key value.
+pub struct EagerOne<O: sql.Row + std.Storable + std.Clone + Discard> {
+    priv groups: Map<i64, O>,
+}
+
+/// The related row for `parent_key`, or `None`.
+pub fn EagerOne.get<O: sql.Row + std.Storable + std.Clone>(g: EagerOne<O>, parent_key: i64) -> Option<O> {
+    g.groups.lookup(parent_key)
+}
+
+/// Whether a related row was loaded for `parent_key`.
+pub fn EagerOne.contains<O: sql.Row + std.Storable + std.Clone>(g: EagerOne<O>, parent_key: i64) -> bool {
+    g.groups.contains(parent_key)
+}
+
+/// Number of loaded related rows.
+pub fn EagerOne.len<O: sql.Row + std.Storable + std.Clone>(g: EagerOne<O>) -> u64 {
+    g.groups.len()
+}
+
+/// One-to-many: each `P` owns many `C` rows whose `foreign_key` column equals `parent_key(P)`.
+pub struct HasMany<P: sql.Row + std.Storable + std.Clone + Discard, C: sql.Row + std.Storable + std.Clone + Discard> {
+    pub parent: SqlRepository<P>,
+    pub child: SqlRepository<C>,
+    pub foreign_key: str,
+    pub parent_key: fn(P) -> i64,
+    pub child_key: fn(C) -> i64,
+}
+
+/// Creates a has-many relation.
+pub fn HasMany.new<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    parent: SqlRepository<P>,
+    child: SqlRepository<C>,
+    foreign_key: str,
+    parent_key: fn(P) -> i64,
+    child_key: fn(C) -> i64,
+) -> HasMany<P, C> {
+    HasMany {
+        parent: parent.clone(),
+        child: child.clone(),
+        foreign_key: foreign_key.clone(),
+        parent_key,
+        child_key,
+    }
+}
+
+/// Loads the related rows for one parent.
+pub fn HasMany.get<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: HasMany<P, C>,
+    parent: P,
+) -> Vec<C> needs { sql.Db } fails { sql.Error } {
+    let read_key: fn(P) -> i64 = rel.parent_key
+    let key: i64 = read_key(parent)
+    let q: QueryBuilder = QueryBuilder.table(rel.child.table)
+        .select(rel_select_columns(rel.child))
+        .where_eq(rel.foreign_key, sql.int(key))
+        .order_by_asc(rel.child.id_column)
+    let rows: Vec<C> = q.get<C>()?
+    rows
+}
+
+/// Eager-loads the relation for every parent in one query.
+pub fn HasMany.eager_load<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: HasMany<P, C>,
+    parents: Vec<P>,
+) -> EagerMany<C> needs { sql.Db } fails { sql.Error } {
+    let read_parent_key: fn(P) -> i64 = rel.parent_key
+    let keys: Vec<i64> = []
+    for parent in parents {
+        let key: i64 = read_parent_key(parent)
+        if !int_list_contains(keys, key) {
+            keys.push(key)
+        }
+    }
+    let groups: Map<i64, Vec<C>> = Map.new<i64, Vec<C>>()
+    if keys.len() == 0 {
+        return EagerMany { groups }
+    }
+    let q: QueryBuilder = QueryBuilder.table(rel.child.table)
+        .select(rel_select_columns(rel.child))
+        .where_in(rel.foreign_key, int_params(keys))
+        .order_by_asc(rel.child.id_column)
+    let rows: Vec<C> = q.get<C>()?
+    let read_child_key: fn(C) -> i64 = rel.child_key
+    for row in rows {
+        let key: i64 = read_child_key(row)
+        let list: Vec<C> = groups.lookup(key) ?? []
+        list.push(row.clone())
+        groups.insert(key, list)
+    }
+    EagerMany { groups }
+}
+
+/// Eager-loads the relation and maps every parent plus its children into a result value in one
+/// pass (for example a view/DTO with a `comments` field):
+///
+///     let views: Vec<PostView> = HasMany.eager_load_with(rel, posts, |move post, comments| {
+///         PostView { id: post.id, title: post.title, comments }
+///     })?
+pub fn HasMany.eager_load_with<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone, R>(
+    rel: HasMany<P, C>,
+    parents: Vec<P>,
+    build: (move P, move Vec<C>) -> R,
+) -> Vec<R> needs { sql.Db } fails { sql.Error } {
+    let groups: EagerMany<C> = HasMany.eager_load(rel, parents.clone())?
+    let read_parent_key: fn(P) -> i64 = rel.parent_key
+    let owned_parents: Vec<P> = parents.clone()
+    let out: Vec<R> = []
+    for parent in move owned_parents {
+        let key: i64 = read_parent_key(parent)
+        let children: Vec<C> = groups.get(key)
+        out.push(build(move parent, move children))
+    }
+    out
+}
+
+/// One-to-one: the first `C` row whose `foreign_key` column equals `parent_key(P)`.
+pub struct HasOne<P: sql.Row + std.Storable + std.Clone + Discard, C: sql.Row + std.Storable + std.Clone + Discard> {
+    pub parent: SqlRepository<P>,
+    pub child: SqlRepository<C>,
+    pub foreign_key: str,
+    pub parent_key: fn(P) -> i64,
+    pub child_key: fn(C) -> i64,
+}
+
+/// Creates a has-one relation.
+pub fn HasOne.new<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    parent: SqlRepository<P>,
+    child: SqlRepository<C>,
+    foreign_key: str,
+    parent_key: fn(P) -> i64,
+    child_key: fn(C) -> i64,
+) -> HasOne<P, C> {
+    HasOne {
+        parent: parent.clone(),
+        child: child.clone(),
+        foreign_key: foreign_key.clone(),
+        parent_key,
+        child_key,
+    }
+}
+
+/// Loads the related row for one parent, or `None`.
+pub fn HasOne.get<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: HasOne<P, C>,
+    parent: P,
+) -> Option<C> needs { sql.Db } fails { sql.Error } {
+    let read_key: fn(P) -> i64 = rel.parent_key
+    let key: i64 = read_key(parent)
+    let q: QueryBuilder = QueryBuilder.table(rel.child.table)
+        .select(rel_select_columns(rel.child))
+        .where_eq(rel.foreign_key, sql.int(key))
+        .order_by_asc(rel.child.id_column)
+    let found: Option<C> = q.first<C>()?
+    found
+}
+
+/// Eager-loads the relation for every parent in one query (lowest child id wins on duplicates).
+pub fn HasOne.eager_load<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: HasOne<P, C>,
+    parents: Vec<P>,
+) -> EagerOne<C> needs { sql.Db } fails { sql.Error } {
+    let read_parent_key: fn(P) -> i64 = rel.parent_key
+    let keys: Vec<i64> = []
+    for parent in parents {
+        let key: i64 = read_parent_key(parent)
+        if !int_list_contains(keys, key) {
+            keys.push(key)
+        }
+    }
+    let groups: Map<i64, C> = Map.new<i64, C>()
+    if keys.len() == 0 {
+        return EagerOne { groups }
+    }
+    let q: QueryBuilder = QueryBuilder.table(rel.child.table)
+        .select(rel_select_columns(rel.child))
+        .where_in(rel.foreign_key, int_params(keys))
+        .order_by_asc(rel.child.id_column)
+    let rows: Vec<C> = q.get<C>()?
+    let read_child_key: fn(C) -> i64 = rel.child_key
+    for row in rows {
+        let key: i64 = read_child_key(row)
+        if !groups.contains(key) {
+            groups.insert(key, row.clone())
+        }
+    }
+    EagerOne { groups }
+}
+
+/// Eager-loads the relation and maps every parent plus its optional child into a result value.
+pub fn HasOne.eager_load_with<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone, R>(
+    rel: HasOne<P, C>,
+    parents: Vec<P>,
+    build: (move P, move Option<C>) -> R,
+) -> Vec<R> needs { sql.Db } fails { sql.Error } {
+    let groups: EagerOne<C> = HasOne.eager_load(rel, parents.clone())?
+    let read_parent_key: fn(P) -> i64 = rel.parent_key
+    let owned_parents: Vec<P> = parents.clone()
+    let out: Vec<R> = []
+    for parent in move owned_parents {
+        let key: i64 = read_parent_key(parent)
+        let child: Option<C> = groups.get(key)
+        out.push(build(move parent, move child))
+    }
+    out
+}
+
+/// Inverse one-to-many / one-to-one: each `C` row holds `foreign_value(C)` pointing at an `O`
+/// row whose `owner_column` equals that value.
+pub struct BelongsTo<C: sql.Row + std.Storable + std.Clone + Discard, O: sql.Row + std.Storable + std.Clone + Discard> {
+    pub child: SqlRepository<C>,
+    pub owner: SqlRepository<O>,
+    pub foreign_value: fn(C) -> i64,
+    pub owner_key: fn(O) -> i64,
+    pub owner_column: str,
+}
+
+/// Creates a belongs-to relation. `owner_key` must read the value stored in `owner_column`.
+pub fn BelongsTo.new<C: sql.Row + std.Storable + std.Clone, O: sql.Row + std.Storable + std.Clone>(
+    child: SqlRepository<C>,
+    owner: SqlRepository<O>,
+    foreign_value: fn(C) -> i64,
+    owner_key: fn(O) -> i64,
+    owner_column: str,
+) -> BelongsTo<C, O> {
+    BelongsTo {
+        child: child.clone(),
+        owner: owner.clone(),
+        foreign_value,
+        owner_key,
+        owner_column: owner_column.clone(),
+    }
+}
+
+/// Loads the owner for one child model, or `None`.
+pub fn BelongsTo.get<C: sql.Row + std.Storable + std.Clone, O: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsTo<C, O>,
+    model: C,
+) -> Option<O> needs { sql.Db } fails { sql.Error } {
+    let read_foreign: fn(C) -> i64 = rel.foreign_value
+    let foreign_id: i64 = read_foreign(model)
+    let q: QueryBuilder = QueryBuilder.table(rel.owner.table)
+        .select(rel_select_columns(rel.owner))
+        .where_eq(rel.owner_column, sql.int(foreign_id))
+        .order_by_asc(rel.owner.id_column)
+    let found: Option<O> = q.first<O>()?
+    found
+}
+
+/// Eager-loads owners for every model in one query; duplicate foreign keys reuse one owner.
+pub fn BelongsTo.eager_load<C: sql.Row + std.Storable + std.Clone, O: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsTo<C, O>,
+    models: Vec<C>,
+) -> EagerOne<O> needs { sql.Db } fails { sql.Error } {
+    let read_foreign: fn(C) -> i64 = rel.foreign_value
+    let keys: Vec<i64> = []
+    for model in models {
+        let key: i64 = read_foreign(model)
+        if !int_list_contains(keys, key) {
+            keys.push(key)
+        }
+    }
+    let groups: Map<i64, O> = Map.new<i64, O>()
+    if keys.len() == 0 {
+        return EagerOne { groups }
+    }
+    let q: QueryBuilder = QueryBuilder.table(rel.owner.table)
+        .select(rel_select_columns(rel.owner))
+        .where_in(rel.owner_column, int_params(keys))
+        .order_by_asc(rel.owner.id_column)
+    let rows: Vec<O> = q.get<O>()?
+    let read_owner_key: fn(O) -> i64 = rel.owner_key
+    for row in rows {
+        let key: i64 = read_owner_key(row)
+        if !groups.contains(key) {
+            groups.insert(key, row.clone())
+        }
+    }
+    EagerOne { groups }
+}
+
+/// Eager-loads owners and maps every child plus its optional owner into a result value.
+pub fn BelongsTo.eager_load_with<C: sql.Row + std.Storable + std.Clone, O: sql.Row + std.Storable + std.Clone, R>(
+    rel: BelongsTo<C, O>,
+    models: Vec<C>,
+    build: (move C, move Option<O>) -> R,
+) -> Vec<R> needs { sql.Db } fails { sql.Error } {
+    let groups: EagerOne<O> = BelongsTo.eager_load(rel, models.clone())?
+    let read_foreign: fn(C) -> i64 = rel.foreign_value
+    let owned_models: Vec<C> = models.clone()
+    let out: Vec<R> = []
+    for model in move owned_models {
+        let key: i64 = read_foreign(model)
+        let owner: Option<O> = groups.get(key)
+        out.push(build(move model, move owner))
+    }
+    out
+}
+
+/// Many-to-many through a pivot table with `(pivot_parent_key, pivot_related_key)` columns.
+/// Related rows are loaded in a second query and returned in pivot order; `get` and `eager_load`
+/// issue at most two queries regardless of parent count.
+pub struct BelongsToMany<P: sql.Row + std.Storable + std.Clone + Discard, C: sql.Row + std.Storable + std.Clone + Discard> {
+    pub parent: SqlRepository<P>,
+    pub related: SqlRepository<C>,
+    pub pivot_table: str,
+    pub pivot_parent_key: str,
+    pub pivot_related_key: str,
+    pub pivot_columns: Vec<str> = [],
+    pub parent_value: fn(P) -> i64,
+    pub related_value: fn(C) -> i64,
+}
+
+/// Creates a belongs-to-many relation. `related_value` must read the value stored in the related
+/// repository's id column.
+pub fn BelongsToMany.new<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    parent: SqlRepository<P>,
+    related: SqlRepository<C>,
+    pivot_table: str,
+    pivot_parent_key: str,
+    pivot_related_key: str,
+    parent_value: fn(P) -> i64,
+    related_value: fn(C) -> i64,
+) -> BelongsToMany<P, C> {
+    BelongsToMany {
+        parent: parent.clone(),
+        related: related.clone(),
+        pivot_table: pivot_table.clone(),
+        pivot_parent_key: pivot_parent_key.clone(),
+        pivot_related_key: pivot_related_key.clone(),
+        pivot_columns: [],
+        parent_value,
+        related_value,
+    }
+}
+
+/// Declares string payload columns available on the pivot table (`role`, `weight`, ...).
+pub fn BelongsToMany.with_pivot<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    move rel: BelongsToMany<P, C>,
+    columns: Vec<str>,
+) -> BelongsToMany<P, C> {
+    rel.pivot_columns = columns.clone()
+    rel
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct PivotPair {
+    priv parent_id: i64,
+    priv child_id: i64,
+}
+
+/// Related rows for one parent, in pivot order.
+pub fn BelongsToMany.get<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    parent: P,
+) -> Vec<C> needs { sql.Db } fails { sql.Error } {
+    let read_parent: fn(P) -> i64 = rel.parent_value
+    let key: i64 = read_parent(parent)
+    let pairs: Vec<PivotPair> = pivot_rows_for_parent(rel, key)?
+    let mapped: Map<i64, C> = load_related_map(rel, pair_child_ids(pairs.view_of()))?
+    let out: Vec<C> = []
+    for pair in pairs {
+        if mapped.lookup(pair.child_id) is .Some(child) {
+            // `lookup` returns an owned clone; append it in pivot order.
+            out.push(child)
+        }
+    }
+    out
+}
+
+/// Eager-loads all related rows for `parents` with two queries total (pivot + related rows).
+pub fn BelongsToMany.eager_load<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    parents: Vec<P>,
+) -> EagerMany<C> needs { sql.Db } fails { sql.Error } {
+    let read_parent: fn(P) -> i64 = rel.parent_value
+    let keys: Vec<i64> = []
+    for parent in parents {
+        let key: i64 = read_parent(parent)
+        if !int_list_contains(keys, key) {
+            keys.push(key)
+        }
+    }
+    let groups: Map<i64, Vec<C>> = Map.new<i64, Vec<C>>()
+    if keys.len() == 0 {
+        return EagerMany { groups }
+    }
+    let pairs: Vec<PivotPair> = pivot_rows_for_parents(rel, keys)?
+    let mapped: Map<i64, C> = load_related_map(rel, pair_child_ids(pairs.view_of()))?
+    for pair in pairs {
+        if mapped.lookup(pair.child_id) is .Some(child) {
+            let list: Vec<C> = groups.lookup(pair.parent_id) ?? []
+            list.push(child)
+            groups.insert(pair.parent_id, list)
+        }
+    }
+    EagerMany { groups }
+}
+
+/// Eager-loads a belongs-to-many relation and maps each parent plus its related rows into a
+/// result value.
+pub fn BelongsToMany.eager_load_with<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone, R>(
+    rel: BelongsToMany<P, C>,
+    parents: Vec<P>,
+    build: (move P, move Vec<C>) -> R,
+) -> Vec<R> needs { sql.Db } fails { sql.Error } {
+    let groups: EagerMany<C> = BelongsToMany.eager_load(rel, parents.clone())?
+    let read_parent: fn(P) -> i64 = rel.parent_value
+    let owned_parents: Vec<P> = parents.clone()
+    let out: Vec<R> = []
+    for parent in move owned_parents {
+        let key: i64 = read_parent(parent)
+        let related: Vec<C> = groups.get(key)
+        out.push(build(move parent, move related))
+    }
+    out
+}
+
+/// Attaches `child` to `parent` in the pivot table. Returns `false` when the link already exists.
+pub fn BelongsToMany.attach<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    parent: P,
+    child: C,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    let read_parent: fn(P) -> i64 = rel.parent_value
+    let read_related: fn(C) -> i64 = rel.related_value
+    let parent_id: i64 = read_parent(parent)
+    let child_id: i64 = read_related(child)
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let table: str = quote_path_for(dialect, rel.pivot_table)
+    let pk: str = quote_path_for(dialect, rel.pivot_parent_key)
+    let ck: str = quote_path_for(dialect, rel.pivot_related_key)
+    let count_sql: str = "SELECT count(*) FROM $table WHERE $pk = ? AND $ck = ?"
+    let existing: i64 = sql.scalar<i64>(count_sql, [sql.int(parent_id), sql.int(child_id)])?
+    if existing > 0 { return false }
+    let insert_sql: str = "INSERT INTO $table ($pk, $ck) VALUES (?, ?)"
+    let _ = sql.exec(insert_sql, [sql.int(parent_id), sql.int(child_id)])?
+    true
+}
+
+/// Removes the pivot link between `parent` and `child`; returns whether a link was removed.
+pub fn BelongsToMany.detach<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    parent: P,
+    child: C,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    let read_parent: fn(P) -> i64 = rel.parent_value
+    let read_related: fn(C) -> i64 = rel.related_value
+    let parent_id: i64 = read_parent(parent)
+    let child_id: i64 = read_related(child)
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let table: str = quote_path_for(dialect, rel.pivot_table)
+    let pk: str = quote_path_for(dialect, rel.pivot_parent_key)
+    let ck: str = quote_path_for(dialect, rel.pivot_related_key)
+    let statement: str = "DELETE FROM $table WHERE $pk = ? AND $ck = ?"
+    let changed: i64 = sql.exec(statement, [sql.int(parent_id), sql.int(child_id)])?
+    changed > 0
+}
+
+/// Makes the parent's pivot links match `child_ids` exactly: missing links are attached and
+/// unwanted links are detached. Returns the number of links added.
+pub fn BelongsToMany.sync<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    parent: P,
+    child_ids: Vec<i64>,
+) -> i64 needs { sql.Db } fails { sql.Error } {
+    let read_parent: fn(P) -> i64 = rel.parent_value
+    let parent_id: i64 = read_parent(parent)
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let table: str = quote_path_for(dialect, rel.pivot_table)
+    let pk: str = quote_path_for(dialect, rel.pivot_parent_key)
+    let ck: str = quote_path_for(dialect, rel.pivot_related_key)
+    let desired: Vec<i64> = []
+    for id in child_ids {
+        if !int_list_contains(desired, id) {
+            desired.push(id)
+        }
+    }
+    let existing_pairs: Vec<PivotPair> = pivot_rows_for_parent(rel, parent_id)?
+    let existing: Vec<i64> = []
+    for pair in existing_pairs {
+        existing.push(pair.child_id)
+        if !int_list_contains(desired, pair.child_id) {
+            let statement: str = "DELETE FROM $table WHERE $pk = ? AND $ck = ?"
+            let _ = sql.exec(statement, [sql.int(parent_id), sql.int(pair.child_id)])?
+        }
+    }
+    let added: i64 = 0
+    for id in desired {
+        if !int_list_contains(existing, id) {
+            let statement: str = "INSERT INTO $table ($pk, $ck) VALUES (?, ?)"
+            let _ = sql.exec(statement, [sql.int(parent_id), sql.int(id)])?
+            added += 1
+        }
+    }
+    added
+}
+
+priv fn rel_select_columns<T: sql.Row + std.Storable + std.Clone>(repo: SqlRepository<T>) -> Vec<str> {
+    let out: Vec<str> = [repo.id_column.clone()]
+    for column in repo.columns {
+        out.push(column.clone())
+    }
+    out
+}
+
+priv fn int_params(keys: Vec<i64>) -> Vec<sql.Val> {
+    let out: Vec<sql.Val> = []
+    for key in keys {
+        out.push(sql.int(key))
+    }
+    out
+}
+
+priv fn int_list_contains(items: Vec<i64>, key: i64) -> bool {
+    for item in items {
+        if item == key { return true }
+    }
+    false
+}
+
+priv fn pair_child_ids(pairs: [PivotPair]) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for pair in pairs {
+        if !int_list_contains(out, pair.child_id) {
+            out.push(pair.child_id)
+        }
+    }
+    out
+}
+
+priv fn pivot_rows_for_parent<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    parent_id: i64,
+) -> Vec<PivotPair> needs { sql.Db } fails { sql.Error } {
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let table: str = quote_path_for(dialect, rel.pivot_table)
+    let pk: str = quote_path_for(dialect, rel.pivot_parent_key)
+    let ck: str = quote_path_for(dialect, rel.pivot_related_key)
+    let statement: str = "SELECT $pk AS parent_id, $ck AS child_id FROM $table WHERE $pk = ? ORDER BY $ck ASC"
+    let rows: Vec<PivotPair> = sql.query_as<PivotPair>(statement, [sql.int(parent_id)])?
+    rows
+}
+
+priv fn pivot_rows_for_parents<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    parent_ids: Vec<i64>,
+) -> Vec<PivotPair> needs { sql.Db } fails { sql.Error } {
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let table: str = quote_path_for(dialect, rel.pivot_table)
+    let pk: str = quote_path_for(dialect, rel.pivot_parent_key)
+    let ck: str = quote_path_for(dialect, rel.pivot_related_key)
+    let statement: str = "SELECT $pk AS parent_id, $ck AS child_id FROM $table WHERE $pk IN ("
+    let params: Vec<sql.Val> = []
+    for i in 0..parent_ids.len() {
+        if i > 0 { statement.push(", ") }
+        statement.push("?")
+        params.push(sql.int(parent_ids[i]))
+    }
+    statement.push(") ORDER BY $pk ASC, $ck ASC")
+    let rows: Vec<PivotPair> = sql.query_as<PivotPair>(statement, params.view_of())?
+    rows
+}
+
+priv fn load_related_map<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    related_ids: Vec<i64>,
+) -> Map<i64, C> needs { sql.Db } fails { sql.Error } {
+    let mapped: Map<i64, C> = Map.new<i64, C>()
+    if related_ids.len() == 0 {
+        return mapped
+    }
+    let q: QueryBuilder = QueryBuilder.table(rel.related.table)
+        .select(rel_select_columns(rel.related))
+        .where_in(rel.related.id_column, int_params(related_ids))
+        .order_by_asc(rel.related.id_column)
+    let rows: Vec<C> = q.get<C>()?
+    let read_related: fn(C) -> i64 = rel.related_value
+    for row in rows {
+        let key: i64 = read_related(row)
+        mapped.insert(key, row.clone())
+    }
+    mapped
+}
+
+/// Attaches `child` with pivot payload `(column, value)` pairs; columns must be declared with
+/// [[BelongsToMany.with_pivot]]. Returns `false` when the link already exists.
+pub fn BelongsToMany.attach_with<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    parent: P,
+    child: C,
+    payload: Vec<(str, str)>,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    if payload.len() == 0 {
+        return BelongsToMany.attach(rel, parent, child)?
+    }
+    for (column, _) in payload.clone() {
+        if !str_list_contains(rel.pivot_columns, column) {
+            fail sql.Error.Usage
+        }
+    }
+    let read_parent: fn(P) -> i64 = rel.parent_value
+    let read_related: fn(C) -> i64 = rel.related_value
+    let parent_id: i64 = read_parent(parent)
+    let child_id: i64 = read_related(child)
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let table: str = quote_path_for(dialect, rel.pivot_table)
+    let pk: str = quote_path_for(dialect, rel.pivot_parent_key)
+    let ck: str = quote_path_for(dialect, rel.pivot_related_key)
+    let existing: i64 = sql.scalar<i64>(
+        "SELECT count(*) FROM $table WHERE $pk = ? AND $ck = ?",
+        [sql.int(parent_id), sql.int(child_id)],
+    )?
+    if existing > 0 { return false }
+    let params: Vec<sql.Val> = [sql.int(parent_id), sql.int(child_id)]
+    let statement: str = "INSERT INTO $table ($pk, $ck"
+    for (column, value) in payload.clone() {
+        statement.push(", ")
+        statement.push(quote_path_for(dialect, column))
+        params.push(sql.text(value))
+    }
+    statement.push(") VALUES (?, ?")
+    for _ in payload {
+        statement.push(", ?")
+    }
+    statement.push(")")
+    let _ = sql.exec(statement, params.view_of())?
+    true
+}
+
+/// Reads one string pivot payload column for a link, or `None` when the link or value is absent.
+pub fn BelongsToMany.pivot_value<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    parent: P,
+    child: C,
+    column: str,
+) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    if !str_list_contains(rel.pivot_columns, column) { fail sql.Error.Usage }
+    let read_parent: fn(P) -> i64 = rel.parent_value
+    let read_related: fn(C) -> i64 = rel.related_value
+    let population: i64 = read_parent(parent)
+    let related_id: i64 = read_related(child)
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let table: str = quote_path_for(dialect, rel.pivot_table)
+    let pk: str = quote_path_for(dialect, rel.pivot_parent_key)
+    let ck: str = quote_path_for(dialect, rel.pivot_related_key)
+    let col: str = quote_path_for(dialect, column)
+    let statement: str = "SELECT $col FROM $table WHERE $pk = ? AND $ck = ? LIMIT 1"
+    let found: Option<str> = sql.scalar_opt<str>(statement, [sql.int(population), sql.int(related_id)])?
+    found
+}
+
+/// Reads every declared pivot payload column for a link (skipping null values).
+pub fn BelongsToMany.pivot_values<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    parent: P,
+    child: C,
+) -> Vec<(str, str)> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<(str, str)> = []
+    for column in rel.pivot_columns.clone() {
+        match BelongsToMany.pivot_value(rel.clone(), parent.clone(), child.clone(), column.clone())? {
+            .Some(value) => out.push((column.clone(), value.clone())),
+            .None => (),
+        }
+    }
+    out
+}
+
+/// String-keyed eager-load result for to-many / to-one relations (for slug/uuid-style keys).
+pub struct EagerManyStr<C: sql.Row + std.Storable + std.Clone + Discard> {
+    priv groups: Map<str, Vec<C>>,
+}
+
+pub fn EagerManyStr.get<C: sql.Row + std.Storable + std.Clone>(g: EagerManyStr<C>, parent_key: str) -> Vec<C> {
+    g.groups.lookup(parent_key) ?? []
+}
+
+pub fn EagerManyStr.contains<C: sql.Row + std.Storable + std.Clone>(g: EagerManyStr<C>, parent_key: str) -> bool {
+    g.groups.contains(parent_key)
+}
+
+pub fn EagerManyStr.len<C: sql.Row + std.Storable + std.Clone>(g: EagerManyStr<C>) -> u64 {
+    g.groups.len()
+}
+
+/// String-keyed has-many relation (foreign key values are strings, e.g. slugs or UUIDs).
+pub struct HasManyStr<P: sql.Row + std.Storable + std.Clone + Discard, C: sql.Row + std.Storable + std.Clone + Discard> {
+    pub parent: SqlRepository<P>,
+    pub child: SqlRepository<C>,
+    pub foreign_key: str,
+    pub parent_key: fn(P) -> str,
+    pub child_key: fn(C) -> str,
+}
+
+pub fn HasManyStr.new<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    parent: SqlRepository<P>,
+    child: SqlRepository<C>,
+    foreign_key: str,
+    parent_key: fn(P) -> str,
+    child_key: fn(C) -> str,
+) -> HasManyStr<P, C> {
+    HasManyStr {
+        parent: parent.clone(),
+        child: child.clone(),
+        foreign_key: foreign_key.clone(),
+        parent_key,
+        child_key,
+    }
+}
+
+pub fn HasManyStr.get<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: HasManyStr<P, C>,
+    parent: P,
+) -> Vec<C> needs { sql.Db } fails { sql.Error } {
+    let read_key: fn(P) -> str = rel.parent_key
+    let key: str = read_key(parent).clone()
+    QueryBuilder.table(rel.child.table)
+        .select(rel_select_columns(rel.child))
+        .where_eq(rel.foreign_key, sql.text(key))
+        .order_by_asc(rel.child.id_column)
+        .get<C>()?
+}
+
+pub fn HasManyStr.eager_load<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: HasManyStr<P, C>,
+    parents: Vec<P>,
+) -> EagerManyStr<C> needs { sql.Db } fails { sql.Error } {
+    let read_parent_key: fn(P) -> str = rel.parent_key
+    let keys: Vec<str> = []
+    for parent in parents {
+        let key: str = read_parent_key(parent).clone()
+        if !str_list_contains(keys, key) {
+            keys.push(key)
+        }
+    }
+    let groups: Map<str, Vec<C>> = Map.new<str, Vec<C>>()
+    if keys.len() == 0 { return EagerManyStr { groups } }
+    let q: QueryBuilder = QueryBuilder.table(rel.child.table)
+        .select(rel_select_columns(rel.child))
+        .where_in(rel.foreign_key, str_params(keys))
+        .order_by_asc(rel.child.id_column)
+    let rows: Vec<C> = q.get<C>()?
+    let read_child_key: fn(C) -> str = rel.child_key
+    for row in rows {
+        let key: str = read_child_key(row).clone()
+        let list: Vec<C> = groups.lookup(key.clone()) ?? []
+        list.push(row.clone())
+        groups.insert(key, list)
+    }
+    EagerManyStr { groups }
+}
+
+pub fn HasManyStr.eager_load_with<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone, R>(
+    rel: HasManyStr<P, C>,
+    parents: Vec<P>,
+    build: (move P, move Vec<C>) -> R,
+) -> Vec<R> needs { sql.Db } fails { sql.Error } {
+    let groups: EagerManyStr<C> = HasManyStr.eager_load(rel, parents.clone())?
+    let read_parent_key: fn(P) -> str = rel.parent_key
+    let out: Vec<R> = []
+    let owned_parents: Vec<P> = parents.clone()
+    for parent in move owned_parents {
+        let key: str = read_parent_key(parent.clone()).clone()
+        let children: Vec<C> = EagerManyStr.get(groups.clone(), key)
+        out.push(build(move parent, move children))
+    }
+    out
+}
+
+/// String-keyed to-one eager-load result.
+pub struct EagerOneStr<O: sql.Row + std.Storable + std.Clone + Discard> {
+    priv groups: Map<str, O>,
+}
+
+pub fn EagerOneStr.get<O: sql.Row + std.Storable + std.Clone>(g: EagerOneStr<O>, key: str) -> Option<O> {
+    g.groups.lookup(key)
+}
+
+pub fn EagerOneStr.contains<O: sql.Row + std.Storable + std.Clone>(g: EagerOneStr<O>, key: str) -> bool {
+    g.groups.contains(key)
+}
+
+pub fn EagerOneStr.len<O: sql.Row + std.Storable + std.Clone>(g: EagerOneStr<O>) -> u64 {
+    g.groups.len()
+}
+
+/// String-keyed belongs-to relation (`foreign_value` and `owner_key` are string keys).
+pub struct BelongsToStr<C: sql.Row + std.Storable + std.Clone + Discard, O: sql.Row + std.Storable + std.Clone + Discard> {
+    pub child: SqlRepository<C>,
+    pub owner: SqlRepository<O>,
+    pub foreign_value: fn(C) -> str,
+    pub owner_key: fn(O) -> str,
+    pub owner_column: str,
+}
+
+pub fn BelongsToStr.new<C: sql.Row + std.Storable + std.Clone, O: sql.Row + std.Storable + std.Clone>(
+    child: SqlRepository<C>,
+    owner: SqlRepository<O>,
+    foreign_value: fn(C) -> str,
+    owner_key: fn(O) -> str,
+    owner_column: str,
+) -> BelongsToStr<C, O> {
+    BelongsToStr {
+        child: child.clone(),
+        owner: owner.clone(),
+        foreign_value,
+        owner_key,
+        owner_column: owner_column.clone(),
+    }
+}
+
+pub fn BelongsToStr.get<C: sql.Row + std.Storable + std.Clone, O: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToStr<C, O>,
+    model: C,
+) -> Option<O> needs { sql.Db } fails { sql.Error } {
+    let read_foreign: fn(C) -> str = rel.foreign_value
+    let key: str = read_foreign(model).clone()
+    QueryBuilder.table(rel.owner.table)
+        .select(rel_select_columns(rel.owner))
+        .where_eq(rel.owner_column, sql.text(key))
+        .order_by_asc(rel.owner.id_column)
+        .first<O>()?
+}
+
+pub fn BelongsToStr.eager_load<C: sql.Row + std.Storable + std.Clone, O: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToStr<C, O>,
+    models: Vec<C>,
+) -> EagerOneStr<O> needs { sql.Db } fails { sql.Error } {
+    let read_foreign: fn(C) -> str = rel.foreign_value
+    let keys: Vec<str> = []
+    for model in models {
+        let key: str = read_foreign(model).clone()
+        if !str_list_contains(keys, key) {
+            keys.push(key)
+        }
+    }
+    let groups: Map<str, O> = Map.new<str, O>()
+    if keys.len() == 0 { return EagerOneStr { groups } }
+    let rows: Vec<O> = QueryBuilder.table(rel.owner.table)
+        .select(rel_select_columns(rel.owner))
+        .where_in(rel.owner_column, str_params(keys))
+        .order_by_asc(rel.owner.id_column)
+        .get<O>()?
+    let read_owner_key: fn(O) -> str = rel.owner_key
+    for row in rows {
+        let key: str = read_owner_key(row).clone()
+        if !groups.contains(key.clone()) {
+            groups.insert(key, row.clone())
+        }
+    }
+    EagerOneStr { groups }
+}
+
+pub fn BelongsToStr.eager_load_with<C: sql.Row + std.Storable + std.Clone, O: sql.Row + std.Storable + std.Clone, R>(
+    rel: BelongsToStr<C, O>,
+    models: Vec<C>,
+    build: (move C, move Option<O>) -> R,
+) -> Vec<R> needs { sql.Db } fails { sql.Error } {
+    let groups: EagerOneStr<O> = BelongsToStr.eager_load(rel, models.clone())?
+    let read_foreign: fn(C) -> str = rel.foreign_value
+    let out: Vec<R> = []
+    let owned_models: Vec<C> = models.clone()
+    for model in move owned_models {
+        let key: str = read_foreign(model.clone()).clone()
+        let owner: Option<O> = EagerOneStr.get(groups.clone(), key)
+        out.push(build(move model, move owner))
+    }
+    out
+}
+
+/// Eager-loads `parents -> children` and then `children -> grandchildren` in two queries total,
+/// passing the parent, its children, and the global grandchild lookup to `build`.
+pub fn HasMany.eager_load_with_nested<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone, G: sql.Row + std.Storable + std.Clone, R>(
+    rel: HasMany<P, C>,
+    child_rel: HasMany<C, G>,
+    parents: Vec<P>,
+    build: (move P, move Vec<C>, move EagerMany<G>) -> R,
+) -> Vec<R> needs { sql.Db } fails { sql.Error } {
+    let child_groups: EagerMany<C> = HasMany.eager_load(rel.clone(), parents.clone())?
+    let read_parent_key: fn(P) -> i64 = rel.parent_key
+    let all_children: Vec<C> = []
+    for parent in parents.clone() {
+        let key: i64 = read_parent_key(parent)
+        for child in EagerMany.get(child_groups.clone(), key) {
+            all_children.push(child.clone())
+        }
+    }
+    let grand: EagerMany<G> = HasMany.eager_load(child_rel, all_children)?
+    let out: Vec<R> = []
+    let owned_parents: Vec<P> = parents.clone()
+    for parent in move owned_parents {
+        let key: i64 = read_parent_key(parent.clone())
+        let children: Vec<C> = EagerMany.get(child_groups.clone(), key)
+        let grand_copy: EagerMany<G> = grand.clone()
+        out.push(build(move parent, move children, move grand_copy))
+    }
+    out
+}
+
+/// Polymorphic has-many: child rows whose `type_column` equals `morph_type` and whose
+/// `id_column` equals `parent_key(parent)`.
+pub struct MorphMany<P: sql.Row + std.Storable + std.Clone + Discard, C: sql.Row + std.Storable + std.Clone + Discard> {
+    pub parent: SqlRepository<P>,
+    pub child: SqlRepository<C>,
+    pub morph_type: str,
+    pub type_column: str,
+    pub id_column: str,
+    pub parent_key: fn(P) -> i64,
+    pub child_key: fn(C) -> i64,
+}
+
+pub fn MorphMany.new<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    parent: SqlRepository<P>,
+    child: SqlRepository<C>,
+    morph_type: str,
+    type_column: str,
+    id_column: str,
+    parent_key: fn(P) -> i64,
+    child_key: fn(C) -> i64,
+) -> MorphMany<P, C> {
+    MorphMany {
+        parent: parent.clone(),
+        child: child.clone(),
+        morph_type: morph_type.clone(),
+        type_column: type_column.clone(),
+        id_column: id_column.clone(),
+        parent_key,
+        child_key,
+    }
+}
+
+pub fn MorphMany.get<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: MorphMany<P, C>,
+    parent: P,
+) -> Vec<C> needs { sql.Db } fails { sql.Error } {
+    let read_key: fn(P) -> i64 = rel.parent_key
+    let key: i64 = read_key(parent)
+    QueryBuilder.table(rel.child.table)
+        .select(rel_select_columns(rel.child))
+        .where_eq(rel.type_column, sql.text(rel.morph_type))
+        .where_eq(rel.id_column, sql.int(key))
+        .order_by_asc(rel.child.id_column)
+        .get<C>()?
+}
+
+pub fn MorphMany.eager_load<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: MorphMany<P, C>,
+    parents: Vec<P>,
+) -> EagerMany<C> needs { sql.Db } fails { sql.Error } {
+    let read_parent_key: fn(P) -> i64 = rel.parent_key
+    let keys: Vec<i64> = []
+    for parent in parents {
+        let key: i64 = read_parent_key(parent)
+        if !int_list_contains(keys, key) { keys.push(key) }
+    }
+    let groups: Map<i64, Vec<C>> = Map.new<i64, Vec<C>>()
+    if keys.len() == 0 { return EagerMany { groups } }
+    let rows: Vec<C> = QueryBuilder.table(rel.child.table)
+        .select(rel_select_columns(rel.child))
+        .where_eq(rel.type_column, sql.text(rel.morph_type))
+        .where_in(rel.id_column, int_params(keys))
+        .order_by_asc(rel.child.id_column)
+        .get<C>()?
+    let read_child_key: fn(C) -> i64 = rel.child_key
+    for row in rows {
+        let key: i64 = read_child_key(row)
+        let list: Vec<C> = groups.lookup(key) ?? []
+        list.push(row.clone())
+        groups.insert(key, list)
+    }
+    EagerMany { groups }
+}
+
+pub fn MorphMany.eager_load_with<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone, R>(
+    rel: MorphMany<P, C>,
+    parents: Vec<P>,
+    build: (move P, move Vec<C>) -> R,
+) -> Vec<R> needs { sql.Db } fails { sql.Error } {
+    let groups: EagerMany<C> = MorphMany.eager_load(rel.clone(), parents.clone())?
+    let read_parent_key: fn(P) -> i64 = rel.parent_key
+    let out: Vec<R> = []
+    let owned_parents: Vec<P> = parents.clone()
+    for parent in move owned_parents {
+        let key: i64 = read_parent_key(parent.clone())
+        let children: Vec<C> = EagerMany.get(groups.clone(), key)
+        out.push(build(move parent, move children))
+    }
+    out
+}
+
+priv fn str_params(keys: Vec<str>) -> Vec<sql.Val> {
+    let out: Vec<sql.Val> = []
+    for key in keys { out.push(sql.text(key)) }
+    out
+}
+
+priv fn str_list_contains(items: Vec<str>, key: str) -> bool {
+    for item in items {
+        if item == key { return true }
+    }
+    false
+}
+
+/// Resolved type/id pair for a polymorphic child row.
+@derive(Eq, Show)
+pub struct MorphRef {
+    pub type_name: str,
+    pub id: i64,
+}
+
+/// Heterogeneous polymorphic belongs-to: children store a `type_name` and numeric id. Blood has
+/// no dynamic model classes, so targets are resolved explicitly by type: `ref`/`groups` inspect
+/// references, and typed `get`/`eager_load` load one target repository at a time.
+pub struct MorphTo<C: sql.Row + std.Storable + std.Clone + Discard> {
+    pub morph_type: fn(C) -> str,
+    pub morph_id: fn(C) -> i64,
+}
+
+pub fn MorphTo.new<C: sql.Row + std.Storable + std.Clone>(
+    morph_type: fn(C) -> str,
+    morph_id: fn(C) -> i64,
+) -> MorphTo<C> {
+    MorphTo { morph_type, morph_id }
+}
+
+/// Reads the polymorphic type/id reference stored on `model`.
+pub fn MorphTo.ref<C: sql.Row + std.Storable + std.Clone>(rel: MorphTo<C>, model: C) -> MorphRef {
+    let read_type: fn(C) -> str = rel.morph_type
+    let read_id: fn(C) -> i64 = rel.morph_id
+    let type_name: str = read_type(model.clone()).clone()
+    let id: i64 = read_id(model)
+    MorphRef { type_name, id }
+}
+
+/// Groups unique target ids by `type_name` for heterogeneous batched loading (one query per type).
+pub fn MorphTo.groups<C: sql.Row + std.Storable + std.Clone>(rel: MorphTo<C>, models: Vec<C>) -> Map<str, Vec<i64>> {
+    let groups: Map<str, Vec<i64>> = Map.new<str, Vec<i64>>()
+    for model in models {
+        let reference: MorphRef = MorphTo.ref(rel.clone(), model)
+        let ids: Vec<i64> = groups.lookup(reference.type_name.clone()) ?? []
+        if !int_list_contains(ids, reference.id) {
+            ids.push(reference.id)
+        }
+        groups.insert(reference.type_name.clone(), ids)
+    }
+    groups
+}
+
+/// Loads the typed owner for `model` when its stored type matches `target_type`.
+pub fn MorphTo.get<C: sql.Row + std.Storable + std.Clone, O: sql.Row + std.Storable + std.Clone>(
+    rel: MorphTo<C>,
+    model: C,
+    target_type: str,
+    owner: SqlRepository<O>,
+    owner_key: fn(O) -> i64,
+    owner_column: str,
+) -> Option<O> needs { sql.Db } fails { sql.Error } {
+    let reference: MorphRef = MorphTo.ref(rel, model)
+    if reference.type_name != target_type { return .None }
+    QueryBuilder.table(owner.table)
+        .select(rel_select_columns(owner))
+        .where_eq(owner_column, sql.int(reference.id))
+        .order_by_asc(owner.id_column)
+        .first<O>()?
+}
+
+/// Loads owners for every model of `target_type` in one query, keyed by owner `owner_key`.
+pub fn MorphTo.eager_load<C: sql.Row + std.Storable + std.Clone, O: sql.Row + std.Storable + std.Clone>(
+    rel: MorphTo<C>,
+    models: Vec<C>,
+    target_type: str,
+    owner: SqlRepository<O>,
+    owner_key: fn(O) -> i64,
+    owner_column: str,
+) -> EagerOne<O> needs { sql.Db } fails { sql.Error } {
+    let grouped: Map<str, Vec<i64>> = MorphTo.groups(rel, models)
+    let ids: Vec<i64> = grouped.lookup(target_type) ?? []
+    let found: Map<i64, O> = Map.new<i64, O>()
+    if ids.len() == 0 {
+        return EagerOne { groups: found }
+    }
+    let rows: Vec<O> = QueryBuilder.table(owner.table)
+        .select(rel_select_columns(owner))
+        .where_in(owner_column, int_params(ids))
+        .order_by_asc(owner.id_column)
+        .get<O>()?
+    let read_key: fn(O) -> i64 = owner_key
+    for row in rows {
+        let key: i64 = read_key(row)
+        if !found.contains(key) {
+            found.insert(key, row.clone())
+        }
+    }
+    EagerOne { groups: found }
+}
+
+/// One related row plus its pivot payload map for hydrated belongs-to-many loads.
+pub struct PivotAttachment<C: sql.Row + std.Storable + std.Clone + Discard> {
+    pub related: C,
+    pub payload: Map<str, str>,
+}
+
+/// Eager-load result for belongs-to-many links with pivot payloads, keyed by parent id.
+pub struct EagerPivot<C: sql.Row + std.Storable + std.Clone + Discard> {
+    priv groups: Map<i64, Vec<PivotAttachment<C>>>,
+}
+
+pub fn EagerPivot.get<C: sql.Row + std.Storable + std.Clone>(g: EagerPivot<C>, parent_key: i64) -> Vec<PivotAttachment<C>> {
+    g.groups.lookup(parent_key) ?? []
+}
+
+pub fn EagerPivot.contains<C: sql.Row + std.Storable + std.Clone>(g: EagerPivot<C>, parent_key: i64) -> bool {
+    g.groups.contains(parent_key)
+}
+
+pub fn EagerPivot.len<C: sql.Row + std.Storable + std.Clone>(g: EagerPivot<C>) -> u64 {
+    g.groups.len()
+}
+
+/// Loads related rows for one parent together with declared pivot payload columns (two queries:
+/// pivot payload rows + related rows).
+pub fn BelongsToMany.get_with_pivot<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    parent: P,
+) -> Vec<PivotAttachment<C>> needs { sql.Db } fails { sql.Error } {
+    let read_parent: fn(P) -> i64 = rel.parent_value
+    let key: i64 = read_parent(parent)
+    let rows: Vec<PivotPayloadRow> = pivot_payload_rows(rel.clone(), [key])?
+    let mapped: Map<i64, C> = load_related_map(rel, pair_child_ids(payload_pairs(rows.view_of()).view_of()))?
+    let out: Vec<PivotAttachment<C>> = []
+    for row in rows {
+        if mapped.lookup(row.child_id) is .Some(related) {
+            out.push(PivotAttachment { related, payload: row.payload.clone() })
+        }
+    }
+    out
+}
+
+/// Eager-loads parents' related rows and declared pivot payloads in two queries total.
+pub fn BelongsToMany.eager_load_with_pivot<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    parents: Vec<P>,
+) -> EagerPivot<C> needs { sql.Db } fails { sql.Error } {
+    let read_parent: fn(P) -> i64 = rel.parent_value
+    let keys: Vec<i64> = []
+    for parent in parents {
+        let key: i64 = read_parent(parent)
+        if !int_list_contains(keys, key) { keys.push(key) }
+    }
+    let groups: Map<i64, Vec<PivotAttachment<C>>> = Map.new<i64, Vec<PivotAttachment<C>>>()
+    if keys.len() == 0 { return EagerPivot { groups } }
+    let rows: Vec<PivotPayloadRow> = pivot_payload_rows(rel.clone(), keys)?
+    let mapped: Map<i64, C> = load_related_map(rel, pair_child_ids(payload_pairs(rows.view_of()).view_of()))?
+    for row in rows {
+        if mapped.lookup(row.child_id) is .Some(related) {
+            let list: Vec<PivotAttachment<C>> = groups.lookup(row.parent_id) ?? []
+            list.push(PivotAttachment { related, payload: row.payload.clone() })
+            groups.insert(row.parent_id, list)
+        }
+    }
+    EagerPivot { groups }
+}
+
+priv struct PivotPayloadRow {
+    priv parent_id: i64,
+    priv child_id: i64,
+    priv payload: Map<str, str>,
+}
+
+priv fn payload_pairs(rows: [PivotPayloadRow]) -> Vec<PivotPair> {
+    let out: Vec<PivotPair> = []
+    for row in rows {
+        out.push(PivotPair { parent_id: row.parent_id, child_id: row.child_id })
+    }
+    out
+}
+
+priv fn pivot_payload_rows<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone>(
+    rel: BelongsToMany<P, C>,
+    parent_ids: Vec<i64>,
+) -> Vec<PivotPayloadRow> needs { sql.Db } fails { sql.Error } {
+    if parent_ids.len() == 0 { return [] }
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let table: str = quote_path_for(dialect, rel.pivot_table)
+    let pk: str = quote_path_for(dialect, rel.pivot_parent_key)
+    let ck: str = quote_path_for(dialect, rel.pivot_related_key)
+    let statement: str = "SELECT $pk AS parent_id, $ck AS child_id"
+    for column in rel.pivot_columns.clone() {
+        statement.push(", ")
+        statement.push(quote_path_for(dialect, column))
+    }
+    statement.push(" FROM $table WHERE $pk IN (")
+    let params: Vec<sql.Val> = []
+    for i in 0..parent_ids.len() {
+        if i > 0 { statement.push(", ") }
+        statement.push("?")
+        params.push(sql.int(parent_ids[i]))
+    }
+    statement.push(") ORDER BY $pk ASC, $ck ASC")
+    let outcome: sql.BatchOut = sql.Db.run(sql.TxScope.Auto, sql.BatchKind.Query, statement, params.view_of(), 0)?
+    let .Rows { rows } = outcome else { return [] }
+    let out: Vec<PivotPayloadRow> = []
+    for record in rows.items {
+        let parent_id: i64 = val_as_i64(record.vals[0].clone())
+        let child_id: i64 = val_as_i64(record.vals[1].clone())
+        let payload: Map<str, str> = Map.new<str, str>()
+        for i in 0..rel.pivot_columns.len() {
+            let column: str = rel.pivot_columns[i].clone()
+            let value: Option<str> = val_as_text(record.vals[i + 2].clone())
+            match value {
+                .Some(text) => payload.insert(column, text),
+                .None => (),
+            }
+        }
+        out.push(PivotPayloadRow { parent_id, child_id, payload })
+    }
+    out
+}
+
+priv fn val_as_i64(value: sql.Val) -> i64 {
+    match value.as_i64() {
+        .Some(n) => n,
+        .None => 0,
+    }
+}
+
+priv fn val_as_text(value: sql.Val) -> Option<str> {
+    match value.as_str() {
+        .Some(s) => .Some(s.to_owned()),
+        .None => match value.as_i64() {
+            .Some(n) => {
+                let text: str = ""
+                text.push_i64(n)
+                .Some(text)
+            },
+            .None => match value.as_bool() {
+                .Some(b) => if b { .Some("true") } else { .Some("false") },
+                .None => .None,
+            },
+        },
+    }
+}
+
+/// Nested string-keyed eager load: `parents -> children -> grandchildren` in two queries total.
+pub fn HasManyStr.eager_load_with_nested<P: sql.Row + std.Storable + std.Clone, C: sql.Row + std.Storable + std.Clone, G: sql.Row + std.Storable + std.Clone, R>(
+    rel: HasManyStr<P, C>,
+    child_rel: HasManyStr<C, G>,
+    parents: Vec<P>,
+    build: (move P, move Vec<C>, move EagerManyStr<G>) -> R,
+) -> Vec<R> needs { sql.Db } fails { sql.Error } {
+    let child_groups: EagerManyStr<C> = HasManyStr.eager_load(rel.clone(), parents.clone())?
+    let read_parent_key: fn(P) -> str = rel.parent_key
+    let all_children: Vec<C> = []
+    for parent in parents.clone() {
+        let key: str = read_parent_key(parent).clone()
+        for child in EagerManyStr.get(child_groups.clone(), key) {
+            all_children.push(child.clone())
+        }
+    }
+    let grand: EagerManyStr<G> = HasManyStr.eager_load(child_rel, all_children)?
+    let out: Vec<R> = []
+    let owned_parents: Vec<P> = parents.clone()
+    for parent in move owned_parents {
+        let key: str = read_parent_key(parent.clone()).clone()
+        let children: Vec<C> = EagerManyStr.get(child_groups.clone(), key)
+        let grand_copy: EagerManyStr<G> = grand.clone()
+        out.push(build(move parent, move children, move grand_copy))
+    }
+    out
+}

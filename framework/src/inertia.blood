@@ -1,0 +1,22 @@
+/// Minimal Inertia-style page response helper: JSON props with an `X-Inertia: true` header and a
+/// request inspection helper. Full JS adapter/client integration is outside the framework core.
+namespace laravel
+
+/// JSON payload for an Inertia-style page.
+@derive(std.Json, Eq, Show)
+pub struct InertiaPage {
+    pub component: str,
+    pub props: Map<str, str>,
+    pub version: str,
+}
+
+/// Builds a `200` JSON page response with `X-Inertia: true`.
+pub fn Inertia.page(component: str, props: Map<str, str>, version: str) -> Response {
+    Response.json(200, InertiaPage { component: component.clone(), props: props.clone(), version: version.clone() })
+        .with_header("X-Inertia", "true")
+}
+
+/// Whether the request carries `X-Inertia: true`.
+pub fn Request.is_inertia(r: Request) -> bool {
+    r.header("X-Inertia") == .Some("true")
+}

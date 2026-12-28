@@ -1,0 +1,18 @@
+namespace laravel
+
+test "asset helpers join bases, version URLs, and resolve manifests" {
+    assert Asset.url("/assets", "app.css") == "/assets/app.css"
+    assert Asset.url("/assets/", "/app.css") == "/assets/app.css"
+    assert Asset.url("https://cdn.example.com/static/", "img/logo.png") == "https://cdn.example.com/static/img/logo.png"
+    assert Asset.url("/assets", "https://other.test/x.js") == "https://other.test/x.js"
+    assert Asset.url("/assets", "//cdn.test/x.js") == "//cdn.test/x.js"
+    assert Asset.url("", "app.css") == "/app.css"
+
+    assert Asset.versioned("/assets/app.css", "abc123") == "/assets/app.css?v=abc123"
+    assert Asset.versioned("/assets/app.css?theme=dark", "a b") == "/assets/app.css?theme=dark&v=a+b"
+    assert Asset.versioned("/assets/app.css", "") == "/assets/app.css"
+
+    let manifest: Vec<(str, str)> = [("app.css", "/assets/app.abc123.css"), ("app.js", "/assets/app.abc123.js")]
+    assert Asset.manifest(manifest, "app.css") == .Some("/assets/app.abc123.css")
+    assert Asset.manifest(manifest, "missing.css") is .None
+}

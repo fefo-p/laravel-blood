@@ -1,0 +1,44 @@
+namespace laravel
+
+/// Database driver from `DB_CONNECTION` (`sqlite` default, or `mysql` / `pgsql`).
+pub fn db_connection(cfg: laravel.Config) -> str {
+    cfg.get("DB_CONNECTION", "sqlite").trim().lower()
+}
+
+/// Database name or SQLite file path. Defaults to `database.db` for SQLite and `laravel_bloodline` for
+/// server databases.
+pub fn db_database(cfg: laravel.Config, connection: str) -> str {
+    if connection == "sqlite" {
+        cfg.get("DB_DATABASE", "database.db")
+    } else {
+        cfg.get("DB_DATABASE", "laravel_bloodline")
+    }
+}
+
+/// Database host (default `127.0.0.1`).
+pub fn db_host(cfg: laravel.Config) -> str {
+    cfg.get("DB_HOST", "127.0.0.1")
+}
+
+/// Database port: MySQL default `3306`, PostgreSQL default `5432`.
+pub fn db_port(cfg: laravel.Config, connection: str) -> u16 {
+    if connection == "mysql" {
+        cfg.u16("DB_PORT", 3306)
+    } else {
+        cfg.u16("DB_PORT", 5432)
+    }
+}
+
+/// Database user: MySQL default `root`, PostgreSQL default `postgres`.
+pub fn db_username(cfg: laravel.Config, connection: str) -> str {
+    if connection == "mysql" {
+        cfg.get("DB_USERNAME", "root")
+    } else {
+        cfg.get("DB_USERNAME", "postgres")
+    }
+}
+
+/// Database password (default empty).
+pub fn db_password(cfg: laravel.Config) -> str {
+    cfg.get("DB_PASSWORD", "")
+}

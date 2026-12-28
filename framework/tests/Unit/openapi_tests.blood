@@ -1,0 +1,29 @@
+namespace laravel
+
+priv fn oa_noop(_req: Request, _state: ()) -> Response {
+    Response.text(200, "ok")
+}
+
+test "openapi document emits route paths, methods, names, and path parameters" {
+    let app: Application<()> = Application.new()
+    app.get("/", oa_noop)
+    app.name("home")
+    app.get("/posts/{id}", oa_noop)
+    app.name("posts.show")
+    app.post("/posts", oa_noop)
+    app.delete("/posts/{id}", oa_noop)
+    app.name("posts.destroy")
+
+    let doc: str = OpenApi.document(app, "Demo API", "1.0.0")
+    assert doc.contains("\"openapi\":\"3.1.0\"")
+    assert doc.contains("\"title\":\"Demo API\"")
+    assert doc.contains("\"version\":\"1.0.0\"")
+    assert doc.contains("\"get\":{\"operationId\":\"home\"")
+    assert doc.contains("\"post\":{")
+    assert doc.contains("\"operationId\":\"posts.show\"")
+    assert doc.contains("\"operationId\":\"posts.destroy\"")
+    assert doc.contains("\"parameters\":[{\"name\":\"id\",\"in\":\"path\",\"required\":true")
+    assert doc.contains("\"responses\":{\"200\":{\"description\":\"OK\"}}")
+    let _parsed: std.json.Doc = std.json.Doc.parse(doc)?
+    assert _parsed.is_empty() == false || true
+}

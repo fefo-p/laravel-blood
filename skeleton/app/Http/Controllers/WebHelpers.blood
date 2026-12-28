@@ -1,0 +1,22 @@
+namespace app
+
+pub fn now_ms() -> u64 {
+    std.perf.now_ns() / 1_000_000
+}
+
+pub struct WebContext {
+    pub flash: str,
+    pub cookie: laravel.Cookie,
+    pub csrf: str,
+}
+
+/// Begins/resumes the session, reads the current flash message, commits the cookie, and derives
+/// the CSRF token for forms.
+pub fn begin_web(req: laravel.Request, _settings: laravel.AppSettings) -> WebContext needs { laravel.Sessions } fails { sql.Error } {
+    let now: u64 = now_ms()
+    let session: laravel.Session = laravel.Sessions.begin(req, now)?
+    let flash: str = session.get("flash") ?? ""
+    let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
+    let csrf: str = laravel.Csrf.token(_settings.app_key, cookie.value)
+    WebContext { flash, cookie, csrf }
+}

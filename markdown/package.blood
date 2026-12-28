@@ -1,0 +1,5 @@
+Package {
+    name: "laravel_markdown"
+    version: "0.20.0"
+    caps: []
+}

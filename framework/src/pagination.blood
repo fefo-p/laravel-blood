@@ -1,0 +1,163 @@
+/// Pagination helpers for [[Page]]: navigation metadata, URLs that preserve existing query
+/// parameters, and escaped HTML links. Works with repository, query builder, and SQL repository
+/// pages alike.
+namespace laravel
+
+/// JSON-friendly pagination metadata without the page items.
+@derive(std.Json, Eq, Show)
+pub struct PageMeta {
+    pub page: u64,
+    pub per_page: u64,
+    pub total: u64,
+    pub last_page: u64,
+    pub from: Option<u64>,
+    pub to: Option<u64>,
+}
+
+/// One page number and its URL, used by [[Pagination.links]].
+@derive(Eq, Show)
+pub struct PageLink {
+    pub page: u64,
+    pub url: str,
+    pub current: bool,
+}
+
+/// Builds pagination metadata for `page`.
+pub fn Page.meta<T: std.Storable + std.Clone>(page: Page<T>) -> PageMeta {
+    let count: u64 = page.items.len()
+    let from: Option<u64> = .None
+    let to: Option<u64> = .None
+    if count > 0 && page.per_page > 0 && page.last_page > 0 && page.page >= 1 && page.page <= page.last_page {
+        let start: u64 = (page.page - 1) * page.per_page + 1
+        from = .Some(start)
+        to = .Some(start + count - 1)
+    }
+    PageMeta {
+        page: page.page,
+        per_page: page.per_page,
+        total: page.total,
+        last_page: page.last_page,
+        from,
+        to,
+    }
+}
+
+/// Whether a previous page exists.
+pub fn Page.has_previous<T: std.Storable + std.Clone>(page: Page<T>) -> bool {
+    page.last_page > 0 && page.page > 1
+}
+
+/// Whether a next page exists.
+pub fn Page.has_next<T: std.Storable + std.Clone>(page: Page<T>) -> bool {
+    page.last_page > 0 && page.page < page.last_page
+}
+
+/// The previous page number when one exists.
+pub fn Page.previous_page<T: std.Storable + std.Clone>(page: Page<T>) -> Option<u64> {
+    if Page.has_previous(page.clone()) {
+        .Some(page.page - 1)
+    } else {
+        .None
+    }
+}
+
+/// The next page number when one exists.
+pub fn Page.next_page<T: std.Storable + std.Clone>(page: Page<T>) -> Option<u64> {
+    if Page.has_next(page.clone()) {
+        .Some(page.page + 1)
+    } else {
+        .None
+    }
+}
+
+/// Whether the page has no items.
+pub fn Page.is_empty<T: std.Storable + std.Clone>(page: Page<T>) -> bool {
+    page.items.is_empty()
+}
+
+/// Builds a page URL preserving `query` pairs (excluding any `page` pair) and setting `page`.
+/// Form-encodes keys/values with `std.url.encode_form` and keeps an existing query string on
+/// `path`.
+pub fn Pagination.url(path: str, query: Vec<(str, str)>, page: u64) -> str {
+    let out: str = path.clone()
+    let first: bool = (std.text.find(out, "?") ?? out.len()) >= out.len()
+    for (key, value) in query {
+        if key == "page" { continue }
+        if first {
+            out.push("?")
+            first = false
+        } else {
+            out.push("&")
+        }
+        std.url.encode_form(mut out, key)
+        out.push("=")
+        std.url.encode_form(mut out, value)
+    }
+    if first {
+        out.push("?")
+    } else {
+        out.push("&")
+    }
+    out.push("page=")
+    out.push_u64(page)
+    out
+}
+
+/// Returns one link per page from 1 to `last_page`, with `current` marking `page.page`.
+pub fn Pagination.links<T: std.Storable + std.Clone>(
+    page: Page<T>,
+    path: str,
+    query: Vec<(str, str)>,
+) -> Vec<PageLink> {
+    let out: Vec<PageLink> = []
+    if page.last_page == 0 { return out }
+    for number in 1..page.last_page + 1 {
+        let url: str = Pagination.url(path, query, number)
+        out.push(PageLink { page: number, url, current: number == page.page })
+    }
+    out
+}
+
+/// Renders a `<nav class="pagination" aria-label="Pagination">` with Previous/Next links and
+/// numbered pages. Returns an empty string when there is at most one page. URLs are HTML-escaped.
+pub fn Pagination.html<T: std.Storable + std.Clone>(
+    page: Page<T>,
+    path: str,
+    query: Vec<(str, str)>,
+) -> str {
+    if page.last_page <= 1 {
+        return ""
+    }
+    let out: str = r#"<nav class="pagination" aria-label="Pagination">"#
+    if Page.has_previous(page.clone()) {
+        let prev_url: str = Pagination.url(path, query, page.page - 1)
+        let href: str = escape_html(prev_url)
+        out.push(r#"<a rel="prev" href=""#)
+        out.push(href)
+        out.push(r#"">&laquo; Previous</a>"#)
+    }
+    for number in 1..page.last_page + 1 {
+        if number == page.page {
+            out.push(r#"<span aria-current="page">"#)
+            out.push_u64(number)
+            out.push("</span>")
+        } else {
+            let url: str = Pagination.url(path, query, number)
+            let href: str = escape_html(url)
+            out.push(r#"<a href=""#)
+            out.push(href)
+            out.push(r#"">"#)
+            out.push_u64(number)
+            out.push("</a>")
+        }
+    }
+    if Page.has_next(page.clone()) {
+        let next_url: str = Pagination.url(path, query, page.page + 1)
+        let href: str = escape_html(next_url)
+        out.push(r#"<a rel="next" href=""#)
+        out.push(href)
+        out.push(r#"">Next &raquo;</a>"#)
+    }
+    out.push("</nav>")
+    out
+}

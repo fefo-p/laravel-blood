@@ -1,0 +1,177 @@
+namespace laravel
+
+@derive(std.Json, Eq, Show)
+priv struct HttpTestPayload { name: str, count: u64 }
+
+@derive(std.Json, Copy)
+priv struct HttpTestEmpty {}
+
+@derive(std.Json, Eq, Show)
+priv struct HttpTestNote { id: u64, text: str }
+
+test "method parses names case-insensitively and formats wire names" {
+    assert Method.parse("get") is .Some(.Get)
+    assert Method.parse("PATCH") is .Some(.Patch)
+    assert Method.parse("delete") is .Some(.Delete)
+    assert Method.parse("bogus") is .None
+    assert Method.Post.as_str() == "POST"
+    assert Method.Any.as_str() == "ANY"
+    assert Method.allows_body(.Post) && !Method.allows_body(.Get)
+    assert Method.from_http(http.Method.Options) is .Options
+}
+
+test "request parses target, query, headers, cookies, and bearer tokens" {
+    let r: Request = Request.new(.Get, "/posts?page=2&tag=rust%20lang&empty=")
+        .with_header("X-Trace-Id", "abc")
+        .with_header("Cookie", "sid=abc123; theme=dark")
+        .with_bearer("token-42")
+    assert r.path == "/posts"
+    assert r.method is .Get
+    assert r.query("page") == .Some("2")
+    assert r.query("tag") == .Some("rust lang")
+    assert r.query("empty") == .Some("")
+    assert r.query("missing") is .None
+    assert r.header("x-trace-id") == .Some("abc")
+    assert r.cookie("sid") == .Some("abc123")
+    assert r.cookie("theme") == .Some("dark")
+    assert r.bearer() == .Some("token-42")
+    assert r.input_value("page") == .Some("2")
+    assert !r.wants_json()
+}
+
+test "request parses JSON bodies, including nested objects, and decodes typed JSON" {
+    let r: Request = Request.post("/users")
+        .with_json(r#"{"name":"Ada Lovelace","age":36,"active":true,"address":{"city":"London"},"tags":["a","b"],"note":null}"#)
+    let input: Input = r.input()
+    assert input.string("name") == .Some("Ada Lovelace")
+    assert input.u64("age") == .Some(36)
+    assert input.bool("active", false)
+    assert input.string("address.city") == .Some("London")
+    assert input.string("tags") is .None
+    assert input.string("note") is .None
+    assert r.is_json() && r.wants_json()
+}
+
+test "request parses form bodies and query merging prefers body values" {
+    let r: Request = Request.post("/search?q=old&page=1")
+        .with_form("q=new+term&limit=10")
+    assert r.query("q") == .Some("old")
+    assert r.body_param("q") == .Some("new term")
+    assert r.input_value("q") == .Some("new term")
+    assert r.input_value("page") == .Some("1")
+    assert r.input().u64("limit") == .Some(10)
+    assert r.query_input().u64("page") == .Some(1)
+    assert r.body_input().u64("limit") == .Some(10)
+}
+
+test "setting Content-Type after a raw body reparses structured input" {
+    let raw: Vec<u8> = std.bytes.of_str(r#"{"name":"Ada","age":36}"#)
+    let r: Request = Request.post("/users").with_body(move raw).with_header("Content-Type", "application/json")
+    assert r.body_param("name") == .Some("Ada")
+    assert r.body_input().u64("age") == .Some(36)
+    assert r.is_json()
+}
+
+test "typed JSON extraction uses std.Json derives" {
+    let r: Request = Request.post("/x").with_json(r#"{"name":"ink","count":3}"#)
+    let p: HttpTestPayload = r.json<HttpTestPayload>()?
+    assert p == HttpTestPayload { name: "ink", count: 3 }
+}
+
+test "input bag updates, merges, and removes fields" {
+    let bag: Input = Input.new()
+    bag.set("a", "1")
+    bag.set("b", "2")
+    bag.set("a", "3")
+    bag.add("b", "ignored")
+    assert bag.len() == 2
+    assert bag.string("a") == .Some("3")
+    let other: Input = Input.from_pairs([("b", "20"), ("c", "30")])
+    bag.merge(other)
+    assert bag.string("b") == .Some("20")
+    assert bag.remove("a") == .Some("3")
+    assert bag.has("a") == false
+    assert bag.keys() == ["b", "c"]
+}
+
+test "response constructors set status, content type, and bodies" {
+    let ok: Response = Response.text(200, "hello")
+    assert ok.status == 200
+    assert ok.header("content-type") == .Some("text/plain; charset=utf-8")
+    assert ok.text_body() == .Some("hello")
+    let page: Response = Response.html(201, "<h1>Hi</h1>")
+    assert page.header("Content-Type") == .Some("text/html; charset=utf-8")
+    let no: Response = Response.no_content()
+    assert no.status == 204 && no.body.len() == 0
+    let redirect: Response = Response.redirect("/login")
+    assert redirect.status == 302
+    assert redirect.header("Location") == .Some("/login")
+}
+
+test "response headers replace or append and reject CRLF injection" {
+    let r: Response = Response.text(200, "ok")
+        .with_header("X-One", "a")
+        .with_header("X-One", "b")
+        .with_added_header("Vary", "Origin")
+        .with_added_header("Vary", "Accept")
+        .with_header("X-Bad\r\nInjected", "x")
+        .with_header("X-Bad", "x\r\ny")
+    assert r.header("x-one") == .Some("b")
+    assert r.header_values("Vary") == ["Origin", "Accept"]
+    assert r.header("X-Bad") is .None
+    assert r.header("X-Bad\r\nInjected") is .None
+}
+
+test "cookies serialize with safe defaults and attach as Set-Cookie lines" {
+    let c: Cookie = Cookie.new("sid", "abc123").max_age(3600).secure()
+    let header: str = c.to_header() ?? ""
+    assert header.contains("sid=abc123")
+    assert header.contains("Max-Age=3600")
+    assert header.contains("Path=/")
+    assert header.contains("HttpOnly")
+    assert header.contains("Secure")
+    assert header.contains("SameSite=Lax")
+    assert Cookie.new("bad;name", "x").to_header() is .None
+    assert Cookie.new("sid", "bad;value").to_header() is .None
+    let r: Response = Response.text(200, "ok")
+        .with_cookie(Cookie.new("a", "1"))
+        .with_cookie(Cookie.new("b", "2"))
+    assert r.header_values("Set-Cookie").len() == 2
+}
+
+test "response JSON encodes derived values and converts to http.Response" {
+    let r: Response = Response.json(201, HttpTestNote { id: 7, text: "milk" })
+    let back: HttpTestNote = r.json_body<HttpTestNote>()?
+    assert back == HttpTestNote { id: 7, text: "milk" }
+    let wire: http.Response = r.to_http()
+    assert wire.status == 201
+    assert wire.content_type == "application/json"
+    let wire2: http.Response = Response.text(200, "hi")
+        .with_header("X-Test", "yes")
+        .with_cookie(Cookie.new("sid", "abc"))
+        .to_http()
+    assert wire2.status == 200
+    assert wire2.header("x-test") == .Some("yes")
+    assert wire2.headers.contains("Set-Cookie: sid=abc")
+}
+
+test "HTML escaping covers the five dangerous characters" {
+    assert escape_html(r#"<a href="x">Tom & 'Jerry'</a>"#) == "&lt;a href=&quot;x&quot;&gt;Tom &amp; &#39;Jerry&#39;&lt;/a&gt;"
+}
+
+test "normalize_path collapses duplicate and trailing slashes" {
+    assert normalize_path("") == "/"
+    assert normalize_path("/") == "/"
+    assert normalize_path("/posts/") == "/posts"
+    assert normalize_path("posts//new/") == "/posts/new"
+    assert normalize_path("//a///b") == "/a/b"
+}
+
+test "escaping and path normalization preserve multi-byte UTF-8" {
+    assert escape_html("café <b> & naïve") == "café &lt;b&gt; &amp; naïve"
+    assert normalize_path("café//naïve/") == "/café/naïve"
+    assert normalize_path("/").len() == 1
+    let r: Request = Request.new(.Get, "/caf%C3%A9?q=na%C3%AFve")
+    assert r.path == "/caf%C3%A9"
+    assert r.query("q") == .Some("naïve")
+}

@@ -1,0 +1,268 @@
+namespace laravel
+
+@derive(std.Json, Eq, Show)
+priv struct ApEcho { pub message: str, pub len: u64 }
+
+priv struct ApCounter {
+    pub hits: std.sync.Shared<std.sync.Mutex<u64>>,
+}
+
+priv fn ap_hello(req: Request, _state: ()) -> Response {
+    let name: str = req.query("name") ?? "world"
+    let body: str = "Hello, $name!"
+    Response.text(200, body)
+}
+
+priv fn ap_echo(req: Request, _state: ()) -> Response {
+    let text: str = req.body_text() ?? ""
+    let n: u64 = text.len()
+    Response.json(201, ApEcho { message: text, len: n })
+}
+
+priv fn ap_plain_echo(req: Request, _state: ()) -> Response {
+    let text: str = req.body_text() ?? ""
+    let body: str = "echo:$text"
+    Response.text(200, body)
+}
+
+priv fn ap_protected(req: Request, _state: ()) -> Response {
+    Response.text(200, "secret").with_header("X-Order", "H")
+}
+
+priv fn ap_hit(_req: Request, state: ApCounter) -> Response {
+    let n: u64 = std.sync.Shared.with_mutex<u64, u64>(state.hits, |mut count: u64| -> u64 {
+        count += 1
+        count
+    })
+    let body: str = "hits=$n"
+    Response.text(200, body)
+}
+
+priv fn ap_before_global(move req: Request) -> Option<Response> {
+    if req.header("X-Token") == .Some("ok") {
+        .None
+    } else {
+        .Some(Response.text(401, "token required"))
+    }
+}
+
+priv fn ap_before_route(move req: Request) -> Option<Response> {
+    if req.header("X-Route") == .Some("ok") {
+        .None
+    } else {
+        .Some(Response.text(403, "route denied"))
+    }
+}
+
+priv fn ap_after_global(move _req: Request, move res: Response) -> Response {
+    append_order(res, "G")
+}
+
+priv fn ap_after_route(move _req: Request, move res: Response) -> Response {
+    append_order(res, "R")
+}
+
+priv fn append_order(move res: Response, piece: str) -> Response {
+    let existing: str = res.header("X-Order") ?? ""
+    let next: str = if existing.len() == 0 {
+        piece.clone()
+    } else {
+        "$existing-$piece"
+    }
+    res.with_header("X-Order", next)
+}
+
+priv fn ap_protected_app() -> Application<()> {
+    let app: Application<()> = Application.new()
+    app.middleware(Middleware.Before(ap_before_global))
+    app.middleware(Middleware.After(ap_after_global))
+    app.with(Middleware.Before(ap_before_route), |mut r: Router<()>| {
+        r.with(Middleware.After(ap_after_route), |mut s: Router<()>| {
+            s.get("/protected", ap_protected)
+        })
+    })
+    app
+}
+
+test "application dispatches handlers with query values and route parameters" {
+    let app: Application<()> = Application.new()
+    app.get("/hello", ap_hello)
+    app.get("/users/{id}", ap_user_route)
+    let res: Response = app.handle(Request.get("/hello?name=Ada"), ())
+    assert res.status == 200 && res.text_body() == .Some("Hello, Ada!")
+    let who: Response = app.handle(Request.get("/users/42"), ())
+    assert who.status == 200 && who.text_body() == .Some("user:42")
+}
+
+priv fn ap_user_route(req: Request, _state: ()) -> Response {
+    let id: str = req.param("id") ?? "?"
+    let body: str = "user:$id"
+    Response.text(200, body)
+}
+
+test "application returns text and JSON errors with Allow for 405 and 204 for OPTIONS" {
+    let app: Application<()> = Application.new()
+    app.get("/hello", ap_hello)
+    app.post("/echo", ap_echo)
+
+    let missing: Response = app.handle(Request.get("/missing"), ())
+    assert missing.status == 404
+    assert missing.text_body() == .Some("Not Found\n")
+
+    let missing_json: Response = app.handle(Request.get("/missing").with_header("Accept", "application/json"), ())
+    assert missing_json.status == 404
+    let env: ErrorEnvelope = missing_json.json_body<ErrorEnvelope>()?
+    assert env == ErrorEnvelope { error: "Not Found", status: 404 }
+
+    let wrong: Response = app.handle(Request.delete("/hello"), ())
+    assert wrong.status == 405
+    assert wrong.header("Allow") == .Some("GET, HEAD, OPTIONS")
+    assert wrong.text_body() == .Some("Method Not Allowed\n")
+
+    let options: Response = app.handle(Request.new(.Options, "/hello"), ())
+    assert options.status == 204
+    assert options.header("Allow") == .Some("GET, HEAD, OPTIONS")
+
+    let head: Response = app.handle(Request.new(.Head, "/hello"), ())
+    assert head.status == 200 && head.text_body() == .Some("Hello, world!")
+}
+
+test "application passes a borrow of state to handlers" {
+    let state: ApCounter = ApCounter { hits: std.sync.Shared.new_mutex<u64>(0) }
+    let app: Application<ApCounter> = Application.new()
+    app.get("/hit", ap_hit)
+    let first: Response = app.handle(Request.get("/hit"), state)
+    let second: Response = app.handle(Request.get("/hit"), state)
+    assert first.text_body() == .Some("hits=1")
+    assert second.text_body() == .Some("hits=2")
+    std.sync.Shared.release_mutex(state.hits)
+}
+
+test "global and route middleware run as an onion and short-circuit in order" {
+    let app: Application<()> = ap_protected_app()
+    let ok: Response = app.handle(
+        Request.get("/protected").with_header("X-Token", "ok").with_header("X-Route", "ok"),
+        (),
+    )
+    assert ok.status == 200
+    assert ok.text_body() == .Some("secret")
+    assert ok.header("X-Order") == .Some("H-R-G")
+
+    let no_token: Response = app.handle(Request.get("/protected").with_header("X-Route", "ok"), ())
+    assert no_token.status == 401 && no_token.text_body() == .Some("token required")
+    assert no_token.header("X-Order") is .None
+
+    let no_route: Response = app.handle(Request.get("/protected").with_header("X-Token", "ok"), ())
+    assert no_route.status == 403 && no_route.text_body() == .Some("route denied")
+    assert no_route.header("X-Order") == .Some("G")
+}
+
+test "security headers apply to successful and not-found responses" {
+    let app: Application<()> = Application.new()
+    app.middleware(Middleware.SecurityHeaders)
+    app.get("/hello", ap_hello)
+    let ok: Response = app.handle(Request.get("/hello"), ())
+    assert ok.header("X-Content-Type-Options") == .Some("nosniff")
+    assert ok.header("X-Frame-Options") == .Some("DENY")
+    assert ok.header("Referrer-Policy") == .Some("strict-origin-when-cross-origin")
+    let missing: Response = app.handle(Request.get("/missing"), ())
+    assert missing.status == 404
+    assert missing.header("X-Content-Type-Options") == .Some("nosniff")
+}
+
+test "CORS middleware answers preflight and decorates normal responses" {
+    let app: Application<()> = Application.new()
+    app.middleware(Middleware.Cors(CorsConfig.permissive()))
+    app.get("/hello", ap_hello)
+    app.post("/echo", ap_plain_echo)
+
+    let preflight: Response = app.handle(
+        Request.new(.Options, "/echo")
+            .with_header("Origin", "https://spa.test")
+            .with_header("Access-Control-Request-Method", "POST")
+            .with_header("Access-Control-Request-Headers", "content-type"),
+        (),
+    )
+    assert preflight.status == 204
+    assert preflight.header("Access-Control-Allow-Origin") == .Some("*")
+    assert (preflight.header("Access-Control-Allow-Methods") ?? "").contains("POST")
+    assert (preflight.header("Access-Control-Allow-Headers") ?? "").contains("Content-Type")
+
+    let simple: Response = app.handle(Request.get("/hello").with_header("Origin", "https://spa.test"), ())
+    assert simple.status == 200
+    assert simple.header("Access-Control-Allow-Origin") == .Some("*")
+    assert simple.header("Vary") is .None
+
+    let same_origin: Response = app.handle(Request.get("/hello"), ())
+    assert same_origin.header("Access-Control-Allow-Origin") is .None
+
+    let missing: Response = app.handle(Request.get("/nope").with_header("Origin", "https://spa.test"), ())
+    assert missing.status == 404
+    assert missing.header("Access-Control-Allow-Origin") == .Some("*")
+}
+
+test "CORS allowlist reflects allowed origins with credentials and rejects others" {
+    let app: Application<()> = Application.new()
+    app.middleware(Middleware.Cors(CorsConfig.origins(["https://app.test"])))
+    app.get("/hello", ap_hello)
+    let allowed: Response = app.handle(Request.get("/hello").with_header("Origin", "https://app.test"), ())
+    assert allowed.header("Access-Control-Allow-Origin") == .Some("https://app.test")
+    assert allowed.header("Access-Control-Allow-Credentials") == .Some("true")
+    assert allowed.header("Vary") == .Some("Origin")
+    let denied: Response = app.handle(Request.get("/hello").with_header("Origin", "https://evil.test"), ())
+    assert denied.status == 200
+    assert denied.header("Access-Control-Allow-Origin") is .None
+}
+
+test "route table errors become 500 responses and debug reveals the message" {
+    let app: Application<()> = Application.new()
+    app.get("/a", ap_hello)
+    app.get("/a", ap_plain_echo)
+    let res: Response = app.handle(Request.get("/a"), ())
+    assert res.status == 500
+    assert res.text_body() == .Some("Internal Server Error\n")
+    let debug_app: Application<()> = app.clone().with_debug(true)
+    let debug_res: Response = debug_app.handle(Request.get("/a"), ())
+    assert debug_res.status == 500
+    assert (debug_res.text_body() ?? "").contains("duplicate route")
+}
+
+test "http.App layer serves the application through pkg/http without a socket" {
+    let app: Application<()> = Application.new()
+    app.get("/hello", ap_hello)
+    app.post("/echo", ap_echo)
+    app.middleware(Middleware.SecurityHeaders)
+    provide { Laravel(app.clone()) } {
+        let hello: http.Response = http.call(http.Method.Get, "/hello?name=Ada")
+        assert hello.status == 200
+        assert hello.body is http.Body.Text("Hello, Ada!")
+        assert hello.header("X-Content-Type-Options") == .Some("nosniff")
+
+        let payload: str = r#"{"message":"hi","len":2}"#
+        let post: http.Response = http.call(
+            http.Method.Post,
+            "/echo",
+            "Content-Type: application/json",
+            payload,
+        )
+        assert post.status == 201
+        let parsed: ApEcho = std.json.decode_bytes<ApEcho>(post.body.as_bytes())?
+        assert parsed.message == payload && parsed.len == payload.len()
+
+        let missing: http.Response = http.call(http.Method.Get, "/missing", "Accept: application/json")
+        assert missing.status == 404
+        let env: ErrorEnvelope = std.json.decode_bytes<ErrorEnvelope>(missing.body.as_bytes())?
+        assert env.status == 404
+
+        let wrong: http.Response = http.call(http.Method.Put, "/hello")
+        assert wrong.status == 405
+        assert wrong.header("allow") == .Some("GET, HEAD, OPTIONS")
+
+        let head: http.Response = http.call(http.Method.Head, "/hello")
+        assert head.status == 200
+
+        let options: http.Response = http.call(http.Method.Options, "/echo")
+        assert options.status == 204
+        assert options.header("allow") == .Some("POST, OPTIONS")
+    }
+}

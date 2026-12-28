@@ -1,0 +1,383 @@
+/// Typed SQL repositories behind the `sql.Db` service. A [[SqlRepository]] stores the static table
+/// metadata a model needs (`table`, `id_column`, write `columns`, a `values` encoder, and an
+/// `id_of` reader); the model itself only derives `sql.Row`. The same calls run unchanged against
+/// SQLite (`sql.sqlite.Memory` / `sql.sqlite.Open`), PostgreSQL (`sql.pg.Open` / `sql.pg.Pooled`),
+/// and MySQL-dialect `sql.Db` layers.
+///
+/// All values are bound parameters. Identifiers are quoted for the active dialect (double quotes
+/// on SQLite/PostgreSQL, backticks on MySQL) and come from trusted model configuration, never from
+/// request input. SQLite/PostgreSQL inserts and updates use `RETURNING`; MySQL runs the statement
+/// and reads the generated id with `SELECT LAST_INSERT_ID()` / re-selects the stored row.
+namespace laravel
+
+/// A table-backed repository for row type `T`.
+///
+/// `values(model)` returns bind values for `columns` in order (never the id column);
+/// `id_of(model)` reads the primary key. Inserts and updates use `RETURNING` to return the stored
+/// row, including server-generated ids.
+pub struct SqlRepository<T: sql.Row + std.Storable + std.Clone + Discard> {
+    pub table: str,
+    pub id_column: str,
+    pub columns: Vec<str>,
+    pub values: fn(T) -> Vec<sql.Val>,
+    pub id_of: fn(T) -> i64,
+}
+
+/// Creates a repository description. No database call is made until an operation runs.
+pub fn SqlRepository.new<T: sql.Row + std.Storable + std.Clone>(
+    table: str,
+    id_column: str,
+    columns: Vec<str>,
+    values: fn(T) -> Vec<sql.Val>,
+    id_of: fn(T) -> i64,
+) -> SqlRepository<T> {
+    SqlRepository {
+        table: table.clone(),
+        id_column: id_column.clone(),
+        columns: columns.clone(),
+        values,
+        id_of,
+    }
+}
+
+/// Inserts `model`, letting the database generate its id, and returns the stored row.
+pub fn SqlRepository.insert<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+    model: T,
+) -> T needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    let read_values: fn(T) -> Vec<sql.Val> = repo.values
+    let borrowed: Vec<sql.Val> = read_values(model)
+    let vals: Vec<sql.Val> = borrowed.clone()
+    if vals.len() != repo.columns.len() {
+        fail sql.Error.Usage
+    }
+    let dialect: sql.Dialect = sql.Db.dialect()
+    if dialect is .Mysql {
+        let statement: str = insert_sql(repo, dialect, false)
+        let _ = sql.exec(statement, vals.view_of())?
+        let new_id: i64 = sql.scalar<i64>("SELECT LAST_INSERT_ID()", [])?
+        let found: Option<T> = SqlRepository.find(repo, new_id)?
+        let .Some(row) = found else { fail sql.Error.NotFound }
+        return row
+    }
+    let statement: str = insert_sql(repo, dialect, true)
+    let created: T = sql.returning_one<T>(statement, vals.view_of())?
+    created
+}
+
+/// Inserts `model` with its existing primary key (`id_of(model)` must be non-zero) and returns the
+/// stored row. Useful for restores, imports, and explicit-id seeds; on PostgreSQL the identity
+/// sequence is not advanced, so mix explicit and generated ids carefully.
+pub fn SqlRepository.insert_with_id<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+    model: T,
+) -> T needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    let read_values: fn(T) -> Vec<sql.Val> = repo.values
+    let borrowed: Vec<sql.Val> = read_values(model)
+    let vals: Vec<sql.Val> = borrowed.clone()
+    if vals.len() != repo.columns.len() {
+        fail sql.Error.Usage
+    }
+    let read_id: fn(T) -> i64 = repo.id_of
+    let id: i64 = read_id(model)
+    let params: Vec<sql.Val> = [sql.int(id)]
+    for value in move vals {
+        params.push(value)
+    }
+    let dialect: sql.Dialect = sql.Db.dialect()
+    if dialect is .Mysql {
+        let statement: str = insert_with_id_sql(repo, dialect, false)
+        let _ = sql.exec(statement, params.view_of())?
+        let found: Option<T> = SqlRepository.find(repo, id)?
+        let .Some(row) = found else { fail sql.Error.NotFound }
+        return row
+    }
+    let statement: str = insert_with_id_sql(repo, dialect, true)
+    let created: T = sql.returning_one<T>(statement, params.view_of())?
+    created
+}
+
+/// Updates `model` when a row with its id exists; otherwise inserts it with that explicit id. A
+/// model whose id is zero is inserted with a database-generated id. Returns the stored row.
+pub fn SqlRepository.save<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+    model: T,
+) -> T needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    let read_id: fn(T) -> i64 = repo.id_of
+    let id: i64 = read_id(model)
+    if id == 0 {
+        let inserted: T = SqlRepository.insert(repo, model)?
+        return inserted
+    }
+    let updated: Option<T> = SqlRepository.update(repo, model)?
+    match updated {
+        .Some(row) => row,
+        .None => {
+            let inserted: T = SqlRepository.insert_with_id(repo, model)?
+            inserted
+        },
+    }
+}
+
+/// Updates the row whose primary key equals `id_of(model)` and returns the updated row, or `None`
+/// when no row has that id.
+pub fn SqlRepository.update<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+    model: T,
+) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    let read_values: fn(T) -> Vec<sql.Val> = repo.values
+    let borrowed: Vec<sql.Val> = read_values(model)
+    let vals: Vec<sql.Val> = borrowed.clone()
+    if vals.len() != repo.columns.len() {
+        fail sql.Error.Usage
+    }
+    let read_id: fn(T) -> i64 = repo.id_of
+    let id: i64 = read_id(model)
+    if repo.columns.len() == 0 {
+        let found: Option<T> = SqlRepository.find(repo, id)?
+        return found
+    }
+    let params: Vec<sql.Val> = vals.clone()
+    params.push(sql.int(id))
+    let dialect: sql.Dialect = sql.Db.dialect()
+    if dialect is .Mysql {
+        let statement: str = update_sql(repo, dialect, false)
+        let changed: i64 = sql.exec(statement, params.view_of())?
+        if changed == 0 { return .None }
+        let found: Option<T> = SqlRepository.find(repo, id)?
+        return found
+    }
+    let statement: str = update_sql(repo, dialect, true)
+    let updated: Option<T> = sql.returning_opt<T>(statement, params.view_of())?
+    updated
+}
+
+/// Finds a row by primary key.
+pub fn SqlRepository.find<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+    id: i64,
+) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let statement: str = "SELECT ${select_list(repo, dialect)} FROM ${quote_ident_for(dialect, repo.table)} WHERE ${quote_ident_for(dialect, repo.id_column)} = ? LIMIT 1"
+    let found: Option<T> = sql.query_opt<T>(statement, [sql.int(id)])?
+    found
+}
+
+/// Whether a row with primary key `id` exists.
+pub fn SqlRepository.exists<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+    id: i64,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let statement: str = "SELECT 1 FROM ${quote_ident_for(dialect, repo.table)} WHERE ${quote_ident_for(dialect, repo.id_column)} = ? LIMIT 1"
+    let found: Option<i64> = sql.scalar_opt<i64>(statement, [sql.int(id)])?
+    found is .Some(_)
+}
+
+/// First row ordered by primary key, or `None` for an empty table.
+pub fn SqlRepository.first<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let statement: str = "SELECT ${select_list(repo, dialect)} FROM ${quote_ident_for(dialect, repo.table)} ORDER BY ${quote_ident_for(dialect, repo.id_column)} ASC LIMIT 1"
+    let found: Option<T> = sql.query_opt<T>(statement, [])?
+    found
+}
+
+/// All rows ordered by primary key.
+pub fn SqlRepository.all<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+) -> Vec<T> needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let statement: str = "SELECT ${select_list(repo, dialect)} FROM ${quote_ident_for(dialect, repo.table)} ORDER BY ${quote_ident_for(dialect, repo.id_column)} ASC"
+    let rows: Vec<T> = sql.query_as<T>(statement, [])?
+    rows
+}
+
+/// Number of rows in the table.
+pub fn SqlRepository.count<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+) -> i64 needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let statement: str = "SELECT count(*) FROM ${quote_ident_for(dialect, repo.table)}"
+    let total: i64 = sql.scalar<i64>(statement, [])?
+    total
+}
+
+/// Deletes the row with primary key `id`; returns whether a row was removed.
+pub fn SqlRepository.delete<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+    id: i64,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let statement: str = "DELETE FROM ${quote_ident_for(dialect, repo.table)} WHERE ${quote_ident_for(dialect, repo.id_column)} = ?"
+    let changed: i64 = sql.exec(statement, [sql.int(id)])?
+    changed > 0
+}
+
+/// Returns all rows where `column = value`, ordered by primary key. `column` is quoted as an
+/// identifier and `value` is bound.
+pub fn SqlRepository.where_eq<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+    column: str,
+    value: sql.Val,
+) -> Vec<T> needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    if column.len() == 0 { fail sql.Error.Usage }
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let statement: str = "SELECT ${select_list(repo, dialect)} FROM ${quote_ident_for(dialect, repo.table)} WHERE ${quote_ident_for(dialect, column)} = ? ORDER BY ${quote_ident_for(dialect, repo.id_column)} ASC"
+    let rows: Vec<T> = sql.query_as<T>(statement, [value.clone()])?
+    rows
+}
+
+/// First row where `column = value`, ordered by primary key, or `None`.
+pub fn SqlRepository.find_by<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+    column: str,
+    value: sql.Val,
+) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    if column.len() == 0 { fail sql.Error.Usage }
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let statement: str = "SELECT ${select_list(repo, dialect)} FROM ${quote_ident_for(dialect, repo.table)} WHERE ${quote_ident_for(dialect, column)} = ? ORDER BY ${quote_ident_for(dialect, repo.id_column)} ASC LIMIT 1"
+    let found: Option<T> = sql.query_opt<T>(statement, [value.clone()])?
+    found
+}
+
+/// Deletes every row where `column = value` and returns the number removed.
+pub fn SqlRepository.delete_where<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+    column: str,
+    value: sql.Val,
+) -> i64 needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    if column.len() == 0 { fail sql.Error.Usage }
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let statement: str = "DELETE FROM ${quote_ident_for(dialect, repo.table)} WHERE ${quote_ident_for(dialect, column)} = ?"
+    let changed: i64 = sql.exec(statement, [value.clone()])?
+    changed
+}
+
+/// Returns a 1-based page of rows ordered by primary key, plus total and page metadata. `page`
+/// below 1 is treated as 1; `per_page == 0` returns no rows with `last_page == 0`.
+pub fn SqlRepository.paginate<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+    page: u64,
+    per_page: u64,
+) -> Page<T> needs { sql.Db } fails { sql.Error } {
+    require_config(repo)?
+    let total_i64: i64 = SqlRepository.count(repo)?
+    let total: u64 = total_i64.to_u64()
+    let last_page: u64 = if per_page == 0 {
+        0
+    } else if total == 0 {
+        1
+    } else {
+        (total + per_page - 1) / per_page
+    }
+    let current: u64 = if page < 1 { 1 } else { page }
+    let items: Vec<T> = []
+    let limit: u64 = std.i64.MAX.to_u64()
+    if per_page == 0 || current > last_page {
+        return Page { items, total, page: current, per_page, last_page }
+    }
+    if per_page > limit || current - 1 > limit / per_page {
+        fail sql.Error.Usage
+    }
+    let offset: u64 = (current - 1) * per_page
+    let dialect: sql.Dialect = sql.Db.dialect()
+    let statement: str = "SELECT ${select_list(repo, dialect)} FROM ${quote_ident_for(dialect, repo.table)} ORDER BY ${quote_ident_for(dialect, repo.id_column)} ASC LIMIT ? OFFSET ?"
+    let rows: Vec<T> = sql.query_as<T>(statement, [sql.int(per_page.to_i64()), sql.int(offset.to_i64())])?
+    Page { items: rows, total, page: current, per_page, last_page }
+}
+
+priv fn require_config<T: sql.Row + std.Storable + std.Clone>(
+    repo: SqlRepository<T>,
+) -> () fails { sql.Error } {
+    if repo.table.len() == 0 || repo.id_column.len() == 0 {
+        fail sql.Error.Usage
+    }
+    for column in repo.columns {
+        if column.len() == 0 {
+            fail sql.Error.Usage
+        }
+    }
+}
+
+priv fn select_list<T: sql.Row + std.Storable + std.Clone>(repo: SqlRepository<T>, dialect: sql.Dialect) -> str {
+    let out: str = quote_ident_for(dialect, repo.id_column)
+    for column in repo.columns {
+        out.push(", ")
+        out.push(quote_ident_for(dialect, column))
+    }
+    out
+}
+
+priv fn insert_sql<T: sql.Row + std.Storable + std.Clone>(repo: SqlRepository<T>, dialect: sql.Dialect, returning: bool) -> str {
+    let out: str = "INSERT INTO ${quote_ident_for(dialect, repo.table)}"
+    if repo.columns.len() == 0 {
+        out.push(" DEFAULT VALUES")
+    } else {
+        out.push(" (")
+        for i in 0..repo.columns.len() {
+            if i > 0 { out.push(", ") }
+            out.push(quote_ident_for(dialect, repo.columns[i]))
+        }
+        out.push(") VALUES (")
+        for i in 0..repo.columns.len() {
+            if i > 0 { out.push(", ") }
+            out.push("?")
+        }
+        out.push(")")
+    }
+    if returning {
+        out.push(" RETURNING ")
+        out.push(select_list(repo, dialect))
+    }
+    out
+}
+
+priv fn insert_with_id_sql<T: sql.Row + std.Storable + std.Clone>(repo: SqlRepository<T>, dialect: sql.Dialect, returning: bool) -> str {
+    let out: str = "INSERT INTO ${quote_ident_for(dialect, repo.table)} (${quote_ident_for(dialect, repo.id_column)}"
+    for column in repo.columns {
+        out.push(", ")
+        out.push(quote_ident_for(dialect, column))
+    }
+    out.push(") VALUES (?")
+    for _column in repo.columns {
+        out.push(", ?")
+    }
+    out.push(")")
+    if returning {
+        out.push(" RETURNING ")
+        out.push(select_list(repo, dialect))
+    }
+    out
+}
+
+priv fn update_sql<T: sql.Row + std.Storable + std.Clone>(repo: SqlRepository<T>, dialect: sql.Dialect, returning: bool) -> str {
+    let out: str = "UPDATE ${quote_ident_for(dialect, repo.table)} SET "
+    for i in 0..repo.columns.len() {
+        if i > 0 { out.push(", ") }
+        out.push(quote_ident_for(dialect, repo.columns[i]))
+        out.push(" = ?")
+    }
+    out.push(" WHERE ")
+    out.push(quote_ident_for(dialect, repo.id_column))
+    out.push(" = ?")
+    if returning {
+        out.push(" RETURNING ")
+        out.push(select_list(repo, dialect))
+    }
+    out
+}

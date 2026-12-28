@@ -1,0 +1,279 @@
+/// A small, dependency-free template engine for server-rendered HTML. It supports escaped
+/// interpolation (`{{ key }}`), raw interpolation (`{{{ key }}}`), comments (`{{! ... }}`),
+/// conditionals (`{{#if key}}...{{else}}...{{/if}}` and `{{#unless key}}...{{/unless}}`), partials
+/// (`{{> name }}`), named sections (`{{#section name}}...{{/section}}` captured for layouts as
+/// `section.name`), nested blocks, and layouts.
+///
+/// Brackets are deliberate: every value interpolated with `{{ }}` is HTML-escaped, and only
+/// triple-brace `{{{ }}}` output bypasses escaping.
+namespace laravel
+
+/// Renders `template` with values from `data`; `{{ key }}` output is HTML-escaped.
+pub fn View.render(template: str, data: Input) -> str {
+    render_with(template, data, [])
+}
+
+/// Renders `template` with `data` and named partial templates (`{{> name }}`). Partials render with
+/// the same data and can include other partials up to a nesting depth of 32.
+pub fn View.render_with(template: str, data: Input, partials: Vec<(str, str)>) -> str {
+    let out: str = std.text.with_capacity(template.len() + 32)
+    render_into_with(template, data, partials, 0, mut out)
+    out
+}
+
+/// Renders `template` and injects the result as `{{{ content }}}` in `layout`.
+pub fn View.render_layout(layout: str, template: str, data: Input) -> str {
+    render_layout_with(layout, template, data, [])
+}
+
+/// Partial-aware layout render: both `template` and `layout` may use `{{> name }}` partials.
+pub fn View.render_layout_with(layout: str, template: str, data: Input, partials: Vec<(str, str)>) -> str {
+    let content: str = render_with(template, data, partials)
+    let vars: Input = data.clone()
+    vars.set("content", content)
+    render_with(layout, vars, partials)
+}
+
+/// Renders `template` with named sections captured for `layout`. A section block
+/// `{{#section title}}...{{/section}}` is removed from the page body and its rendered content is
+/// exposed to `layout` as `section.title` (use `{{{ section.title }}}` for HTML).
+pub fn View.render_sections(layout: str, template: str, data: Input, partials: Vec<(str, str)>) -> str {
+    let sections: Map<str, str> = Map.new<str, str>()
+    let body_template: str = extract_sections(template, data, partials, mut sections)
+    let content: str = render_with(body_template, data, partials)
+    let vars: Input = data.clone()
+    vars.set("content", content)
+    for key in sections.keys_view() {
+        let value: str = sections.lookup(key) ?? ""
+        let name: str = "section.$key"
+        vars.set(name, value)
+    }
+    render_with(layout, vars, partials)
+}
+
+/// Whether a template value counts as truthy in `#if`: present, non-empty, and not `0`, `false`,
+/// `off`, `no`, or `null` (case-insensitive for words).
+pub fn truthy(value: Option<str>) -> bool {
+    let .Some(text) = value else { return false }
+    let v: str = text.trim()
+    if v.len() == 0 || v == "0" || v == "false" || v == "off" || v == "no" || v == "null" {
+        return false
+    }
+    true
+}
+
+@derive(Copy)
+priv struct BlockClose {
+    priv else_open: u64,
+    priv else_end: u64,
+    priv close_open: u64,
+    priv close_end: u64,
+    priv has_else: bool,
+}
+
+priv fn render_into_with(template: str, data: Input, partials: Vec<(str, str)>, depth: u64, mut out: str) {
+    let len: u64 = template.len()
+    let pos: u64 = 0
+    while pos < len {
+        let open: u64 = std.text.find_from(template, "{{", pos) ?? len
+        if open >= len {
+            out.push(template[pos..len])
+            return
+        }
+        if open > pos {
+            out.push(template[pos..open])
+        }
+        let triple: bool = open + 2 < len && template.byte(open + 2) == '{'
+        if triple {
+            let close3: u64 = std.text.find_from(template, "}}}", open + 3) ?? len
+            if close3 >= len {
+                out.push(template[open..len])
+                return
+            }
+            let raw_key: str = template[open + 3..close3].trim().clone()
+            let value: str = data.get(raw_key) ?? ""
+            out.push(value)
+            pos = close3 + 3
+            continue
+        }
+        let close: u64 = std.text.find_from(template, "}}", open + 2) ?? len
+        if close >= len {
+            out.push(template[open..len])
+            return
+        }
+        let inner: str = template[open + 2..close].trim().clone()
+        let after: u64 = close + 2
+        if inner.starts_with("#if ") || inner.starts_with("#unless ") {
+            let negate: bool = inner.starts_with("#unless ")
+            let kind: str = if negate { "unless" } else { "if" }
+            let key_start: u64 = if negate { 8 } else { 4 }
+            let key: str = inner[key_start..].trim().clone()
+            match find_conditional_close(template, after, kind) {
+                .Some(block) => {
+                    let truth: bool = truthy(data.get(key))
+                    let take_true: bool = if negate { !truth } else { truth }
+                    if take_true {
+                        let true_end: u64 = if block.has_else { block.else_open } else { block.close_open }
+                        render_into_with(template[after..true_end], data, partials, depth, mut out)
+                    } else if block.has_else {
+                        render_into_with(template[block.else_end..block.close_open], data, partials, depth, mut out)
+                    }
+                    pos = block.close_end
+                },
+                .None => {
+                    pos = after
+                },
+            }
+            continue
+        }
+        if inner.starts_with(">") {
+            let name: str = inner[1..].trim().clone()
+            if depth < 32 {
+                match find_partial(partials, name) {
+                    .Some(partial) => render_into_with(partial, data, partials, depth + 1, mut out),
+                    .None => (),
+                }
+            }
+            pos = after
+            continue
+        }
+        if inner.starts_with("!") {
+            pos = after
+            continue
+        }
+        if inner.len() == 0 || inner.starts_with("#") || inner.starts_with("/") || inner == "else" {
+            pos = after
+            continue
+        }
+        let value_str: str = data.get(inner) ?? ""
+        let escaped: str = escape_html(value_str)
+        out.push(escaped)
+        pos = after
+    }
+}
+
+priv fn find_conditional_close(template: str, from: u64, kind: str) -> Option<BlockClose> {
+    let len: u64 = template.len()
+    let pos: u64 = from
+    let depth: u64 = 1
+    let has_else: bool = false
+    let else_open: u64 = 0
+    let else_end: u64 = 0
+    while pos < len {
+        let open: u64 = std.text.find_from(template, "{{", pos) ?? return .None
+        let close: u64 = std.text.find_from(template, "}}", open + 2) ?? return .None
+        let after: u64 = close + 2
+        let tag: str = template[open + 2..close].trim().clone()
+        if tag.starts_with("#if ") || tag.starts_with("#unless ") {
+            depth += 1
+        } else if tag.starts_with("/") {
+            if depth == 1 {
+                let wanted: str = "/$kind"
+                if tag == wanted {
+                    return .Some(BlockClose {
+                        else_open,
+                        else_end,
+                        close_open: open,
+                        close_end: after,
+                        has_else,
+                    })
+                }
+                return .None
+            }
+            depth -= 1
+        } else if tag == "else" && depth == 1 && !has_else {
+            has_else = true
+            else_open = open
+            else_end = after
+        }
+        pos = after
+    }
+    .None
+}
+
+priv fn find_partial(partials: Vec<(str, str)>, name: str) -> Option<str> {
+    for (key, template) in partials {
+        if key == name {
+            return .Some(template.clone())
+        }
+    }
+    .None
+}
+
+priv fn find_section_close(template: str, from: u64) -> Option<BlockClose> {
+    let len: u64 = template.len()
+    let pos: u64 = from
+    let depth: u64 = 1
+    while pos < len {
+        let open: u64 = std.text.find_from(template, "{{", pos) ?? return .None
+        let close: u64 = std.text.find_from(template, "}}", open + 2) ?? return .None
+        let after: u64 = close + 2
+        let tag: str = template[open + 2..close].trim().clone()
+        if tag.starts_with("#section ") {
+            depth += 1
+        } else if tag == "/section" {
+            if depth == 1 {
+                return .Some(BlockClose {
+                    else_open: 0,
+                    else_end: 0,
+                    close_open: open,
+                    close_end: after,
+                    has_else: false,
+                })
+            }
+            depth -= 1
+        }
+        pos = after
+    }
+    .None
+}
+
+priv fn extract_sections(
+    template: str,
+    data: Input,
+    partials: Vec<(str, str)>,
+    mut sections: Map<str, str>,
+) -> str {
+    let out: str = std.text.with_capacity(template.len())
+    let len: u64 = template.len()
+    let pos: u64 = 0
+    while pos < len {
+        let open: u64 = std.text.find_from(template, "{{", pos) ?? len
+        if open >= len {
+            out.push(template[pos..len])
+            return out
+        }
+        let close: u64 = std.text.find_from(template, "}}", open + 2) ?? len
+        if close >= len {
+            out.push(template[pos..len])
+            return out
+        }
+        let after: u64 = close + 2
+        let inner: str = template[open + 2..close].trim().clone()
+        if inner.starts_with("#section ") {
+            if open > pos {
+                out.push(template[pos..open])
+            }
+            let name: str = inner[9..].trim().clone()
+            match find_section_close(template, after) {
+                .Some(block) => {
+                    let rendered: str = View.render_with(
+                        template[after..block.close_open].clone(),
+                        data,
+                        partials,
+                    )
+                    sections.insert(name, rendered)
+                    pos = block.close_end
+                },
+                .None => {
+                    out.push(template[open..after])
+                    pos = after
+                },
+            }
+            continue
+        }
+        out.push(template[pos..after])
+        pos = after
+    }
+    out
+}

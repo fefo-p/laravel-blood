@@ -1,0 +1,712 @@
+/// Expressive routing for Laravel Bloodline: static and `{parameter}` segments, optional `{name?}`
+/// segments, terminal `*wildcard` captures, groups, scoped middleware, named routes, and reverse
+/// URL generation. Handlers receive the request and a borrow of application state `S`.
+namespace laravel
+
+/// How a route produces its response. `Function` routes are pure `fn(Request, S) -> Response`
+/// handlers; `Action` routes name an action id that the application's `Actions` layer dispatches
+/// with `needs` services such as `sql.Db`.
+pub enum RouteHandler<S> {
+    Function(fn(Request, S) -> Response),
+    Action(u32),
+    Redirect { location: str, status: u16 },
+}
+
+/// Action ids used by [[Router.resource]] to build RESTful routes. Zero values are skipped, so an
+/// app can implement only the actions it needs (for example index/show/store/destroy).
+@derive(Copy, Eq, Show)
+pub struct ResourceActions {
+    pub index: u32 = 0,
+    pub create: u32 = 0,
+    pub store: u32 = 0,
+    pub show: u32 = 0,
+    pub edit: u32 = 0,
+    pub update: u32 = 0,
+    pub destroy: u32 = 0,
+}
+
+/// One registered endpoint. Function handlers stay statically dispatched while still receiving
+/// shared application state; action handlers are dispatched through `Application.dispatch`.
+pub struct Route<S> {
+    pub method: Method,
+    pub path: str,
+    pub name: str,
+    pub handler: RouteHandler<S>,
+    pub middleware: Vec<Middleware>,
+}
+
+/// The result of matching a method and path against a [[Router]].
+pub struct MatchOutcome {
+    /// Index of the handler to run, or `None` for 404, 405, and automatic OPTIONS answers.
+    pub route_index: Option<u64>,
+    /// `200` (handler), `204` (automatic OPTIONS), `404`, or `405`.
+    pub status: u16,
+    /// Methods permitted for the matched path, in canonical order (for `Allow`).
+    pub allowed: Vec<Method>,
+    /// Captured and percent-decoded path parameters.
+    pub params: Map<str, str>,
+}
+
+/// A route table plus the active group prefix, route-name prefix, and scoped middleware stack.
+pub struct Router<S> {
+    pub routes: Vec<Route<S>>,
+    priv prefix: str = "",
+    priv name_prefix: str = "",
+    priv scoped_middleware: Vec<Middleware> = [],
+    priv error: Option<str> = .None,
+    priv last_index: Option<u64> = .None,
+}
+
+/// Creates an empty router.
+pub fn Router.new<S: ?Discard>() -> Router<S> {
+    Router { routes: [] }
+}
+
+/// First route-table conflict or malformed pattern, or `None` when the table is valid.
+pub fn Router.error<S: ?Discard>(r: Router<S>) -> Option<str> {
+    match r.error {
+        .Some(msg) => .Some(msg.clone()),
+        .None => .None,
+    }
+}
+
+/// Registers a route for `method` at `path` with `handler`. A leading group prefix and any active
+/// scoped middleware are applied automatically.
+pub fn Router.add<S: ?Discard>(
+    mut r: Router<S>,
+    method: Method,
+    path: str,
+    handler: fn(Request, S) -> Response,
+) {
+    register_route(mut r, method, path, RouteHandler.Function(handler))
+}
+
+/// Registers an action route for `method` at `path`. Dispatch it with `Application.dispatch`
+/// and an `Actions` layer implementation.
+pub fn Router.add_action<S: ?Discard>(mut r: Router<S>, method: Method, path: str, action: u32) {
+    register_route(mut r, method, path, RouteHandler.Action(action))
+}
+
+priv fn register_route<S: ?Discard>(mut r: Router<S>, method: Method, path: str, handler: RouteHandler<S>) {
+    let full: str = join_route_path(r.prefix, path)
+    if r.error is .Some(_) { return }
+    if validate_pattern(full) is .Some(reason) {
+        r.error = .Some("invalid route `$full`: $reason")
+        return
+    }
+    let shape: str = pattern_shape(full)
+    for existing in r.routes {
+        if existing.method == method && pattern_shape(existing.path) == shape {
+            let method_name: str = method.as_str()
+            r.error = .Some("duplicate route: $method_name $full")
+            return
+        }
+    }
+    r.routes.push(Route {
+        method,
+        path: full.clone(),
+        name: "",
+        handler: handler.clone(),
+        middleware: r.scoped_middleware.clone(),
+    })
+    r.last_index = .Some(r.routes.len() - 1)
+}
+
+/// Registers a `302 Found` redirect route to `location`.
+pub fn Router.redirect<S: ?Discard>(mut r: Router<S>, path: str, location: str) {
+    register_route(mut r, .Get, path, RouteHandler.Redirect { location: location.clone(), status: 302 })
+}
+
+/// Registers a `301 Moved Permanently` redirect route to `location`.
+pub fn Router.redirect_permanent<S: ?Discard>(mut r: Router<S>, path: str, location: str) {
+    register_route(mut r, .Get, path, RouteHandler.Redirect { location: location.clone(), status: 301 })
+}
+
+/// Registers RESTful action routes for `path` using the non-zero ids in `actions`. The parameter
+/// name is `{id}` and route names are prefixed with the last path segment (`posts.index`,
+/// `posts.create`, `posts.store`, `posts.show`, `posts.edit`, `posts.update`, `posts.destroy`).
+pub fn Router.resource<S: ?Discard>(mut r: Router<S>, path: str, actions: ResourceActions) {
+    let base: str = resource_name(path)
+    let prefix: str = "${base}."
+    r.group(path, |mut g: Router<S>| {
+        g.name_group(prefix.clone(), |mut n: Router<S>| {
+            if actions.index != 0 {
+                n.get_action("/", actions.index)
+                n.name("index")
+            }
+            if actions.create != 0 {
+                n.get_action("/create", actions.create)
+                n.name("create")
+            }
+            if actions.store != 0 {
+                n.post_action("/", actions.store)
+                n.name("store")
+            }
+            if actions.show != 0 {
+                n.get_action("/{id}", actions.show)
+                n.name("show")
+            }
+            if actions.edit != 0 {
+                n.get_action("/{id}/edit", actions.edit)
+                n.name("edit")
+            }
+            if actions.update != 0 {
+                n.patch_action("/{id}", actions.update)
+                n.name("update")
+                n.put_action("/{id}", actions.update)
+                n.name("update")
+            }
+            if actions.destroy != 0 {
+                n.delete_action("/{id}", actions.destroy)
+                n.name("destroy")
+            }
+        })
+    })
+}
+
+priv fn resource_name(path: str) -> str {
+    let segs: Vec<str> = split_segments(path)
+    if segs.len() == 0 { return "resource" }
+    segs[segs.len() - 1].clone()
+}
+
+/// Registers a `GET` route.
+pub fn Router.get<S: ?Discard>(mut r: Router<S>, path: str, handler: fn(Request, S) -> Response) {
+    r.add(.Get, path, handler)
+}
+
+/// Registers a `POST` route.
+pub fn Router.post<S: ?Discard>(mut r: Router<S>, path: str, handler: fn(Request, S) -> Response) {
+    r.add(.Post, path, handler)
+}
+
+/// Registers a `PUT` route.
+pub fn Router.put<S: ?Discard>(mut r: Router<S>, path: str, handler: fn(Request, S) -> Response) {
+    r.add(.Put, path, handler)
+}
+
+/// Registers a `PATCH` route.
+pub fn Router.patch<S: ?Discard>(mut r: Router<S>, path: str, handler: fn(Request, S) -> Response) {
+    r.add(.Patch, path, handler)
+}
+
+/// Registers a `DELETE` route.
+pub fn Router.delete<S: ?Discard>(mut r: Router<S>, path: str, handler: fn(Request, S) -> Response) {
+    r.add(.Delete, path, handler)
+}
+
+/// Registers an `OPTIONS` route.
+pub fn Router.options<S: ?Discard>(mut r: Router<S>, path: str, handler: fn(Request, S) -> Response) {
+    r.add(.Options, path, handler)
+}
+
+/// Registers a `HEAD` route. Without one, a `HEAD` request falls back to the matching `GET` route.
+pub fn Router.head<S: ?Discard>(mut r: Router<S>, path: str, handler: fn(Request, S) -> Response) {
+    r.add(.Head, path, handler)
+}
+
+/// Registers a route answering every HTTP method.
+pub fn Router.any<S: ?Discard>(mut r: Router<S>, path: str, handler: fn(Request, S) -> Response) {
+    r.add(.Any, path, handler)
+}
+
+/// Registers a `GET` action route.
+pub fn Router.get_action<S: ?Discard>(mut r: Router<S>, path: str, action: u32) {
+    r.add_action(.Get, path, action)
+}
+
+/// Registers a `POST` action route.
+pub fn Router.post_action<S: ?Discard>(mut r: Router<S>, path: str, action: u32) {
+    r.add_action(.Post, path, action)
+}
+
+/// Registers a `PUT` action route.
+pub fn Router.put_action<S: ?Discard>(mut r: Router<S>, path: str, action: u32) {
+    r.add_action(.Put, path, action)
+}
+
+/// Registers a `PATCH` action route.
+pub fn Router.patch_action<S: ?Discard>(mut r: Router<S>, path: str, action: u32) {
+    r.add_action(.Patch, path, action)
+}
+
+/// Registers a `DELETE` action route.
+pub fn Router.delete_action<S: ?Discard>(mut r: Router<S>, path: str, action: u32) {
+    r.add_action(.Delete, path, action)
+}
+
+/// Registers an `OPTIONS` action route.
+pub fn Router.options_action<S: ?Discard>(mut r: Router<S>, path: str, action: u32) {
+    r.add_action(.Options, path, action)
+}
+
+/// Registers a `HEAD` action route.
+pub fn Router.head_action<S: ?Discard>(mut r: Router<S>, path: str, action: u32) {
+    r.add_action(.Head, path, action)
+}
+
+/// Registers an action route answering every HTTP method.
+pub fn Router.any_action<S: ?Discard>(mut r: Router<S>, path: str, action: u32) {
+    r.add_action(.Any, path, action)
+}
+
+/// Assigns `name` to the most recently registered route. Names are used by [[Router.url]].
+pub fn Router.name<S: ?Discard>(mut r: Router<S>, name: str) {
+    let .Some(index) = r.last_index else {
+        r.error = .Some("name() called before any route was registered")
+        return
+    }
+    let full_name: str = "${r.name_prefix}$name"
+    r.routes[index].name = full_name
+}
+
+/// Registers routes inside a path prefix, for example `r.group("/api", |mut g| { ... })`.
+pub fn Router.group<S: ?Discard>(mut r: Router<S>, prefix: str, body: (mut Router<S>) -> ()) {
+    let saved_prefix: str = r.prefix.clone()
+    let saved_name: str = r.name_prefix.clone()
+    r.prefix = join_route_path(saved_prefix, prefix)
+    if r.prefix == "/" { r.prefix = "" }
+    body(mut r)
+    r.prefix = saved_prefix
+    r.name_prefix = saved_name
+}
+
+/// Registers routes whose names share `prefix` (`r.name_group("admin.", |mut g| { ... })`).
+pub fn Router.name_group<S: ?Discard>(mut r: Router<S>, prefix: str, body: (mut Router<S>) -> ()) {
+    let saved: str = r.name_prefix.clone()
+    let next: str = "${r.name_prefix}$prefix"
+    r.name_prefix = next
+    body(mut r)
+    r.name_prefix = saved
+}
+
+/// Registers routes with `mw` attached (`r.with(Middleware.SecurityHeaders, |mut g| { ... })`).
+/// Scoped middleware may be nested; the outermost `with` runs first on the way in and last on the
+/// way out.
+pub fn Router.with<S: ?Discard>(mut r: Router<S>, mw: Middleware, body: (mut Router<S>) -> ()) {
+    r.with_many([mw.clone()], body)
+}
+
+/// Registers routes with several scoped middleware stages (used by named middleware groups).
+pub fn Router.with_many<S: ?Discard>(mut r: Router<S>, middleware: Vec<Middleware>, body: (mut Router<S>) -> ()) {
+    let saved_len: u64 = r.scoped_middleware.len()
+    for mw in middleware {
+        r.scoped_middleware.push(mw.clone())
+    }
+    body(mut r)
+    r.scoped_middleware.truncate(saved_len)
+}
+
+/// Registers routes under a prefix while saving and restoring any prior group state automatically.
+pub fn Router.scope<S: ?Discard>(
+    mut r: Router<S>,
+    prefix: str,
+    name_prefix: str,
+    body: (mut Router<S>) -> (),
+) {
+    let saved_prefix: str = r.prefix.clone()
+    let saved_name: str = r.name_prefix.clone()
+    r.prefix = join_route_path(saved_prefix, prefix)
+    if r.prefix == "/" { r.prefix = "" }
+    let next_name: str = "${saved_name}$name_prefix"
+    r.name_prefix = next_name
+    body(mut r)
+    r.prefix = saved_prefix
+    r.name_prefix = saved_name
+}
+
+/// Matches `method` and `path` against `r` following Laravel-style precedence: static segments
+/// beat `{parameters}`, which beat optional and wildcard segments, left to right.
+pub fn Router.resolve<S: ?Discard>(r: Router<S>, method: Method, path: str) -> MatchOutcome {
+    let norm_path: str = normalize_path(path)
+    let best_exact: Option<RouteCandidate> = .None
+    let best_head: Option<RouteCandidate> = .None
+    let allowed: Vec<Method> = []
+    for i in 0..r.routes.len() {
+        let route = r.routes[i]
+        let matched: Option<MatchedPath> = match_path(route.path, norm_path)
+        let .Some(hit) = matched else { continue }
+        record_allowed(mut allowed, route.method)
+        let exact: bool = route.method == method || route.method is .Any
+        if exact {
+            let cand: RouteCandidate = RouteCandidate { index: i, types: hit.types.clone(), params: hit.params.clone() }
+            if better_candidate(cand, best_exact) {
+                best_exact = .Some(cand)
+            }
+        } else if method is .Head && route.method is .Get {
+            let cand: RouteCandidate = RouteCandidate { index: i, types: hit.types.clone(), params: hit.params.clone() }
+            if better_candidate(cand, best_head) {
+                best_head = .Some(cand)
+            }
+        }
+    }
+    if best_exact is .Some(cand) {
+        return MatchOutcome {
+            route_index: .Some(cand.index),
+            status: 200,
+            allowed,
+            params: cand.params.clone(),
+        }
+    }
+    if method is .Head && best_head is .Some(cand) {
+        return MatchOutcome {
+            route_index: .Some(cand.index),
+            status: 200,
+            allowed,
+            params: cand.params.clone(),
+        }
+    }
+    if allowed.len() == 0 {
+        return MatchOutcome { route_index: .None, status: 404, allowed, params: Map.new<str, str>() }
+    }
+    ensure_allowed(mut allowed, .Options)
+    if method is .Options {
+        return MatchOutcome { route_index: .None, status: 204, allowed, params: Map.new<str, str>() }
+    }
+    MatchOutcome { route_index: .None, status: 405, allowed, params: Map.new<str, str>() }
+}
+
+/// Generates a URL for the route named `name`. Required `{parameters}` must be supplied, optional
+/// `{name?}` segments are omitted when absent, `*wildcards` encode each path segment, and unused
+/// parameters become form-encoded query fields. Returns `None` when the name is unknown or a
+/// required parameter is missing.
+pub fn Router.url<S: ?Discard>(r: Router<S>, name: str, params: Vec<(str, str)>) -> Option<str> {
+    let found: Option<u64> = .None
+    let i: u64 = r.routes.len()
+    while i > 0 {
+        i -= 1
+        if r.routes[i].name == name {
+            found = .Some(i)
+            break
+        }
+    }
+    let .Some(index) = found else { return .None }
+    build_url(r.routes[index].path, params)
+}
+
+/// Whether a route named `name` exists.
+pub fn Router.has_route<S: ?Discard>(r: Router<S>, name: str) -> bool {
+    for route in r.routes {
+        if route.name == name { return true }
+    }
+    false
+}
+
+/// Names of all registered routes in registration order.
+pub fn Router.route_names<S: ?Discard>(r: Router<S>) -> Vec<str> {
+    let out: Vec<str> = []
+    for route in r.routes {
+        if route.name.len() > 0 {
+            out.push(route.name.clone())
+        }
+    }
+    out
+}
+
+/// Returns the `Allow` header value for `methods`, comma-separated in canonical order.
+pub fn allow_header(methods: Vec<Method>) -> str {
+    let out: str = ""
+    for m in methods {
+        if out.len() > 0 { out.push(", ") }
+        out.push(m.as_str())
+    }
+    out
+}
+
+/// Formats a path pattern's `{name}` placeholders into a human-readable shape used for duplicate
+/// detection.
+pub fn pattern_shape(pattern: str) -> str {
+    let out: str = ""
+    let segs: Vec<str> = split_segments(pattern)
+    if segs.len() == 0 { return "/" }
+    for seg in segs {
+        out.push("/")
+        if seg.starts_with("{") {
+            if seg.ends_with("?}") { out.push("{?}") } else { out.push("{}") }
+        } else if seg.starts_with("*") {
+            out.push("*")
+        } else {
+            out.push(seg)
+        }
+    }
+    out
+}
+
+priv struct RouteCandidate {
+    priv index: u64,
+    priv types: Vec<u8>,
+    priv params: Map<str, str>,
+}
+
+priv struct MatchedPath {
+    priv types: Vec<u8>,
+    priv params: Map<str, str>,
+}
+
+priv fn better_candidate(candidate: RouteCandidate, current: Option<RouteCandidate>) -> bool {
+    let .Some(best) = current else { return true }
+    types_better(candidate.types, best.types)
+}
+
+priv fn types_better(a: Vec<u8>, b: Vec<u8>) -> bool {
+    let n: u64 = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        if a[i] != b[i] { return a[i] > b[i] }
+    }
+    a.len() < b.len()
+}
+
+priv fn record_allowed(mut allowed: Vec<Method>, method: Method) {
+    if method is .Any {
+        ensure_allowed(mut allowed, .Get)
+        ensure_allowed(mut allowed, .Head)
+        ensure_allowed(mut allowed, .Post)
+        ensure_allowed(mut allowed, .Put)
+        ensure_allowed(mut allowed, .Patch)
+        ensure_allowed(mut allowed, .Delete)
+        ensure_allowed(mut allowed, .Options)
+        return
+    }
+    ensure_allowed(mut allowed, method)
+    if method is .Get {
+        ensure_allowed(mut allowed, .Head)
+    }
+}
+
+priv fn ensure_allowed(mut allowed: Vec<Method>, method: Method) {
+    for m in allowed {
+        if m == method { return }
+    }
+    allowed.push(method)
+    allowed.sort_by { a, b => method_rank(a).cmp(method_rank(b)) }
+}
+
+priv fn method_rank(m: Method) -> u64 {
+    match m {
+        .Get => 0,
+        .Head => 1,
+        .Post => 2,
+        .Put => 3,
+        .Patch => 4,
+        .Delete => 5,
+        .Options => 6,
+        .Connect => 7,
+        .Trace => 8,
+        .Query => 9,
+        .Any => 10,
+    }
+}
+
+priv fn join_route_path(prefix: str, path: str) -> str {
+    let p: str = normalize_path(path)
+    if prefix.len() == 0 { return p }
+    let base: str = normalize_path(prefix)
+    if base == "/" { return p }
+    if p == "/" { return base }
+    let joined: str = "$base$p"
+    normalize_path(joined)
+}
+
+/// Splits a normalized path into non-empty segments.
+pub fn split_segments(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in path.split("/") {
+        if part.len() > 0 {
+            out.push(part.clone())
+        }
+    }
+    out
+}
+
+priv fn validate_pattern(pattern: str) -> Option<str> {
+    let segs: Vec<str> = split_segments(pattern)
+    let seen: Vec<str> = []
+    for i in 0..segs.len() {
+        let seg: str = segs[i]
+        if seg.starts_with("{") {
+            if !seg.ends_with("}") { return .Some("unclosed parameter segment `$seg`") }
+            let inner: str = seg[1..seg.len() - 1].clone()
+            if inner.ends_with("?") {
+                inner = inner[..inner.len() - 1].clone()
+            }
+            if inner.len() == 0 { return .Some("empty parameter name") }
+            if !valid_param_name(inner) { return .Some("invalid parameter name `$inner`") }
+            for name in seen {
+                if name == inner { return .Some("repeated parameter `$inner`") }
+            }
+            seen.push(inner)
+        } else if seg.starts_with("*") {
+            if i + 1 != segs.len() { return .Some("wildcard `$seg` must be the final segment") }
+            let name: str = seg[1..].clone()
+            if name.len() == 0 { return .Some("empty wildcard name") }
+            if !valid_param_name(name) { return .Some("invalid wildcard name `$name`") }
+            for existing in seen {
+                if existing == name { return .Some("repeated parameter `$name`") }
+            }
+            seen.push(name)
+        } else if seg.contains("{") || seg.contains("}") || seg.contains("*") {
+            return .Some("`$seg` mixes literal text with parameter syntax")
+        }
+    }
+    .None
+}
+
+priv fn valid_param_name(name: str) -> bool {
+    let bytes: [u8] = name
+    if bytes.len() == 0 { return false }
+    for i in 0..bytes.len() {
+        let b: u8 = bytes[i]
+        let alpha: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+        let digit: bool = b >= '0' && b <= '9'
+        if i == 0 {
+            if !alpha { return false }
+        } else if !alpha && !digit {
+            return false
+        }
+    }
+    true
+}
+
+priv fn match_path(pattern: str, path: str) -> Option<MatchedPath> {
+    let p: Vec<str> = split_segments(pattern)
+    let s: Vec<str> = split_segments(path)
+    match_from(move p, move s, 0, 0, [], Map.new<str, str>())
+}
+
+priv fn match_from(
+    move p: Vec<str>,
+    move s: Vec<str>,
+    pi: u64,
+    si: u64,
+    move types: Vec<u8>,
+    move params: Map<str, str>,
+) -> Option<MatchedPath> {
+    if pi >= p.len() {
+        if si >= s.len() {
+            return .Some(MatchedPath { types, params })
+        }
+        return .None
+    }
+    let seg: str = p[pi].clone()
+    if seg.starts_with("*") {
+        let name: str = seg[1..].clone()
+        let value: str = ""
+        for i in si..s.len() {
+            if i > si { value.push("/") }
+            value.push(decode_path_segment(s[i]))
+        }
+        let next_params: Map<str, str> = params.clone()
+        next_params.insert(name.clone(), value)
+        let next_types: Vec<u8> = types.clone()
+        next_types.push(0)
+        let consumed: u64 = s.len()
+        return match_from(p, s, pi + 1, consumed, next_types, next_params)
+    }
+    if seg.starts_with("{") && seg.ends_with("}") {
+        let inner: str = seg[1..seg.len() - 1].clone()
+        let optional: bool = inner.ends_with("?")
+        let name: str = if optional { inner[..inner.len() - 1].clone() } else { inner.clone() }
+        if optional {
+            if si < s.len() {
+                let next_params: Map<str, str> = params.clone()
+                next_params.insert(name.clone(), decode_path_segment(s[si]))
+                let next_types: Vec<u8> = types.clone()
+                next_types.push(1)
+                let more_p: Vec<str> = p.clone()
+                let more_s: Vec<str> = s.clone()
+                if match_from(move more_p, move more_s, pi + 1, si + 1, move next_types, move next_params) is .Some(hit) {
+                    return .Some(hit)
+                }
+            }
+            return match_from(move p, move s, pi + 1, si, move types, move params)
+        }
+        if si >= s.len() { return .None }
+        let next_params: Map<str, str> = params.clone()
+        next_params.insert(name.clone(), decode_path_segment(s[si]))
+        let next_types: Vec<u8> = types.clone()
+        next_types.push(2)
+        return match_from(move p, move s, pi + 1, si + 1, move next_types, move next_params)
+    }
+    if si >= s.len() || s[si] != seg { return .None }
+    let next_types: Vec<u8> = types.clone()
+    next_types.push(3)
+    match_from(move p, move s, pi + 1, si + 1, move next_types, move params)
+}
+
+priv fn decode_path_segment(seg: str) -> str {
+    let out: str = ""
+    std.url.decode_component(seg, mut out) catch { _ => return seg.clone() }
+    out
+}
+
+priv fn build_url(pattern: str, params: Vec<(str, str)>) -> Option<str> {
+    let segs: Vec<str> = split_segments(pattern)
+    let used: Vec<str> = []
+    let path: str = ""
+    for seg in segs {
+        let piece: Option<str> = url_segment(seg, params, mut used)?
+        let .Some(text) = piece else { continue }
+        path.push("/")
+        path.push(text)
+    }
+    let out: str = if path.len() == 0 { "/" } else { path }
+    let first: bool = true
+    for (k, v) in params {
+        if vec_contains(used.view_of(), k) { continue }
+        if first {
+            out.push("?")
+            first = false
+        } else {
+            out.push("&")
+        }
+        std.url.encode_form(mut out, k)
+        out.push("=")
+        std.url.encode_form(mut out, v)
+    }
+    .Some(out)
+}
+
+priv fn url_segment(seg: str, params: Vec<(str, str)>, mut used: Vec<str>) -> Option<Option<str>> {
+    if seg.starts_with("*") {
+        let name: str = seg[1..].clone()
+        used.push(name.clone())
+        let .Some(value) = find_param(params, name) else { return .Some(.None) }
+        let encoded: str = ""
+        let parts: Vec<str> = value.split("/")
+        let first: bool = true
+        for part in parts {
+            if !first { encoded.push("/") }
+            std.url.encode_component(mut encoded, part)
+            first = false
+        }
+        return .Some(.Some(encoded))
+    }
+    if seg.starts_with("{") && seg.ends_with("}") {
+        let inner: str = seg[1..seg.len() - 1].clone()
+        let optional: bool = inner.ends_with("?")
+        let name: str = if optional { inner[..inner.len() - 1].clone() } else { inner.clone() }
+        used.push(name.clone())
+        let .Some(value) = find_param(params, name) else {
+            if optional { return .Some(.None) }
+            return .None
+        }
+        let encoded: str = ""
+        std.url.encode_component(mut encoded, value)
+        return .Some(.Some(encoded))
+    }
+    .Some(.Some(seg.clone()))
+}
+
+priv fn find_param(params: Vec<(str, str)>, key: str) -> Option<str> {
+    for (k, v) in params {
+        if k == key { return .Some(v.clone()) }
+    }
+    .None
+}
+
+priv fn vec_contains(items: [str], key: str) -> bool {
+    for item in items {
+        if item == key { return true }
+    }
+    false
+}
