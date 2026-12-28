@@ -1,7 +1,7 @@
 namespace cli
 
 /// Installer and framework version reported by `laravel-blood -v` / `--version`.
-pub const VERSION: str = "0.20.2"
+pub const VERSION: str = "0.20.3"
 
 /// Default public GitHub repository containing the framework source.
 pub const DEFAULT_REPO_URL: str = "https://github.com/fefo-p/laravel-blood.git"
@@ -384,7 +384,7 @@ fn validate_source(source_root: str) -> () needs { std.sys.Fs } fails { Installe
         "markdown/package.blood",
         "markdown/src/markdown.blood",
         "docs/README.md",
-        "package.lock",
+        "skeleton/package.lock",
     ]
     for relative in required {
         let path: str = std.path.join(source_root, relative)
@@ -404,7 +404,7 @@ fn cleanup_temp(path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Installs the application from an already-downloaded source tree (`skeleton/`, `framework/`,
-/// `markdown/`, `docs/`, `package.lock`). Returns the number of files copied.
+/// `markdown/`, `docs/`, and `skeleton/package.lock`). Returns the number of files copied.
 pub fn install_from_source(source_root: str, target: str) -> u64 needs { std.sys.Fs } fails { InstallerError, std.sys.IoError } {
     validate_source(source_root)?
     let mut_count: u64 = copy_tree(std.path.join(source_root, "skeleton"), target)?
@@ -430,7 +430,7 @@ pub fn install_from_source(source_root: str, target: str) -> u64 needs { std.sys
     mut_count += 1
     mut_count += copy_tree(std.path.join(source_root, "docs"), std.path.join(target, "docs"))?
     let _ = std.sys.Fs.copy_file(
-        std.path.join(source_root, "package.lock"),
+        std.path.join(source_root, "skeleton/package.lock"),
         std.path.join(target, "package.lock"),
     )?
     mut_count += 1
