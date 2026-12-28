@@ -146,7 +146,7 @@ test "SQL repository filters by bound column values and deletes with delete_wher
         let bad: Result<i64, sql.Error> = try SqlRepository.delete_where(repo, "", sql.int(1))
         assert bad == Result.Err { error: sql.Error.Usage }
         let missing: Result<Vec<DbPost>, sql.Error> = try SqlRepository.where_eq(repo, "no_such_column", sql.int(1))
-        assert missing == Result.Err { error: sql.Error.NotFound }
+        assert missing == Result.Err { error: sql.Error.Usage }
     }
 }
 

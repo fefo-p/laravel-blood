@@ -10,20 +10,19 @@ A generated app contains a workspace root:
 // workspace.blood
 Workspace {
     members: [".", "vendor/*"]
-    toolchain: "0.0.25"
+    toolchain: "0.0.26"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }
         Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
         Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
-        Grant { via: ["sql.pg", "pg"], caps: [.Clock, .Fs, .Net, .Random] }
     ]
 }
 ```
 
 - `members: [".", "vendor/*"]` treats the project root as your app package and every immediate directory inside `vendor/` that has a `package.blood` as another workspace package.
-- `toolchain` pins the Blood compiler.
-- `grants` approve capability pass-through for transitive dependencies (`http` → `schedule`/`tls`, `sql.sqlite` → `bsqlite`, `sql.pg` → `pg`). Grants belong in the workspace root (or a standalone non-workspace package manifest), not in a member `package.blood`.
+- `toolchain` pins the Blood compiler (`0.0.26`).
+- `grants` approve capability pass-through for transitive dependencies (`http` → `schedule`/`tls`, `sql.sqlite` → `bsqlite`). Grants belong in the workspace root (or a standalone non-workspace package manifest), not in a member `package.blood`. A package that is declared as a direct `Dep` in any manifest (for example `pg`, which `public/index.blood` uses directly) carries its capabilities on that `Dep` edge and must not also appear in a root `Grant`.
 
 The application package manifest at the project root:
 
@@ -41,14 +40,25 @@ Package {
             source: .Path { path: "./vendor/laravel_bloodline" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
+        Dep {
+            name: "laravel_markdown"
+            source: .Path { path: "./vendor/laravel_markdown" }
+            caps: []
+        }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
     ]
 }
 ```
 
 - `entry` names the default program (`laravel.main` in `public/index.blood`).
 - `caps` bounds host access your package may provide/use; `test_caps` widens it for tests that need local filesystem persistence (`TempDir`, `SystemFs`, `SystemEnv`).
-- `deps` lists packages this app may use. `.Path` points at a workspace member. The framework package itself declares the external Blood dependencies (`http`, `sql`, `sql.sqlite`, `sql.pg`, `config`) and their narrower `caps`.
-- `package.lock` pins those external dependencies. Keep it committed.
+- `deps` lists every package this app references directly. Blood 0.0.26 rejects undeclared package references, so app files that use `http.*`, `sql.*`, `sql.sqlite.*`, `sql.pg.*`, or `pg.*` must list those packages here even though `laravel_bloodline` also depends on them. `.Path` points at a workspace member; `.Blood` pulls an external stdlib/package dependency pinned in `package.lock`.
+- The framework package itself declares the external Blood dependencies (`http`, `sql`, `sql.sqlite`, `sql.pg`, `config`) and their narrower `caps`.
+- `package.lock` pins those external dependencies. Keep it committed and run `blood pkg lock` after manifest changes.
 
 The framework lives in `vendor/laravel_bloodline/`:
 
@@ -67,15 +77,7 @@ vendor/
       markdown.blood     # Markdown -> HTML document renderer for /docs
 ```
 
-The generated app installs `laravel_markdown` by default and depends on it in `package.blood`:
-
-```blood
-Dep {
-    name: "laravel_markdown"
-    source: .Path { path: "./vendor/laravel_markdown" }
-    caps: []
-}
-```
+The generated app installs `laravel_markdown` by default and depends on it in `package.blood` (`Dep` entry shown above). Mentioning a package in code without a `deps`/`test_deps` entry fails `blood check` with `rejected undeclared_dep`.
 
 ### Adding a future package
 

@@ -1,6 +1,6 @@
 # 02 — Blood language basics
 
-This chapter is a fast, practical tour of Blood 0.0.25 aimed at writing Laravel Bloodline applications. The full language guide is available with `blood guide language`, `blood guide ownership`, and `blood guide effects`.
+This chapter is a fast, practical tour of Blood 0.0.26 aimed at writing Laravel Bloodline applications. The full language guide is available with `blood guide language`, `blood guide ownership`, and `blood guide effects`.
 
 ## Files, namespaces, and visibility
 
@@ -128,7 +128,7 @@ let total: u64 = evens.fold(0, { acc, n => acc + n })
 ```
 
 - Closures are passed directly to calls (`xs.filter { x => ... }`). A stored function pointer (`fn(T) -> U`) cannot capture local variables.
-- Generic functions declare bounds: `fn twice<T>(x: T, f: T -> T) -> T { f(f(x)) }`. In Blood 0.0.25 plain `<T>` requires `Discard`; use `<T: ?Discard>` when linear values are allowed.
+- Generic functions declare bounds: `fn twice<T>(x: T, f: T -> T) -> T { f(f(x)) }`. In Blood 0.0.26 plain `<T>` requires `Discard`; use `<T: ?Discard>` when linear values are allowed.
 - Stored callbacks returning owning values from borrowed arguments use `move` parameters and often need `.clone()` at the caller boundary; the framework shows this pattern in `Application.handle_owned` and `Queue.work`.
 
 ## Ownership in one page

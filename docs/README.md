@@ -27,7 +27,7 @@ What installation creates:
 Installer options:
 
 ```sh
-laravel-blood -v                  # or --version: laravel-blood 0.20.1 (Laravel Bloodline 0.20.1)
+laravel-blood -v                  # or --version: laravel-blood 0.20.2 (Laravel Bloodline 0.20.2)
 laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
@@ -44,7 +44,7 @@ A generated project has the following layout:
 my-app/
   workspace.blood          # workspace root: members [".", "vendor/*"], toolchain, grants
   package.blood            # your application package (entry: laravel.main)
-  package.lock             # locked Blood dependencies (http, sql, sql.sqlite, sql.pg, config)
+  package.lock             # locked Blood dependencies (http, sql, sql.sqlite, sql.pg, pg, config, ...)
   .env.example             # every config key with defaults; copy to .env
   app/                     # your application code (namespace app)
   bootstrap/               # build_app / build_app_with
