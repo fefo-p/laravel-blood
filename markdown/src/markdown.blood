@@ -58,6 +58,7 @@ priv fn render_blocks(lines: Vec<str>) -> str {
             continue
         }
         if is_fence(line) {
+            let language: str = fence_language(line)
             let code: str = ""
             i += 1
             let closed: bool = false
@@ -72,9 +73,7 @@ priv fn render_blocks(lines: Vec<str>) -> str {
                     i += 1
                 }
             }
-            out.push("<pre><code>")
-            out.push(escape(code))
-            out.push("</code></pre>")
+            out.push(code_block(code, language))
             continue
         }
         let level: u64 = heading_level(line)
@@ -227,6 +226,356 @@ priv fn is_block_start(lines: Vec<str>, index: u64, count: u64) -> bool {
 
 priv fn is_fence(line: str) -> bool {
     line.trim().starts_with("```")
+}
+
+priv fn fence_language(line: str) -> str {
+    let trimmed: str = line.trim().clone()
+    if trimmed.len() <= 3 {
+        return ""
+    }
+    let info: str = trimmed[3..].trim().clone()
+    let bytes: [u8] = info
+    let end: u64 = 0
+    while end < bytes.len() {
+        let b: u8 = bytes[end]
+        if b == ' ' || b == '\t' || b == '{' {
+            break
+        }
+        end += 1
+    }
+    info[0..end].lower()
+}
+
+priv fn safe_language(language: str) -> str {
+    let trimmed: str = language.trim().clone()
+    let lowered: str = trimmed.lower()
+    if lowered.len() == 0 {
+        return ""
+    }
+    let bytes: [u8] = lowered
+    for i in 0..bytes.len() {
+        let b: u8 = bytes[i]
+        let allowed: bool = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '+'
+        if !allowed {
+            return ""
+        }
+    }
+    lowered
+}
+
+priv fn code_block(code: str, language: str) -> str {
+    let lang: str = safe_language(language)
+    if lang.len() == 0 || lang == "blood" {
+        let out: str = "<pre><code class=\"language-blood\">"
+        out.push(highlight_blood(code))
+        out.push("</code></pre>")
+        return out
+    }
+    let out: str = "<pre><code class=\"language-"
+    out.push(escape(lang))
+    out.push("\">")
+    out.push(escape(code))
+    out.push("</code></pre>")
+    out
+}
+
+priv fn plain_slice(code: str, start: u64, end: u64) -> str {
+    if end <= start {
+        return ""
+    }
+    escape(code[start..end].clone())
+}
+
+priv fn token_span(code: str, start: u64, end: u64, kind: str) -> str {
+    let out: str = "<span class=\""
+    out.push(kind)
+    out.push("\">")
+    out.push(escape(code[start..end].clone()))
+    out.push("</span>")
+    out
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+priv fn is_ident_continue(b: u8) -> bool {
+    is_ident_start(b) || (b >= '0' && b <= '9')
+}
+
+priv fn is_hex_digit(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn quoted_end(bytes: [u8], start: u64, quote: u8) -> u64 {
+    let j: u64 = start + 1
+    while j < bytes.len() {
+        let b: u8 = bytes[j]
+        if b == '\\' {
+            j += 2
+            continue
+        }
+        if b == quote {
+            return j + 1
+        }
+        if b == '\n' {
+            return j
+        }
+        j += 1
+    }
+    bytes.len()
+}
+
+priv fn raw_string_end(bytes: [u8], start: u64) -> Option<u64> {
+    let j: u64 = start + 1
+    let hashes: u64 = 0
+    while j < bytes.len() && bytes[j] == '#' {
+        hashes += 1
+        j += 1
+    }
+    if j >= bytes.len() || bytes[j] != '"' {
+        return .None
+    }
+    j += 1
+    while j < bytes.len() {
+        if bytes[j] == '"' {
+            let k: u64 = j + 1
+            let matched: u64 = 0
+            while matched < hashes && k + matched < bytes.len() && bytes[k + matched] == '#' {
+                matched += 1
+            }
+            if matched == hashes {
+                return .Some(k + matched)
+            }
+        }
+        j += 1
+    }
+    .Some(bytes.len())
+}
+
+priv fn number_end(bytes: [u8], start: u64) -> u64 {
+    let n: u64 = bytes.len()
+    let j: u64 = start
+    if bytes[j] == '0' && j + 1 < n && (bytes[j + 1] == 'x' || bytes[j + 1] == 'X') {
+        j += 2
+        while j < n && (is_hex_digit(bytes[j]) || bytes[j] == '_') {
+            j += 1
+        }
+    } else if bytes[j] == '0' && j + 1 < n && (bytes[j + 1] == 'b' || bytes[j + 1] == 'B') {
+        j += 2
+        while j < n && (bytes[j] == '0' || bytes[j] == '1' || bytes[j] == '_') {
+            j += 1
+        }
+    } else if bytes[j] == '0' && j + 1 < n && (bytes[j + 1] == 'o' || bytes[j + 1] == 'O') {
+        j += 2
+        while j < n && ((bytes[j] >= '0' && bytes[j] <= '7') || bytes[j] == '_') {
+            j += 1
+        }
+    } else {
+        while j < n && ((bytes[j] >= '0' && bytes[j] <= '9') || bytes[j] == '_') {
+            j += 1
+        }
+        if j + 1 < n && bytes[j] == '.' && bytes[j + 1] >= '0' && bytes[j + 1] <= '9' {
+            j += 1
+            while j < n && ((bytes[j] >= '0' && bytes[j] <= '9') || bytes[j] == '_') {
+                j += 1
+            }
+        }
+        if j < n && (bytes[j] == 'e' || bytes[j] == 'E') {
+            let k: u64 = j + 1
+            if k < n && (bytes[k] == '+' || bytes[k] == '-') {
+                k += 1
+            }
+            if k < n && bytes[k] >= '0' && bytes[k] <= '9' {
+                j = k + 1
+                while j < n && ((bytes[j] >= '0' && bytes[j] <= '9') || bytes[j] == '_') {
+                    j += 1
+                }
+            }
+        }
+    }
+    while j < n && is_ident_continue(bytes[j]) {
+        j += 1
+    }
+    j
+}
+
+priv fn is_single_operator(b: u8) -> bool {
+    b == '+' || b == '-' || b == '*' || b == '/' || b == '%' || b == '=' || b == '<' || b == '>' || b == '!' || b == '?' || b == '&' || b == '|' || b == '^' || b == '~'
+}
+
+priv fn operator_span_len(bytes: [u8], i: u64) -> u64 {
+    let n: u64 = bytes.len()
+    let b: u8 = bytes[i]
+    if b == '.' && i + 2 < n && bytes[i + 1] == '.' && bytes[i + 2] == '=' {
+        return 3
+    }
+    if i + 1 < n {
+        let next: u8 = bytes[i + 1]
+        let pair: bool = (b == '-' && next == '>') || (b == '=' && next == '>') || (b == '=' && next == '=') || (b == '!' && next == '=') || (b == '<' && next == '=') || (b == '>' && next == '=') || (b == '&' && next == '&') || (b == '|' && next == '|') || (b == '?' && next == '?') || (b == '.' && next == '.') || (b == '<' && next == '<') || (b == '>' && next == '>') || ((b == '+' || b == '-' || b == '*' || b == '/' || b == '%' || b == '&' || b == '|' || b == '^') && next == '=')
+        if pair {
+            return 2
+        }
+    }
+    if is_single_operator(b) {
+        return 1
+    }
+    0
+}
+
+priv fn is_blood_keyword(word: str) -> bool {
+    if word == "namespace" || word == "pub" || word == "priv" { return true }
+    if word == "fn" || word == "let" || word == "mut" || word == "move" { return true }
+    if word == "if" || word == "else" || word == "match" || word == "is" { return true }
+    if word == "for" || word == "in" || word == "while" || word == "loop" { return true }
+    if word == "return" || word == "break" || word == "continue" { return true }
+    if word == "fail" || word == "try" || word == "catch" || word == "defer" || word == "errdefer" { return true }
+    if word == "provide" || word == "needs" || word == "fails" || word == "requires" || word == "ensures" { return true }
+    if word == "struct" || word == "enum" || word == "trait" || word == "type" || word == "where" { return true }
+    if word == "from" || word == "self" || word == "test" || word == "assert" { return true }
+    if word == "true" || word == "false" || word == "view" || word == "linear" || word == "const" { return true }
+    if word == "extern" || word == "_" { return true }
+    false
+}
+
+priv fn is_primitive_type(word: str) -> bool {
+    if word == "u8" || word == "u16" || word == "u32" || word == "u64" { return true }
+    if word == "i8" || word == "i16" || word == "i32" || word == "i64" { return true }
+    if word == "f32" || word == "f64" || word == "bool" || word == "str" { return true }
+    false
+}
+
+priv fn is_constant_name(word: str) -> bool {
+    let bytes: [u8] = word
+    if bytes.len() < 2 {
+        return false
+    }
+    if bytes[0] < 'A' || bytes[0] > 'Z' {
+        return false
+    }
+    let has_upper: bool = false
+    for i in 0..bytes.len() {
+        let b: u8 = bytes[i]
+        if b >= 'A' && b <= 'Z' {
+            has_upper = true
+        } else if (b >= '0' && b <= '9') || b == '_' {
+            continue
+        } else {
+            return false
+        }
+    }
+    has_upper
+}
+
+priv fn starts_uppercase(word: str) -> bool {
+    let bytes: [u8] = word
+    bytes.len() > 0 && bytes[0] >= 'A' && bytes[0] <= 'Z'
+}
+
+/// Syntax-highlights Blood source into escaped HTML spans.
+pub fn highlight_blood(code: str) -> str {
+    let out: str = ""
+    let bytes: [u8] = code
+    let n: u64 = bytes.len()
+    let plain_start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = bytes[i]
+        if b == '/' && i + 1 < n && bytes[i + 1] == '/' {
+            let end: u64 = i + 2
+            while end < n && bytes[end] != '\n' {
+                end += 1
+            }
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-comment"))
+            i = end
+            plain_start = i
+            continue
+        }
+        if b == 'r' {
+            let raw_end: Option<u64> = raw_string_end(bytes, i)
+            if raw_end is .Some(end_pos) {
+                out.push(plain_slice(code, plain_start, i))
+                out.push(token_span(code, i, end_pos, "tok-string"))
+                i = end_pos
+                plain_start = i
+                continue
+            }
+        }
+        if b == '"' {
+            let end_pos: u64 = quoted_end(bytes, i, '"')
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end_pos, "tok-string"))
+            i = end_pos
+            plain_start = i
+            continue
+        }
+        if b == '\'' {
+            let end_pos: u64 = quoted_end(bytes, i, '\'')
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end_pos, "tok-string"))
+            i = end_pos
+            plain_start = i
+            continue
+        }
+        if b == '@' && i + 1 < n && is_ident_start(bytes[i + 1]) {
+            let end: u64 = i + 2
+            while end < n && is_ident_continue(bytes[end]) {
+                end += 1
+            }
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-annotation"))
+            i = end
+            plain_start = i
+            continue
+        }
+        if b >= '0' && b <= '9' {
+            let end: u64 = number_end(bytes, i)
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-number"))
+            i = end
+            plain_start = i
+            continue
+        }
+        if is_ident_start(b) {
+            let end: u64 = i + 1
+            while end < n && is_ident_continue(bytes[end]) {
+                end += 1
+            }
+            let word: str = code[i..end].clone()
+            let kind: str = if is_blood_keyword(word) {
+                "tok-keyword"
+            } else if is_primitive_type(word) {
+                "tok-type"
+            } else if is_constant_name(word) {
+                "tok-constant"
+            } else if starts_uppercase(word) {
+                "tok-type"
+            } else if end < n && bytes[end] == '(' {
+                "tok-function"
+            } else {
+                ""
+            }
+            if kind.len() > 0 {
+                out.push(plain_slice(code, plain_start, i))
+                out.push(token_span(code, i, end, kind))
+                plain_start = end
+            }
+            i = end
+            continue
+        }
+        let op_len: u64 = operator_span_len(bytes, i)
+        if op_len > 0 {
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, i + op_len, "tok-operator"))
+            i += op_len
+            plain_start = i
+            continue
+        }
+        i += 1
+    }
+    out.push(plain_slice(code, plain_start, n))
+    out
 }
 
 priv fn is_hr(line: str) -> bool {

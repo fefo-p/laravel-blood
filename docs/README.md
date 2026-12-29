@@ -27,7 +27,7 @@ What installation creates:
 Installer options:
 
 ```sh
-laravel-blood -v                  # or --version: laravel-blood 0.20.5 (Laravel Bloodline 0.20.5)
+laravel-blood -v                  # or --version: laravel-blood 0.20.6 (Laravel Bloodline 0.20.6)
 laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
@@ -97,7 +97,7 @@ Use `blood map`, `blood show SYMBOL --sig`, and `blood guide <topic>` whenever y
 
 ## Conventions used in this guide
 
-- Code blocks are Blood source unless marked `sh`, `text`, or `yaml`.
+- Code blocks are Blood source unless marked `sh`, `text`, or `yaml`; `blood` and untagged fences are syntax-highlighted with token colours in the `/docs` viewer.
 - `laravel.*` means a symbol from the framework package (for example `laravel.Response` or `laravel.SqlRepository`).
 - Files under `app/` can call their own functions without a prefix; files in `namespace laravel` (like `routes/web.blood` or tests) call app symbols as `app.*`.
 - Blood has no imports or type aliases; write full paths.

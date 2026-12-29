@@ -63,6 +63,33 @@
   .markdown-body pre code {
     @apply bg-transparent p-0 text-slate-100;
   }
+  .markdown-body pre .tok-keyword {
+    @apply font-semibold text-fuchsia-300;
+  }
+  .markdown-body pre .tok-type {
+    @apply text-sky-300;
+  }
+  .markdown-body pre .tok-constant {
+    @apply text-orange-300;
+  }
+  .markdown-body pre .tok-annotation {
+    @apply text-amber-300;
+  }
+  .markdown-body pre .tok-string {
+    @apply text-emerald-300;
+  }
+  .markdown-body pre .tok-number {
+    @apply text-yellow-300;
+  }
+  .markdown-body pre .tok-comment {
+    @apply text-slate-400 italic;
+  }
+  .markdown-body pre .tok-function {
+    @apply text-blue-300;
+  }
+  .markdown-body pre .tok-operator {
+    @apply text-rose-300;
+  }
   .markdown-body ul {
     @apply my-4 list-disc space-y-2 pl-6;
   }

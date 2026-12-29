@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the laravel-blood installer binary from GitHub Releases.
 # Env overrides:
-#   LARAVEL_BLOOD_VERSION  release version/tag (e.g. 0.20.5 or v0.20.5); default: latest
+#   LARAVEL_BLOOD_VERSION  release version/tag (e.g. 0.20.6 or v0.20.6); default: latest
 #   INSTALL_DIR            installation directory (default: $HOME/.local/bin)
 #   LARAVEL_BLOOD_REPO_SLUG  GitHub owner/repo (default: fefo-p/laravel-blood)
 set -eu

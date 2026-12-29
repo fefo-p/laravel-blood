@@ -83,6 +83,7 @@ test "home, health, API health, and compiled CSS respond" {
         assert (css.header("content-type") ?? "").contains("text/css")
         assert (css.text() ?? "").contains(".dark")
         assert (css.text() ?? "").contains(".markdown-body")
+        assert (css.text() ?? "").contains(".tok-keyword")
 
         let health: laravel.TestResponse = client.get(application, "/health")
         assert health.status_is(200)
@@ -110,6 +111,10 @@ test "home, health, API health, and compiled CSS respond" {
         let chapter: laravel.TestResponse = client.get(application, "/docs/01-hello-world.md")
         assert chapter.status_is(200)
         assert chapter.see("Hello, world")
+        assert chapter.see("<code class=\"language-blood\">")
+        assert chapter.see("tok-keyword")
+        assert chapter.see("tok-string")
+        assert chapter.see("tok-comment")
 
         let missing_doc: laravel.TestResponse = client.get(application, "/docs/missing.md")
         assert missing_doc.status_is(404)

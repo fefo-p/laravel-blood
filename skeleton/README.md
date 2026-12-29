@@ -18,6 +18,6 @@ The default SQLite file is `database.db` (gitignored; delete `database.db*` to r
 
 ## Documentation
 
-In `local`/`testing`, the landing page includes a **Read the docs** link to `/docs` (redirects to `/docs/README.md`); the markdown chapters are rendered to styled HTML at `/docs/{file}` by the default `laravel_markdown` package (`vendor/laravel_markdown/`, `namespace markdown`). Outside `local`/`testing` the docs routes are not registered and `/docs/*` returns `404`. Read the chapter-by-chapter guide in [`docs/README.md`](docs/README.md), starting with
+In `local`/`testing`, the landing page includes a **Read the docs** link to `/docs` (redirects to `/docs/README.md`); the markdown chapters are rendered to styled HTML at `/docs/{file}` by the default `laravel_markdown` package (`vendor/laravel_markdown/`, `namespace markdown`), with syntax-highlighted Blood code blocks. Outside `local`/`testing` the docs routes are not registered and `/docs/*` returns `404`. Read the chapter-by-chapter guide in [`docs/README.md`](docs/README.md), starting with
 [`docs/01-hello-world.md`](docs/01-hello-world.md) and progressing from routes and views to SQL,
 auth, relationships, queues, and testing.
