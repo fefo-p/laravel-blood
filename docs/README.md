@@ -1,8 +1,10 @@
 # Laravel Bloodline Guide
 
-This directory is the chapter-by-chapter guide to building web applications with **Laravel Bloodline** and the [Blood programming language](https://blood-lang.org/). It starts with a running "Hello, world" application and builds up to SQL, relationships, authentication, queues, events, and production configuration.
+This directory is the chapter-by-chapter guide to building web applications with **Laravel Bloodline** and the [Blood programming language](https://blood-lang.org/). It starts with a running "Hello, world" application and builds up to SQL, relationships, authentication, queues, events, and production deployment.
 
-The same `docs/` directory is shipped inside every project created by the `laravel-blood` scaffolder, so you can read it offline next to your code.
+The same `docs/` directory is shipped inside every project created by the `laravel-blood` scaffolder, so you can read it offline next to your code. A Spanish translation lives in [`es/README.md`](es/README.md).
+
+The docs viewer is available at `/docs` in `local` and `testing`; in production it is disabled (`404`).
 
 ## Create a project
 
@@ -27,18 +29,18 @@ What installation creates:
 Installer options:
 
 ```sh
-laravel-blood -v                  # or --version: laravel-blood 0.22.0 (Laravel Bloodline 0.22.0)
+laravel-blood -v                  # or --version: laravel-blood 0.23.0 (Laravel Bloodline 0.23.0)
 laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
 laravel-blood --update            # from an app root: update all app files to the latest release
-laravel-blood --update 0.22.0     # from an app root: update to a specific version (v0.22.0 also accepted)
+laravel-blood --update 0.23.0     # from an app root: update to a specific version (v0.23.0 also accepted)
 laravel-blood --help              # usage and options
 ```
 
-If an existing `.env` already contains a real `APP_KEY`, rotating with `-k` prints a warning showing the current value and asks `Replace existing APP_KEY with a newly generated value? [y/N]`; answer `y`/`yes` to replace or anything else/Enter/EOF to keep it. Starter placeholder keys (`laravel-bloodline-dev-key-change-me`) are replaced automatically during a fresh install without prompting. Passing `-k` against an existing application directory that has a `.env` updates only the key and does not overwrite app files.
+From the root of an existing app, `laravel-blood --update` updates every scaffolded file (application skeleton files, `vendor/laravel_bloodline/`, `vendor/laravel_markdown/`, `docs/`, `.env.example`, and `package.lock`) to the latest release or to the version passed as the argument (`X.Y.Z`). Changed files are listed before anything is written and the command asks `Overwrite these files and update? [y/N]`; answer `y`/`yes` to apply the update, or anything else to cancel without changing files. `.env` is left untouched.
 
-From the root of an existing app, `laravel-blood --update` updates every scaffolded file (application skeleton files, `vendor/laravel_bloodline/`, `vendor/laravel_markdown/`, `docs/`, `.env.example`, and `package.lock`) to the latest release or to the version passed as the argument (`X.Y.Z`). It resolves the latest release tag from the repository with `git ls-remote`, or uses the requested tag; set `LARAVEL_BLOOD_REPO`/`LARAVEL_BLOOD_TAG` to override the source. Changed files are listed before anything is written and the command asks `Overwrite these files and update? [y/N]`; answer `y`/`yes` to apply the update, or anything else to cancel without changing files. `.env` is left untouched.
+If an existing `.env` already contains a real `APP_KEY`, rotating with `-k` prints a warning showing the current value and asks `Replace existing APP_KEY with a newly generated value? [y/N]`; answer `y`/`yes` to replace or anything else/Enter/EOF to keep it. Starter placeholder keys (`laravel-bloodline-dev-key-change-me`) are replaced automatically during a fresh install without prompting. Passing `-k` against an existing application directory that has a `.env` updates only the key and does not overwrite app files.
 
 Override the source repository or ref when testing a fork or local checkout with `LARAVEL_BLOOD_REPO` and `LARAVEL_BLOOD_TAG` (defaults: `https://github.com/fefo-p/laravel-blood.git` and `v<VERSION>`).
 
@@ -86,7 +88,10 @@ Read in order if you are new to Blood or to the framework. Each chapter is self-
 9. [Query builder and relationships](09-query-builder-relationships.md) — filters, groups, aggregates, upsert, eloquent-style relationships, eager loading, pivots, and morphs.
 10. [Services, cache, queue, mail, events, and logging](10-services-cache-queue-mail-events-log.md) — service layers, cache TTLs, SQL queues, mail, event chains, and log sinks.
 11. [Testing](11-testing.md) — `TestClient`, `TestResponse`, explicit layers, persistence tests, and wire-level `http.call`.
-12. [Advanced patterns and shipping](12-advanced-openapi-inertia-deployment.md) — resources, redirects, OpenAPI, Inertia helper, assets, pagination, deployment, and limits.
+12. [Advanced patterns and shipping](12-advanced-openapi-inertia-deployment.md) — resources, redirects, OpenAPI, Inertia helper, assets, pagination, production configuration, and limits.
+13. [Deploy](13-deploy.md) — build a production binary, run it with systemd, and publish it behind Nginx or Apache (TLS reverse proxy and direct binary serving).
+
+Spanish: [Guía de Laravel Bloodline](es/README.md).
 
 ## The daily loop
 
@@ -101,7 +106,7 @@ Use `blood map`, `blood show SYMBOL --sig`, and `blood guide <topic>` whenever y
 
 ## Conventions used in this guide
 
-- Code blocks are Blood source unless marked with a language such as `bash`/`sh`, `env`, `config`, `json`, `xml`, `text`, or `yaml`; `blood`/untagged fences and those bash, env, config, JSON, and XML fences are syntax-highlighted with token colours in the `/docs` viewer (other languages render as escaped plain code).
+- Code blocks are Blood source unless marked with a language such as `bash`/`sh`, `env`, `config`, `json`, `xml`, `nginx`, `apache`, `text`, or `yaml`; `blood`/untagged fences and those bash, env, config, nginx, apache/httpd, JSON, and XML fences are syntax-highlighted with token colours in the `/docs` viewer (other languages render as escaped plain code).
 - `laravel.*` means a symbol from the framework package (for example `laravel.Response` or `laravel.SqlRepository`).
 - Files under `app/` can call their own functions without a prefix; files in `namespace laravel` (like `routes/web.blood` or tests) call app symbols as `app.*`.
 - Blood has no imports or type aliases; write full paths.

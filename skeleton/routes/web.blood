@@ -17,6 +17,10 @@ pub fn register_web_routes(mut application: laravel.Application<()>, settings: A
             web.name("docs")
             web.get_action("/docs/{file}", app.ACTION_DOCS)
             web.name("docs.page")
+            web.redirect("/docs/es", "/docs/es/README.md")
+            web.name("docs.es")
+            web.get_action("/docs/es/{file}", app.ACTION_DOCS)
+            web.name("docs.es.page")
         }
     })
 }

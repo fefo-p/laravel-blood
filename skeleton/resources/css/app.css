@@ -90,6 +90,21 @@
   .markdown-body pre .tok-operator {
     @apply text-rose-300;
   }
+  .markdown-body pre code.language-nginx,
+  .markdown-body pre code.language-apache,
+  .markdown-body pre code.language-httpd {
+    @apply block;
+  }
+  .markdown-body pre code.language-nginx .tok-keyword,
+  .markdown-body pre code.language-apache .tok-keyword,
+  .markdown-body pre code.language-httpd .tok-keyword {
+    @apply font-semibold text-fuchsia-300;
+  }
+  .markdown-body pre code.language-nginx .tok-function,
+  .markdown-body pre code.language-apache .tok-function,
+  .markdown-body pre code.language-httpd .tok-function {
+    @apply text-blue-300;
+  }
   .markdown-body ul {
     @apply my-4 list-disc space-y-2 pl-6;
   }

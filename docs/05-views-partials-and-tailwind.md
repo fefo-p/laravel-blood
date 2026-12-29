@@ -41,7 +41,7 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
     data.set("app_version", settings.app_version)
     data.set("flash", page.flash)
     data.set("csrf_token", page.csrf)
-    data.set("css_url", Asset.versioned(Asset.url("/assets", "app.css"), "0.1.10"))
+    data.set("css_url", Asset.versioned(Asset.url("/assets", "app.css"), "0.1.12"))
     let template: str = r#"{{#section title}}{{ page_title }}{{/section}}{{{ content }}}"#
     data.set("page_title", page.title)
     data.set("content", page.content)
@@ -49,7 +49,7 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
 }
 ```
 
-`layout_template()` contains the HTML shell and `{{> header }}` / `{{> footer }}` partials; `base_partials()` in `resources/views/partials.blood` supplies those partials. The footer legend ends with the app version in parentheses (`Built with Laravel Bloodline (v0.1.10)`), taken from the app's `package.blood` at boot. The raw page template keeps `{{ ... }}` tags for the View engine; `{{ page_title }}` inside the `title` section is rendered from `data` and becomes `{{ section.title }}` in the layout `<title>` (avoiding Blood's own `$variable` interpolation, which would otherwise turn a literal `$title` into browser tab text).
+`layout_template()` contains the HTML shell and `{{> header }}` / `{{> footer }}` partials; `base_partials()` in `resources/views/partials.blood` supplies those partials. The footer legend ends with the app version in parentheses (`Built with Laravel Bloodline (v0.1.12)`), taken from the app's `package.blood` at boot. The raw page template keeps `{{ ... }}` tags for the View engine; `{{ page_title }}` inside the `title` section is rendered from `data` and becomes `{{ section.title }}` in the layout `<title>` (avoiding Blood's own `$variable` interpolation, which would otherwise turn a literal `$title` into browser tab text).
 
 ## Step-by-step: add an About view
 
@@ -117,8 +117,8 @@ assert doc.title.len() > 0
 
 API:
 
-- `markdown.render(source: str) -> str` — converts Markdown to HTML: headings with anchor ids, paragraphs, bold/italic, inline code, links, fenced code blocks, unordered/ordered lists, blockquotes, tables, horizontal rules, and HTML escaping for raw text. Fenced `blood` blocks (and untagged fences, since Blood is the default language of the guide) and `bash`/`sh`/`shell`/`zsh`, `env`/`dotenv`, `config`/`ini`/`toml`/`yaml`/`yml`, `json`, and `xml` fences are syntax-highlighted into escaped `<span class="tok-...">` tokens (keywords, types, constants, annotations, strings, numbers, comments, functions, and operators) with a `language-<name>` class on `<code>`; other language fences (`text`, `css`, `python`, ...) stay escaped plain code. Link targets are restricted to `http:`, `https:`, `mailto:`, and relative paths/queries/fragments; other schemes (`javascript:`, `data:`, `vbscript:`, etc.) and protocol-relative/backslash tricks render the link label as plain text without an `<a>`.
-- `markdown.highlight_blood(code: str) -> str` — syntax-highlights Blood source into escaped HTML spans (`tok-keyword`, `tok-type`, `tok-constant`, `tok-annotation`, `tok-string`, `tok-number`, `tok-comment`, `tok-function`, `tok-operator`). Matching public helpers exist for the other languages: `highlight_bash`, `highlight_env`, `highlight_config`, `highlight_json`, and `highlight_xml`.
+- `markdown.render(source: str) -> str` — converts Markdown to HTML: headings with anchor ids, paragraphs, bold/italic, inline code, links, fenced code blocks, unordered/ordered lists, blockquotes, tables, horizontal rules, and HTML escaping for raw text. Fenced `blood` blocks (and untagged fences, since Blood is the default language of the guide) and `bash`/`sh`/`shell`/`zsh`, `env`/`dotenv`, `config`/`ini`/`toml`/`yaml`/`yml`, `nginx`, `apache`/`apache2`/`httpd`, `json`, and `xml` fences are syntax-highlighted into escaped `<span class="tok-...">` tokens (keywords, types, constants, annotations, strings, numbers, comments, functions, and operators) with a `language-<name>` class on `<code>`; other language fences (`text`, `css`, `python`, ...) stay escaped plain code. Link targets are restricted to `http:`, `https:`, `mailto:`, and relative paths/queries/fragments; other schemes (`javascript:`, `data:`, `vbscript:`, etc.) and protocol-relative/backslash tricks render the link label as plain text without an `<a>`.
+- `markdown.highlight_blood(code: str) -> str` — syntax-highlights Blood source into escaped HTML spans (`tok-keyword`, `tok-type`, `tok-constant`, `tok-annotation`, `tok-string`, `tok-number`, `tok-comment`, `tok-function`, `tok-operator`). Matching public helpers exist for the other languages: `highlight_bash`, `highlight_env`, `highlight_config`, `highlight_nginx`, `highlight_apache`, `highlight_json`, and `highlight_xml`.
 
 Example code blocks in the viewer:
 
@@ -151,7 +151,7 @@ debug = true
 - `markdown.document(source: str, fallback_title: str) -> markdown.MarkdownDocument` — returns `MarkdownDocument { title, html }` where `html` is wrapped in `<article class="markdown-body">...</article>`.
 - `markdown.escape(text: str) -> str` — HTML-escapes text for custom snippets.
 
-The skeleton's `resources/css/app.css` styles `.markdown-body` (headings, paragraphs, code blocks, tables, lists, blockquotes, links in light/dark mode), `.table-scroll`, and the syntax token classes inside dark code blocks (`.tok-keyword`, `.tok-type`, `.tok-string`, `.tok-comment`, `.tok-number`, `.tok-function`, `.tok-operator`, `.tok-annotation`, `.tok-constant`); rebuild the compiled CSS after changing those styles. The viewer page is available at `/docs` (redirects to `/docs/README.md`) and `/docs/{file}` for any chapter markdown file in `local` and `testing`; outside those environments the routes are not registered and answer `404`.
+The skeleton's `resources/css/app.css` styles `.markdown-body` (headings, paragraphs, code blocks, tables, lists, blockquotes, links in light/dark mode), `.table-scroll`, and the syntax token classes inside dark code blocks (`.tok-keyword`, `.tok-type`, `.tok-string`, `.tok-comment`, `.tok-number`, `.tok-function`, `.tok-operator`, `.tok-annotation`, `.tok-constant`), plus Nginx/Apache config blocks (`.language-nginx`, `.language-apache`, `.language-httpd`); rebuild the compiled CSS after changing those styles. The viewer page is available at `/docs` (redirects to `/docs/README.md`), `/docs/{file}`, and `/docs/es/{file}` for the Spanish chapter translations in `local` and `testing`; outside those environments the routes are not registered and answer `404`.
 
 ## Tailwind CSS v4 setup
 

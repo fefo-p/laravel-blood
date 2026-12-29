@@ -1,0 +1,114 @@
+# Guía de Laravel Bloodline
+
+Este directorio es la guía capítulo por capítulo para crear aplicaciones web con **Laravel Bloodline** y el [lenguaje de programación Blood](https://blood-lang.org/). Comienza con una aplicación "Hola, mundo" en funcionamiento y avanza hasta SQL, relaciones, autenticación, colas, eventos y despliegue en producción.
+
+El mismo directorio `docs/` se distribuye dentro de cada proyecto creado por el generador `laravel-blood`, así que puedes leerla sin conexión junto a tu código. La versión en inglés está en [`../README.md`](../README.md).
+
+El visor de documentación está disponible en `/docs` en `local` y `testing`; en producción está deshabilitado (`404`).
+
+## Crear un proyecto
+
+```sh
+# From the directory containing the built laravel-blood executable:
+./laravel-blood my-app
+cd my-app
+
+blood check
+blood test
+blood run     # http://127.0.0.1:8080/
+```
+
+Qué crea la instalación:
+
+- `.env` copiado de `.env.example`, con `APP_NAME` actualizado a partir del nombre del directorio de destino (`my-app` → `APP_NAME="My App"`, `my_cool_app` → `APP_NAME="My Cool App"`; `.`/`..`/la raíz usan `Laravel Bloodline App` como valor de respaldo).
+- Una nueva `APP_KEY=base64:...` (32 bytes aleatorios, base64 estándar) escrita automáticamente durante la instalación, incluso sin `-k`.
+
+Opciones del instalador:
+
+```sh
+./laravel-blood -v                  # or --version: laravel-blood 0.23.0 (Laravel Bloodline 0.23.0)
+./laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
+./laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
+./laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
+./laravel-blood --update            # from an app root: update all app files to the latest release
+./laravel-blood --update 0.23.0     # from an app root: update to a specific version (v0.23.0 also accepted)
+./laravel-blood --help              # usage and options
+```
+
+Desde la raíz de una aplicación existente, `laravel-blood --update` actualiza cada archivo generado (archivos del esqueleto de la aplicación, `vendor/laravel_bloodline/`, `vendor/laravel_markdown/`, `docs/`, `.env.example` y `package.lock`) a la última versión o a la versión pasada como argumento (`X.Y.Z`). Los archivos modificados se listan antes de escribir nada y el comando pregunta `Overwrite these files and update? [y/N]`; responde `y`/`yes` para aplicar la actualización, o cualquier otra cosa para cancelar sin cambiar archivos. `.env` queda intacto.
+
+Si un `.env` existente ya contiene una `APP_KEY` real, rotarla con `-k` muestra una advertencia con el valor actual y pregunta `Replace existing APP_KEY with a newly generated value? [y/N]`; responde `y`/`yes` para reemplazarla o cualquier otra cosa/Enter/EOF para conservarla. Las claves de marcador iniciales (`laravel-bloodline-dev-key-change-me`) se reemplazan automáticamente durante una instalación nueva sin preguntar. Pasar `-k` contra un directorio de aplicación existente que tiene un `.env` actualiza solo la clave y no sobrescribe los archivos de la aplicación.
+
+En este repositorio el ejecutable se puede compilar desde el paquete de CLI:
+
+```sh
+blood build cli.main -o laravel-blood
+```
+
+Un proyecto generado tiene la siguiente estructura:
+
+```text
+my-app/
+  workspace.blood          # workspace root: members [".", "vendor/*"], toolchain, grants
+  package.blood            # your application package (entry: laravel.main)
+  package.lock             # locked Blood dependencies (http, sql, sql.sqlite, sql.pg, pg, config, ...)
+  .env.example             # every config key with defaults; copy to .env
+  app/                     # your application code (namespace app)
+  bootstrap/               # build_app / build_app_with
+  config/                  # AppSettings and database helpers
+  database/                # migrations, seeders
+  docs/                    # this guide
+  public/                  # entrypoint (laravel.main)
+  resources/               # views and Tailwind CSS
+  routes/                  # web and API action routes
+  storage/                 # runtime placeholders
+  tests/                   # feature tests
+  vendor/
+    laravel_bloodline/     # framework package (namespace laravel)
+      package.blood
+      src/
+    laravel_markdown/      # Markdown document viewer package (namespace markdown)
+      package.blood
+      src/
+```
+
+Solo los archivos bajo `app/` usan `namespace app`. Los archivos del esqueleto (`config/`, `bootstrap/`, `routes/`, `resources/views/`, `public/`, `database/migrations/`, `tests/Feature/`) usan `namespace laravel` en la aplicación inicial, igual que el espacio de nombres del framework. El framework en sí vive en `vendor/laravel_bloodline/` con su propio manifiesto de paquete y su espacio de nombres (`namespace laravel`), y el visor Markdown predeterminado vive en `vendor/laravel_markdown/` (`namespace markdown`). Los paquetes futuros se pueden colocar en `vendor/<name>/` con su propio `package.blood` y su propio espacio de nombres; el workspace incluye `vendor/*` automáticamente y agregas una dependencia `.Path` en `package.blood` cuando quieres usar uno. Consulta el [Capítulo 3](03-project-layout-and-effects.md#paquetes-y-el-directorio-vendor).
+
+## Mapa de capítulos
+
+Léelos en orden si eres nuevo en Blood o en el framework. Cada capítulo es lo bastante autocontenido para volver a él más tarde como referencia.
+
+1. [Hola, mundo](01-hello-world.md) — crea una aplicación, ejecuta las comprobaciones, agrega tu primera ruta y tu primera prueba.
+2. [Conceptos básicos del lenguaje Blood](02-language-basics.md) — sintaxis, tipos, structs, enums, coincidencia de patrones, errores, cadenas, bucles y propiedad.
+3. [Estructura del proyecto y efectos](03-project-layout-and-effects.md) — paquetes, `vendor/`, `.env`, servicios/capas, acciones, controladores y cableado de arranque.
+4. [Enrutamiento, HTTP y middleware](04-routing-http-middleware.md) — parámetros, grupos, nombres, recursos, redirecciones, peticiones, respuestas, CORS, CSRF y errores.
+5. [Vistas, parciales y Tailwind CSS v4](05-views-partials-and-tailwind.md) — plantillas, escapes, diseños, secciones, parciales y reconstrucción del CSS compilado.
+6. [Validación, formularios y CSRF](06-validation-forms-csrf.md) — reglas de validación, reglas personalizadas, peticiones de formulario, datos flash y formularios protegidos por CSRF.
+7. [Sesiones, autenticación y gates](07-sessions-auth-gates.md) — sesiones, datos flash, inicio/cierre de sesión, sesiones recordadas, `Gate` y hash PBKDF2.
+8. [SQL, migraciones y repositorios](08-database-migrations-repositories.md) — capas SQL, migraciones, reversión, esquema, repositorios y transacciones.
+9. [Constructor de consultas y relaciones](09-query-builder-relationships.md) — filtros, grupos, agregados, upsert, relaciones estilo Eloquent, carga anticipada, pivotes y morfs.
+10. [Servicios, caché, colas, correo, eventos y registro](10-services-cache-queue-mail-events-log.md) — capas de servicio, TTL de caché, colas SQL, correo, cadenas de eventos y destinos de registro.
+11. [Pruebas](11-testing.md) — `TestClient`, `TestResponse`, capas explícitas, pruebas de persistencia y `http.call` a nivel de conexión.
+12. [Patrones avanzados y publicación](12-advanced-openapi-inertia-deployment.md) — recursos, redirecciones, OpenAPI, helper de Inertia, activos, paginación, configuración de producción y límites.
+13. [Despliegue](13-deploy.md) — compila un binario de producción, ejecútalo con systemd y publícalo detrás de Nginx o Apache (proxy inverso con TLS y servicio directo del binario).
+
+English: [English](../README.md).
+
+## El ciclo diario
+
+```sh
+blood check     # type-check and ownership
+blood test      # run every test in the workspace
+blood lint      # soundness, style, and dead-code checks (keep 0 findings)
+blood run       # compile and serve; Ctrl-C to stop
+```
+
+Usa `blood map`, `blood show SYMBOL --sig` y `blood guide <topic>` siempre que necesites inspeccionar el framework o la biblioteca estándar. El código fuente del framework se puede leer en `vendor/laravel_bloodline/src/`.
+
+## Convenciones usadas en esta guía
+
+- Los bloques de código son código Blood a menos que estén marcados con un lenguaje como `bash`/`sh`, `env`, `config`, `json`, `xml`, `nginx`, `apache`, `text` o `yaml`; los bloques `blood`/sin etiqueta y los de bash, env, config, nginx, apache/httpd, JSON y XML se resaltan con colores de tokens en el visor `/docs` (otros lenguajes se muestran como código plano escapado).
+- `laravel.*` significa un símbolo del paquete del framework (por ejemplo `laravel.Response` o `laravel.SqlRepository`).
+- Los archivos bajo `app/` pueden llamar a sus propias funciones sin prefijo; los archivos en `namespace laravel` (como `routes/web.blood` o las pruebas) llaman a los símbolos de la aplicación como `app.*`.
+- Blood no tiene imports ni alias de tipos; escribe las rutas completas.
+- Los comandos asumen que el ejecutable `blood` está en tu `PATH` (`export PATH="$HOME/.blood/bin:$PATH"` en esta máquina).

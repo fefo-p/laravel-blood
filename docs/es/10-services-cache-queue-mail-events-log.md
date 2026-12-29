@@ -1,0 +1,170 @@
+# 10 — Servicios, caché, colas, correo, eventos y registro
+
+Este capítulo cubre los servicios auxiliares disponibles para controladores y helpers.
+
+## CacheStore
+
+El servicio `laravel.CacheStore` almacena valores de tipo cadena con un TTL opcional. El tiempo siempre es explícito (`now_ms`) para que las pruebas sean deterministas.
+
+```blood
+let now: u64 = std.perf.now_ns() / 1_000_000
+
+laravel.CacheStore.put("stats:projects", "12", .Some(15_000), now)?  // 15s TTL
+laravel.CacheStore.forever("site:tagline", "Plan work. Ship with clarity.")?
+let cached: Option<str> = laravel.CacheStore.get("stats:projects", now)?
+let exists: bool = laravel.CacheStore.has("stats:projects", now)?
+let hits: i64 = laravel.CacheStore.increment("api:requests", 1, now)?
+let removed: bool = laravel.CacheStore.forget("stats:projects")?
+laravel.CacheStore.flush()?
+let size: u64 = laravel.CacheStore.len()?
+let expired: u64 = laravel.CacheStore.gc(now)?
+```
+
+- En producción se usa `CacheStore.Database` (tabla `cache_entries`, migración 900002 aplicada automáticamente al arrancar); las pruebas usan `CacheStore.Memory`.
+- Todas las operaciones declaran `fails { sql.Error }`; las personas que llaman usan `?` o manejan los errores.
+- Cachea JSON o cadenas simples; decodifica con `std.json.decode<T>(text)` dentro de `try`/`catch` cuando la forma en caché pueda cambiar (consulta `dashboard_stats` en Helix).
+- Invalida las claves cuando las escrituras cambien el valor calculado. No cachees secretos por usuario salvo que la clave incluya el id del usuario.
+- Las capas `.Memory` se comparten mediante `Shared<Mutex<...>>` dentro de un mismo ámbito `provide` y se reinician por cada prueba o proceso.
+
+## Colas y DatabaseQueue
+
+`laravel.Queue<J>` es una cola FIFO en memoria con despacho diferido, reintentos e inspección de trabajos fallidos. `laravel.DatabaseQueue<J>` persiste los trabajos como filas JSON en `queue_jobs` (migración 900003, aplicada automáticamente por `DatabaseQueue.new`). Usa `DatabaseQueue` en producción.
+
+```blood
+@derive(std.Json, Eq, Show)
+pub struct TaskNotification {
+    pub task_id: u64,
+    pub project_id: u64,
+    pub title: str,
+}
+
+fn handle_notification(job: TaskNotification, _attempt: u64) -> laravel.JobResult {
+    laravel.Log.info("notify task ${job.task_id}: ${job.title}")
+    .Done
+}
+
+pub fn enqueue(task: TaskNotification, now_ms: u64) -> () needs { sql.Db } fails { sql.Error } {
+    let queue: laravel.DatabaseQueue<TaskNotification> = laravel.DatabaseQueue.new(handle_notification)?
+    queue.set_max_attempts(3)
+    queue.set_backoff_ms(1_000)
+    let _id: i64 = queue.dispatch(task, now_ms)?
+}
+
+pub fn drain(now_ms: u64) -> laravel.WorkReport needs { sql.Db } fails { sql.Error } {
+    let queue: laravel.DatabaseQueue<TaskNotification> = laravel.DatabaseQueue.new(handle_notification)?
+    queue.work(now_ms)?
+}
+```
+
+- Firma del manejador: `fn(J, u64) -> JobResult`, donde el intento comienza en 1. Devuelve `.Done`, `.Retry(reason)` (se reintenta hasta `max_attempts`, esperando `backoff_ms * attempt` ms) o `.Fail(reason)`.
+- `dispatch(job, now_ms)` se ejecuta de inmediato (disponible ahora); `later(job, delay_ms, now_ms)` programa la ejecución; `pending()`, `failed_count()`, `failed()`, `retry_failed(now_ms)`, `work(now_ms)`, `clear()`.
+- `WorkReport { processed, succeeded, released, failed }`.
+- La `Queue` en memoria tiene la misma semántica de manejador y reintentos, además de `work_until_empty(q, now)` y `work_for(q, start, duration, tick)` para tiempo simulado; las pruebas cubren ambos drivers.
+- Una petición o acción de controlador debería encolar trabajo y dejar que una acción o proceso trabajador explícito lo drene (`queue.work(now_ms)`), o bien proporcionar un bucle trabajador separado. No hay un demonio en segundo plano integrado.
+
+## Correo
+
+`laravel.Mail` es un servicio:
+
+```blood
+pub fn notify_task(task: Task, recipient: str) -> () needs { laravel.Mail } {
+    let subject: str = "New task: ${task.title}"
+    let body: str = "Task #${task.id} was added to project #${task.project_id}."
+    laravel.Mail.send(
+        laravel.MailMessage.new("noreply@example.com", recipient, subject).text(body)
+    )
+}
+```
+
+`MailMessage` admite `.text(body)`, `.html(body)` (ambos generan `multipart/alternative`), `.cc`, `.bcc` y `.reply_to`. Los valores de las cabeceras se sanean contra inyección por CR/LF. `send`, `len`, `is_empty`, `messages`, `last` y `clear` son operaciones del servicio.
+
+Capas: `Mail.Memory` mantiene una bandeja de salida en memoria para las pruebas (`Mail.len()`, `Mail.last()`, `Mail.messages()`); `Mail.Log` renderiza cada mensaje mediante `Log.info` y no mantiene bandeja de salida (inicio de producción). Todavía no hay transporte SMTP.
+
+## Eventos
+
+`laravel.EventDispatcher` es un bus de eventos síncrono y puro. Los oyentes son punteros a función `fn(event: str, payload: str) -> str` que transforman el payload en el orden de registro:
+
+```blood
+fn add_prefix(event: str, payload: str) -> str {
+    let out: str = ""
+    out.push(event)
+    out.push(": ")
+    out.push(payload)
+    out
+}
+
+fn add_check_mark(_event: str, payload: str) -> str {
+    let out: str = ""
+    out.push(payload)
+    out.push(" ✓")
+    out
+}
+
+pub fn record_activity(event: str, payload: str) -> str needs { laravel.Log } {
+    let dispatcher: laravel.EventDispatcher = laravel.EventDispatcher.new()
+    dispatcher.listen(event.clone(), add_prefix)
+    dispatcher.listen(event.clone(), add_check_mark)
+    let line: str = dispatcher.dispatch(event, payload)
+    laravel.Log.info(line)
+    line
+}
+```
+
+Están disponibles `forget(event)`, `has_listeners`, `listener_count`, `event_names` y `clear`. Como las listas de oyentes con punteros a función no se pueden almacenar en un servicio `Shared<Mutex<...>>` en Blood 0.0.26, construye un `EventDispatcher` donde se use (o mantenlo como un valor puro que se pasa a través de los helpers).
+
+## Registro (logging)
+
+Los despliegues escriben las líneas de peticiones y errores en `storage/logs/laravel.log` (y en stderr), así que da al usuario del servicio un directorio `storage/logs/` escribible y envíalo al journal de systemd o a un rotador de logs; consulta [Capítulo 13 — Despliegue](13-deploy.md).
+
+Operaciones del servicio `laravel.Log`: `write(level, message)`, `info`, `warn`, `error`, `entries()`, `clear()`.
+
+- `Log.Stdio` (predeterminado; requiere `std.sys.Stdio`) escribe `[level] message` en stderr.
+- `Log.Json` (requiere `std.sys.Stdio`) escribe `{"level":...,"message":...}` como una línea JSON por registro en stderr.
+- `Log.File(path)` (requiere `std.sys.Fs` y `std.sys.Stdio`) añade las mismas líneas JSON a `path`, creando los directorios padre y el archivo cuando sea necesario, y refleja cada línea en stderr. La app de inicio en producción usa `Log.File("storage/logs/laravel.log")`, por lo que las líneas de petición también aparecen en `storage/logs/laravel.log` (`storage/logs/` estaba vacío antes porque `Log.Json` solo escribía en stderr).
+- `Log.Memory` registra valores `LogRecord` para las pruebas (`Log.entries()`, `Log.clear()`).
+- `Log.Null` descarta todo.
+
+`Application.dispatch` registra una línea de petición `info` por cada petición (`GET / -> 200 (1ms)`) y registra los errores 5xx del manejador mediante `Log.error`. Usa `Log.info`/`warn`/`error` en los controladores para registrar eventos de dominio.
+
+## Ejemplo con enlace a servicios: panel en caché
+
+```blood
+@derive(Copy, std.Json, Eq, Show)
+pub struct DashboardStats {
+    pub projects: u64,
+    pub tasks: u64,
+    pub done: u64,
+}
+
+pub fn dashboard_stats(now_ms: u64) -> DashboardStats needs { sql.Db, laravel.CacheStore } fails { sql.Error } {
+    if laravel.CacheStore.get("stats:dashboard", now_ms) is .Some(text) {
+        let cached: Option<DashboardStats> = try {
+            .Some(std.json.decode<DashboardStats>(text)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        if cached is .Some(stats) {
+            return stats
+        }
+    }
+    let projects: u64 = laravel.QueryBuilder.table("projects").count()?.to_u64()
+    let tasks: u64 = laravel.QueryBuilder.table("tasks").count()?.to_u64()
+    let done: u64 = laravel.QueryBuilder.table("tasks").where_eq("status", sql.text("done")).count()?.to_u64()
+    let stats: DashboardStats = DashboardStats { projects, tasks, done }
+    laravel.CacheStore.put("stats:dashboard", std.json.encode(stats), .Some(15_000), now_ms)?
+    stats
+}
+
+pub fn invalidate_dashboard() -> () needs { laravel.CacheStore } fails { sql.Error } {
+    let _ = laravel.CacheStore.forget("stats:dashboard")?
+}
+```
+
+Pasos para añadir una página o API en caché:
+1. Crea una estructura de estadísticas que derive `std.Json` (además de `Copy` si todos los campos son copiables y el linter lo pide).
+2. Implementa un helper con `needs { sql.Db, laravel.CacheStore }` que lea la caché, decodifique de forma defensiva, recalcule con `QueryBuilder` y almacene con un TTL.
+3. Llama a `invalidate` en las mutaciones de proyectos y tareas.
+4. Añade el servicio o servicios a los `needs` del controlador, a los `needs` de `AppActions` y a cada bloque `provide` (producción y pruebas).
+5. Prueba los aciertos y fallos de caché y la invalidación comprobando las salidas antes y después de las escrituras.
+
+Siguiente: [Capítulo 11 — Pruebas](11-testing.md).

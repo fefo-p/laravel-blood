@@ -275,6 +275,14 @@ priv fn is_config_language(lang: str) -> bool {
     lang == "config" || lang == "ini" || lang == "toml" || lang == "yaml" || lang == "yml"
 }
 
+priv fn is_nginx_language(lang: str) -> bool {
+    lang == "nginx"
+}
+
+priv fn is_apache_language(lang: str) -> bool {
+    lang == "apache" || lang == "apache2" || lang == "httpd"
+}
+
 priv fn highlighted_code_block(lang: str, body: str) -> str {
     let out: str = "<pre><code class=\"language-"
     out.push(escape(lang))
@@ -297,6 +305,12 @@ priv fn code_block(code: str, language: str) -> str {
     }
     if is_config_language(lang) {
         return highlighted_code_block(lang, highlight_config(code))
+    }
+    if is_nginx_language(lang) {
+        return highlighted_code_block(lang, highlight_nginx(code))
+    }
+    if is_apache_language(lang) {
+        return highlighted_code_block(lang, highlight_apache(code))
     }
     if lang == "json" {
         return highlighted_code_block(lang, highlight_json(code))
@@ -1019,6 +1033,196 @@ priv fn highlight_config_value(code: str, start: u64, end: u64, env: bool) -> st
         i += 1
     }
     out.push(escape(code[plain_start..end].clone()))
+    out
+}
+
+priv fn is_nginx_block_word(word: str) -> bool {
+    if word == "http" || word == "events" || word == "server" || word == "location" { return true }
+    if word == "upstream" || word == "map" || word == "types" || word == "geo" { return true }
+    if word == "stream" || word == "split_clients" || word == "limit_except" { return true }
+    if word == "if" || word == "return" || word == "rewrite" { return true }
+    false
+}
+
+priv fn is_server_boolean(word: str) -> bool {
+    if word == "true" || word == "false" || word == "on" || word == "off" { return true }
+    if word == "On" || word == "Off" { return true }
+    if word == "yes" || word == "no" { return true }
+    false
+}
+
+priv fn server_line_has_brace(bytes: [u8], start: u64, end: u64) -> bool {
+    let j: u64 = start
+    while j < end && (bytes[j] == ' ' || bytes[j] == '\t' || bytes[j] == '\r') {
+        j += 1
+    }
+    j < end && bytes[j] == '{'
+}
+
+/// Syntax-highlights an Nginx configuration into escaped HTML spans.
+pub fn highlight_nginx(code: str) -> str {
+    highlight_server_config(code, false)
+}
+
+/// Syntax-highlights an Apache HTTP Server configuration into escaped HTML spans.
+pub fn highlight_apache(code: str) -> str {
+    highlight_server_config(code, true)
+}
+
+priv fn highlight_server_config(code: str, apache: bool) -> str {
+    let out: str = ""
+    let bytes: [u8] = code
+    let n: u64 = bytes.len()
+    let start: u64 = 0
+    while start < n {
+        let end: u64 = start
+        while end < n && bytes[end] != '\n' {
+            end += 1
+        }
+        out.push(highlight_server_config_line(code, start, end, apache))
+        if end < n {
+            out.push("\n")
+            start = end + 1
+        } else {
+            start = end
+        }
+    }
+    out
+}
+
+priv fn highlight_server_config_line(code: str, start: u64, end: u64, apache: bool) -> str {
+    let out: str = ""
+    let bytes: [u8] = code
+    let plain_start: u64 = start
+    let i: u64 = start
+    let stmt_start: bool = true
+    while i < end {
+        let b: u8 = bytes[i]
+        if b == ' ' || b == '\t' || b == '\r' {
+            i += 1
+            continue
+        }
+        if b == '#' {
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-comment"))
+            return out
+        }
+        if b == '"' || b == '\'' {
+            let qend: u64 = quoted_end(bytes, i, b)
+            let clamped: u64 = if qend > end { end } else { qend }
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, clamped, "tok-string"))
+            i = clamped
+            plain_start = i
+            stmt_start = false
+            continue
+        }
+        if b == '$' && i + 1 < end {
+            let vend: u64 = shell_var_end(bytes, i)
+            let clamped: u64 = if vend > end { end } else { vend }
+            if clamped > i + 1 {
+                out.push(plain_slice(code, plain_start, i))
+                out.push(token_span(code, i, clamped, "tok-constant"))
+                i = clamped
+                plain_start = i
+                stmt_start = false
+                continue
+            }
+        }
+        if apache && b == '<' {
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, i + 1, "tok-operator"))
+            i += 1
+            plain_start = i
+            if i < end && bytes[i] == '/' {
+                out.push(token_span(code, i, i + 1, "tok-operator"))
+                i += 1
+                plain_start = i
+            }
+            if i < end && is_ident_start(bytes[i]) {
+                let tag_end: u64 = i + 1
+                while tag_end < end && (is_ident_continue(bytes[tag_end]) || bytes[tag_end] == '-') {
+                    tag_end += 1
+                }
+                out.push(plain_slice(code, plain_start, i))
+                out.push(token_span(code, i, tag_end, "tok-keyword"))
+                i = tag_end
+                plain_start = i
+            }
+            stmt_start = false
+            continue
+        }
+        if apache && b == '>' {
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, i + 1, "tok-operator"))
+            i += 1
+            plain_start = i
+            stmt_start = false
+            continue
+        }
+        if b == '{' || b == '}' || b == ';' {
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, i + 1, "tok-operator"))
+            i += 1
+            plain_start = i
+            stmt_start = true
+            continue
+        }
+        if b >= '0' && b <= '9' && (i == start || !is_ident_continue(bytes[i - 1])) {
+            let nend: u64 = number_end(bytes, i)
+            let clamped: u64 = if nend > end { end } else { nend }
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, clamped, "tok-number"))
+            i = clamped
+            plain_start = i
+            stmt_start = false
+            continue
+        }
+        if (b == '/' || (b == 'h' && (code[i..end].starts_with("http://") || code[i..end].starts_with("https://")))) && !stmt_start {
+            let vend: u64 = i + 1
+            while vend < end && bytes[vend] != ' ' && bytes[vend] != '\t' && bytes[vend] != '\r' && bytes[vend] != ';' && bytes[vend] != '{' && bytes[vend] != '}' && bytes[vend] != '#' {
+                vend += 1
+            }
+            if vend > i {
+                out.push(plain_slice(code, plain_start, i))
+                out.push(token_span(code, i, vend, "tok-string"))
+                i = vend
+                plain_start = i
+                stmt_start = false
+                continue
+            }
+        }
+        if is_ident_start(b) {
+            let wend: u64 = i + 1
+            while wend < end && (is_ident_continue(bytes[wend]) || bytes[wend] == '-') {
+                wend += 1
+            }
+            let word: str = code[i..wend].clone()
+            let kind: str = if stmt_start {
+                if apache {
+                    "tok-function"
+                } else if is_nginx_block_word(word) || server_line_has_brace(bytes, wend, end) {
+                    "tok-keyword"
+                } else {
+                    "tok-function"
+                }
+            } else if is_server_boolean(word) || is_config_keyword(word) {
+                "tok-keyword"
+            } else {
+                ""
+            }
+            if kind.len() > 0 {
+                out.push(plain_slice(code, plain_start, i))
+                out.push(token_span(code, i, wend, kind))
+                plain_start = wend
+            }
+            i = wend
+            stmt_start = false
+            continue
+        }
+        i += 1
+    }
+    out.push(plain_slice(code, plain_start, end))
     out
 }
 

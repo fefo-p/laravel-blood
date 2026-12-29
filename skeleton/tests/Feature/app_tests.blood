@@ -84,6 +84,8 @@ test "home, health, API health, and compiled CSS respond" {
         assert (css.text() ?? "").contains(".dark")
         assert (css.text() ?? "").contains(".markdown-body")
         assert (css.text() ?? "").contains(".tok-keyword")
+        assert (css.text() ?? "").contains(".language-nginx")
+        assert (css.text() ?? "").contains(".language-apache")
 
         let health: laravel.TestResponse = client.get(application, "/health")
         assert health.status_is(200)
@@ -105,8 +107,22 @@ test "home, health, API health, and compiled CSS respond" {
         assert docs.see("<h1 id=\"laravel-bloodline-guide\">Laravel Bloodline Guide</h1>")
         assert docs.see("href=\"01-hello-world.md\"")
         assert docs.see("<code>")
+        assert docs.see("href=\"/docs/es/README.md\"")
         assert docs.see("<title>Laravel Bloodline Guide · Laravel Bloodline App</title>")
         assert !docs.see(r#"$title"#)
+
+        let docs_es_redirect: laravel.TestResponse = client.get(application, "/docs/es")
+        assert docs_es_redirect.status_is(302)
+        assert docs_es_redirect.location() == .Some("/docs/es/README.md")
+
+        let docs_es: laravel.TestResponse = client.get(application, "/docs/es/README.md")
+        assert docs_es.status_is(200)
+        assert (docs_es.header("content-type") ?? "").contains("text/html")
+        assert docs_es.see("<article class=\"markdown-body\">")
+        assert docs_es.see("Guía de Laravel Bloodline")
+        assert docs_es.see("href=\"01-hello-world.md\"")
+        assert docs_es.see("href=\"/docs/README.md\"")
+        assert docs_es.see("href=\"/docs/es/README.md\"")
 
         let chapter: laravel.TestResponse = client.get(application, "/docs/01-hello-world.md")
         assert chapter.status_is(200)
@@ -124,9 +140,26 @@ test "home, health, API health, and compiled CSS respond" {
         assert viewer.see("<code class=\"language-json\">")
         assert viewer.see("<code class=\"language-xml\">")
 
+        let deploy: laravel.TestResponse = client.get(application, "/docs/13-deploy.md")
+        assert deploy.status_is(200)
+        assert deploy.see("Deploy")
+        assert deploy.see("<code class=\"language-nginx\">")
+        assert deploy.see("<code class=\"language-apache\">")
+        assert deploy.see("tok-comment")
+        assert deploy.see("tok-function")
+
+        let deploy_es: laravel.TestResponse = client.get(application, "/docs/es/13-deploy.md")
+        assert deploy_es.status_is(200)
+        assert deploy_es.see("13 — Despliegue")
+        assert deploy_es.see("<code class=\"language-nginx\">")
+        assert deploy_es.see("<code class=\"language-apache\">")
+
         let missing_doc: laravel.TestResponse = client.get(application, "/docs/missing.md")
         assert missing_doc.status_is(404)
         assert missing_doc.see("Documentation page not found")
+        let missing_doc_es: laravel.TestResponse = client.get(application, "/docs/es/missing.md")
+        assert missing_doc_es.status_is(404)
+        assert missing_doc_es.see("Documentation page not found")
 
         for path in [
             "/docs/../.env",
@@ -143,6 +176,18 @@ test "home, health, API health, and compiled CSS respond" {
         }
         let decoded_doc: laravel.TestResponse = client.get(application, "/docs/%52EADME.md")
         assert decoded_doc.status_is(200) && decoded_doc.see("Laravel Bloodline Guide")
+        for path in [
+            "/docs/es/../.env",
+            "/docs/es/..%2f.env",
+            "/docs/es/%2e%2e%2f.env",
+            "/docs/es/README.md%00.txt",
+            "/docs/es/.env.md",
+            "/docs/es/README.MD",
+        ] {
+            let blocked: laravel.TestResponse = client.get(application, path)
+            assert blocked.status == 404 || blocked.status == 400
+            assert !(blocked.text() ?? "").contains("APP_KEY")
+        }
 
         let missing_page: laravel.TestResponse = client.get(application, "/missing")
         assert missing_page.status_is(404)
@@ -216,6 +261,8 @@ test "home, health, API health, and compiled CSS respond" {
         assert application.url("api.health", []) == .Some("/api/health")
         assert application.url("docs", []) == .Some("/docs")
         assert application.url("docs.page", [("file", "README.md")]) == .Some("/docs/README.md")
+        assert application.url("docs.es", []) == .Some("/docs/es")
+        assert application.url("docs.es.page", [("file", "README.md")]) == .Some("/docs/es/README.md")
 
         laravel.Sessions.configure("laravel_session", 1, false, "Lax")?
         let stale: laravel.Request = laravel.Request.get("/")
@@ -250,10 +297,14 @@ test "production settings hide docs and require a real APP_KEY" {
         let client: laravel.TestClient = laravel.TestClient.new()
         assert application.url("docs", []) is .None
         assert application.url("docs.page", [("file", "README.md")]) is .None
+        assert application.url("docs.es", []) is .None
+        assert application.url("docs.es.page", [("file", "README.md")]) is .None
         let docs: laravel.TestResponse = client.get(application, "/docs")
         assert docs.status_is(404)
         let doc_page: laravel.TestResponse = client.get(application, "/docs/README.md")
         assert doc_page.status_is(404)
+        let doc_page_es: laravel.TestResponse = client.get(application, "/docs/es/README.md")
+        assert doc_page_es.status_is(404)
         let home: laravel.TestResponse = client.get(application, "/")
         assert home.status_is(200)
         assert home.see("Hello, world.")

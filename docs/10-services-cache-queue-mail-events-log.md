@@ -114,6 +114,8 @@ pub fn record_activity(event: str, payload: str) -> str needs { laravel.Log } {
 
 ## Logging
 
+Deployments write request and error lines to `storage/logs/laravel.log` (and stderr), so give the service user a writable `storage/logs/` directory and ship it to systemd journal or a log rotator; see [Chapter 13 — Deploy](13-deploy.md).
+
 `laravel.Log` service operations: `write(level, message)`, `info`, `warn`, `error`, `entries()`, `clear()`.
 
 - `Log.Stdio` (default; needs `std.sys.Stdio`) writes `[level] message` to stderr.

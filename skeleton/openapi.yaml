@@ -157,6 +157,67 @@ paths:
             text/html:
               schema:
                 type: string
+  /docs/es:
+    get:
+      tags: [Docs]
+      operationId: docsSpanishIndex
+      summary: Redirect to the bundled Spanish documentation index
+      description: Registered only when `APP_ENV` is `local` or `testing`; other environments answer `404`.
+      responses:
+        "200":
+          description: Spanish documentation index HTML at `/docs/es/README.md` after following the redirect.
+          content:
+            text/html:
+              schema:
+                type: string
+        "302":
+          description: Redirect to the Spanish documentation index.
+          headers:
+            Location:
+              schema:
+                type: string
+              example: /docs/es/README.md
+        "404":
+          description: Documentation viewer is disabled or the route is not registered.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "4XX":
+          description: Malformed HTTP request rejected before dispatch.
+  /docs/es/{file}:
+    get:
+      tags: [Docs]
+      operationId: docsSpanishPage
+      summary: Render a bundled Spanish Markdown chapter
+      description: |
+        Registered only when `APP_ENV` is `local` or `testing` (otherwise `404`). Filenames are
+        confined to `docs/es/` and limited to `[A-Za-z0-9._-]+`.md; invalid or missing names return
+        `404`.
+      parameters:
+        - name: file
+          in: path
+          required: true
+          description: Markdown filename under `docs/es/`.
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9._-]+\.md$'
+          example: README.md
+      responses:
+        "200":
+          description: Styled Spanish HTML documentation page.
+          content:
+            text/html:
+              schema:
+                type: string
+        "400":
+          description: Malformed HTTP request rejected before dispatch.
+        "404":
+          description: Documentation viewer is disabled, filename invalid, or file missing.
+          content:
+            text/html:
+              schema:
+                type: string
 components:
   schemas:
     Health:

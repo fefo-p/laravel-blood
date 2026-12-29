@@ -142,3 +142,43 @@ port: 8080
     assert html.contains("<span class=\"tok-comment\">&lt;!-- note --&gt;</span>")
     assert html.contains("<span class=\"tok-operator\">&lt;</span><span class=\"tok-keyword\">item</span> <span class=\"tok-type\">name</span><span class=\"tok-operator\">=</span><span class=\"tok-string\">'a'</span><span class=\"tok-operator\">&gt;</span><span class=\"tok-constant\">&amp;amp;</span> text<span class=\"tok-operator\">&lt;/</span><span class=\"tok-keyword\">item</span><span class=\"tok-operator\">&gt;</span>")
 }
+
+test "nginx and apache config fences are syntax highlighted" {
+    let source: str = r###"```nginx
+# reverse proxy
+server {
+    listen 443 ssl;
+    server_name example.com;
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        add_header X-Test "ok";
+    }
+}
+```
+
+```apache
+# reverse proxy
+<VirtualHost *:443>
+    ServerName example.com
+    SSLEngine on
+    ProxyPass / http://127.0.0.1:8080/ retry=0
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+</VirtualHost>
+```"###
+    let html: str = render(source)
+    assert html.contains("<pre><code class=\"language-nginx\">")
+    assert html.contains("<span class=\"tok-comment\"># reverse proxy</span>")
+    assert html.contains("<span class=\"tok-keyword\">server</span> <span class=\"tok-operator\">{</span>")
+    assert html.contains("<span class=\"tok-function\">listen</span> <span class=\"tok-number\">443</span> ssl<span class=\"tok-operator\">;</span>")
+    assert html.contains("<span class=\"tok-function\">proxy_pass</span> <span class=\"tok-string\">http://127.0.0.1:8080</span><span class=\"tok-operator\">;</span>")
+    assert html.contains("<span class=\"tok-constant\">$$host</span>")
+    assert html.contains("<span class=\"tok-keyword\">location</span> <span class=\"tok-string\">/</span> <span class=\"tok-operator\">{</span>")
+    assert html.contains("<span class=\"tok-string\">&quot;ok&quot;</span>")
+    assert html.contains("<pre><code class=\"language-apache\">")
+    assert html.contains("<span class=\"tok-operator\">&lt;</span><span class=\"tok-keyword\">VirtualHost</span> *:<span class=\"tok-number\">443</span><span class=\"tok-operator\">&gt;</span>")
+    assert html.contains("<span class=\"tok-function\">SSLEngine</span> <span class=\"tok-keyword\">on</span>")
+    assert html.contains("<span class=\"tok-function\">ProxyPass</span> <span class=\"tok-string\">/</span> <span class=\"tok-string\">http://127.0.0.1:8080/</span>")
+    assert html.contains("<span class=\"tok-operator\">&lt;</span><span class=\"tok-operator\">/</span><span class=\"tok-keyword\">VirtualHost</span><span class=\"tok-operator\">&gt;</span>")
+    assert html.contains("<span class=\"tok-string\">&quot;max-age=31536000; includeSubDomains&quot;</span>")
+}

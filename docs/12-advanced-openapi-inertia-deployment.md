@@ -75,6 +75,8 @@ pub fn projects_page(_req: laravel.Request, _settings: laravel.AppSettings) -> l
 
 ## Production configuration and deployment
 
+See [Chapter 13 — Deploy](13-deploy.md) for complete Nginx and Apache configurations, systemd service setup, TLS guidance, and direct binary serving. This section summarizes the runtime layer choices and checklist.
+
 `public/index.blood` provides production layers depending on `DB_CONNECTION`:
 
 | Layer | Production | Tests |
@@ -100,6 +102,7 @@ Checklist before sharing/hosting:
 9. SQLite files and sidecars are created `0600` by `harden_sqlite_database`; keep database directories owner-only as well. Session payloads are stored as plaintext JSON, so do not store secrets in session values.
 10. Back up the database file or server; reset local demo/development data with `rm -f database.db*`.
 11. Keep `package.lock` committed and run `blood pkg lock` after manifest changes (including adding vendor packages). Expired sessions are reclaimed lazily by `Sessions.gc` in the starter's boot and `start_session` paths; add edge rate limiting if the app is exposed to untrusted traffic.
+12. Put Nginx or Apache in front for TLS and proxy all traffic to `APP_HOST:APP_PORT` on loopback, or follow the direct binary setup in [Chapter 13](13-deploy.md).
 
 ## Limitations and current gaps
 
@@ -118,5 +121,7 @@ Checklist before sharing/hosting:
 - Warm-up demo with full feature coverage: the `demo/` directory in the Laravel Bloodline repository (Helix project tracker: auth, projects/tasks/tags/comments, Dashboard cache, queue, events, Tailwind dark mode).
 - Blood language reference: `blood guide`, `blood guide language`, `blood guide ownership`, `blood guide effects`, `blood guide std`, `blood guide traps`.
 - Repository workflow: `README.md`, `CHANGELOG.md`, and `AGENTS.md` in the Laravel Bloodline repository.
+
+Next: [Chapter 13 — Deploy](13-deploy.md).
 
 You now have the full path from "Hello, world" to a tested, database-backed application with packages under `vendor/`. Happy building!
