@@ -22,16 +22,17 @@ Qué crea la instalación:
 
 - `.env` copiado de `.env.example`, con `APP_NAME` actualizado a partir del nombre del directorio de destino (`my-app` → `APP_NAME="My App"`, `my_cool_app` → `APP_NAME="My Cool App"`; `.`/`..`/la raíz usan `Laravel Bloodline App` como valor de respaldo).
 - Una nueva `APP_KEY=base64:...` (32 bytes aleatorios, base64 estándar) escrita automáticamente durante la instalación, incluso sin `-k`.
+- `herd.yml` en la raíz del proyecto, con `name` igual al nombre del directorio, `php: '8.5'` y una sección `app_server` que ejecuta `blood run` en el puerto que asigne Laravel Herd (`APP_HOST`/`APP_PORT`). Herd con soporte de app-server puede servir la aplicación en `http://<nombre-del-directorio>.test` e iniciarla/detenerla bajo demanda.
 
 Opciones del instalador:
 
 ```sh
-./laravel-blood -v                  # or --version: laravel-blood 0.23.0 (Laravel Bloodline 0.23.0)
+./laravel-blood -v                  # or --version: laravel-blood 0.24.0 (Laravel Bloodline 0.24.0)
 ./laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 ./laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 ./laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
 ./laravel-blood --update            # from an app root: update all app files to the latest release
-./laravel-blood --update 0.23.0     # from an app root: update to a specific version (v0.23.0 also accepted)
+./laravel-blood --update 0.24.0     # from an app root: update to a specific version (v0.24.0 also accepted)
 ./laravel-blood --help              # usage and options
 ```
 
@@ -53,6 +54,7 @@ my-app/
   package.blood            # your application package (entry: laravel.main)
   package.lock             # locked Blood dependencies (http, sql, sql.sqlite, sql.pg, pg, config, ...)
   .env.example             # every config key with defaults; copy to .env
+  herd.yml                 # manifiesto de app-server de Herd (name = directorio; ejecuta blood run)
   app/                     # your application code (namespace app)
   bootstrap/               # build_app / build_app_with
   config/                  # AppSettings and database helpers

@@ -25,16 +25,17 @@ What installation creates:
 
 - `.env` copied from `.env.example`, with `APP_NAME` updated from the target directory name (`my-app` → `APP_NAME="My App"`, `my_cool_app` → `APP_NAME="My Cool App"`; `.`/`..`/root fall back to `Laravel Bloodline App`).
 - A fresh `APP_KEY=base64:...` (32 random bytes, standard base64) written automatically during installation, even without `-k`.
+- `herd.yml` at the project root, with `name` set to the directory name, `php: '8.5'`, and an `app_server` section that runs `blood run` on the port Laravel Herd assigns (`APP_HOST`/`APP_PORT`). Herd with app-server support can serve the app at `http://<directory-name>.test` and start/stop it on demand.
 
 Installer options:
 
 ```sh
-laravel-blood -v                  # or --version: laravel-blood 0.23.0 (Laravel Bloodline 0.23.0)
+laravel-blood -v                  # or --version: laravel-blood 0.24.0 (Laravel Bloodline 0.24.0)
 laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
 laravel-blood --update            # from an app root: update all app files to the latest release
-laravel-blood --update 0.23.0     # from an app root: update to a specific version (v0.23.0 also accepted)
+laravel-blood --update 0.24.0     # from an app root: update to a specific version (v0.24.0 also accepted)
 laravel-blood --help              # usage and options
 ```
 
@@ -52,6 +53,7 @@ my-app/
   package.blood            # your application package (entry: laravel.main)
   package.lock             # locked Blood dependencies (http, sql, sql.sqlite, sql.pg, pg, config, ...)
   .env.example             # every config key with defaults; copy to .env
+  herd.yml                 # Herd app-server manifest (name = directory name; runs blood run)
   app/                     # your application code (namespace app)
   bootstrap/               # build_app / build_app_with
   config/                  # AppSettings and database helpers

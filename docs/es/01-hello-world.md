@@ -19,13 +19,15 @@ El instalador crea automáticamente `.env` a partir de `.env.example`:
 - Se genera y escribe automáticamente en `.env` una nueva `APP_KEY=base64:...` (32 bytes aleatorios).
 - No se necesita `cp .env.example .env` manual ni generar una clave para iniciar una nueva aplicación.
 
+También escribe `herd.yml` en la raíz del proyecto con `name` igual al directorio de instalación (`my-app`), `php: '8.5'` y una sección `app_server` que inicia `blood run` con `APP_HOST=127.0.0.1` y `APP_PORT` igual al puerto que asigna Herd. En Laravel Herd con soporte de app-server (Herd 2.3+), la aplicación se puede servir en `http://my-app.test` y Herd la inicia o detiene bajo demanda.
+
 Banderas opcionales útiles:
 
 ```sh
 ./laravel-blood -v               # print installer/framework version (same as --version)
 ./laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
 ./laravel-blood --update         # from an app root: update all app files to the latest version
-./laravel-blood --update 0.23.0  # from an app root: update to a specific version
+./laravel-blood --update 0.24.0  # from an app root: update to a specific version
 ```
 
 `-k`/`--generate-key` genera 32 bytes aleatorios codificados como `APP_KEY=base64:...`. En una instalación nueva, la clave de marcador de `.env.example` se reemplaza automáticamente. Si el `.env` de una aplicación existente ya tiene una `APP_KEY` real, ejecutar `laravel-blood -k <existing-app-dir>` muestra una advertencia con el valor actual y pregunta si se debe reemplazar (`[y/N]`); responde `y` o `yes` para reemplazarla; de lo contrario, conserva el valor existente y no reescribe los archivos fuente.
