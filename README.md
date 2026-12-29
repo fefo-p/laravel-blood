@@ -9,7 +9,7 @@ A batteries-included web framework for the [Blood programming language](https://
 This public repository is both the **installer download page** and the **framework payload source**:
 
 - Only the `laravel-blood` executable is distributed. You install it once.
-- When you run `laravel-blood <directory>`, it fetches the matching source tag (`v0.23.0`) from this public repository with `git`, copies the application skeleton plus the vendored `laravel_bloodline` and `laravel_markdown` packages into the new app, writes `.env` with an `APP_NAME` derived from the directory name, and generates a fresh `APP_KEY=base64:...`.
+- When you run `laravel-blood <directory>`, it fetches the matching source tag (`v0.23.0`) from this public repository with `git`, copies the application skeleton plus the vendored `laravel_bloodline` and `laravel_markdown` packages into the new app, writes `.env` with an `APP_NAME` derived from the directory name, generates a fresh `APP_KEY=base64:...`, and writes `herd.yml` (Laravel Herd app-server manifest with the directory as its `name`).
 - The complete user guide lives in [`docs/README.md`](docs/README.md) and is also copied into every generated app.
 
 > **Pre-alpha warning.** Blood is early pre-alpha, and its cryptography/TLS are unaudited. `.Memory` layers are process-local; production wiring uses `Sessions.Database`, `CacheStore.Database`, `DatabaseQueue`, `Log.Json`, and `Mail.Log`. The default `APP_KEY` is for local development only. The bundled MySQL adapter speaks plain TCP with `mysql_native_password` only (no TLS); terminate TLS at a trusted proxy and keep database listeners private. Use this for prototypes and experiments with test data, not for production workloads.
@@ -98,7 +98,8 @@ What `laravel-blood my-app` does:
 2. Copies `skeleton/` into `my-app/`, `framework/` into `my-app/vendor/laravel_bloodline/` (package source under `src/`), and `markdown/` into `my-app/vendor/laravel_markdown/`.
 3. Copies `docs/` and the locked `package.lock`.
 4. Creates `.env` from `.env.example`, sets `APP_NAME="My App"` from the target directory name, and replaces the starter placeholder with a fresh 32-byte `APP_KEY=base64:...` (standard base64). SQLite defaults to `database.db`.
-5. Refuses to overwrite a non-empty target directory.
+5. Writes `herd.yml` with `name: my-app`, `php: '8.5'`, and an `app_server` block running `blood run` on Laravel Herd's assigned port (`APP_HOST=127.0.0.1`, `APP_PORT: "{{port}}"`), so Herd with app-server support serves it at `http://my-app.test` on demand.
+6. Refuses to overwrite a non-empty target directory.
 
 Installer options and environment overrides:
 
@@ -151,6 +152,7 @@ my-app/
   package.blood            # app package (entry: laravel.main) with .Path deps to vendor/*
   package.lock             # locked Blood dependencies (http, sql, sql.sqlite, sql.pg, pg, config, ...)
   .env.example             # every config key with defaults
+  herd.yml                 # Laravel Herd app-server manifest (name = directory name)
   app/                     # your application code (namespace app)
   bootstrap/ config/ database/ public/ resources/ routes/ storage/ tests/
   docs/                    # guide, served at /docs/{file}

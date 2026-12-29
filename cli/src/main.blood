@@ -377,6 +377,38 @@ pub fn app_name_for(target: str) -> str {
     humanize_app_name(base)
 }
 
+/// Site name written to `herd.yml`: the installation directory's basename
+/// (falling back for `.`/`..`/root).
+pub fn herd_site_name(target: str) -> str {
+    let base: str = directory_basename(target)
+    if base.len() == 0 || base == "." || base == ".." || base == "/" {
+        return "laravel-bloodline-app"
+    }
+    base
+}
+
+/// Contents of `herd.yml`: Laravel Herd starts `blood run` on demand and passes its chosen
+/// port through `APP_PORT`, which overrides `.env`'s `APP_PORT` in process environment.
+pub fn herd_manifest(target: str) -> str {
+    let name: str = herd_site_name(target)
+    let out: str = "name: "
+    out.push(name)
+    out.push("\n")
+    out.push("php: '8.5'\n")
+    out.push("app_server:\n")
+    out.push("  command: blood run\n")
+    out.push("  env:\n")
+    out.push("    APP_HOST: 127.0.0.1\n")
+    out.push("    APP_PORT: \"{{port}}\"\n")
+    out
+}
+
+/// Writes `herd.yml` at the application root so Laravel Herd serves it as an app server.
+pub fn prepare_herd_file(target: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join(target, "herd.yml")
+    std.sys.write_text(path, herd_manifest(target))?
+}
+
 /// Copies `.env.example` to `.env`, updating `APP_NAME` from the target directory name.
 pub fn prepare_env_file(target: str) -> () needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let env_path: str = std.path.join(target, ".env")
@@ -909,6 +941,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, std.Malformed } {
             },
         }
         prepare_env_file(target)?
+        prepare_herd_file(target)?
         apply_generated_key(target)?
         let created: str = ""
         created.push_u64(count)
