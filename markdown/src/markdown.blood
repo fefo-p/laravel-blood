@@ -263,20 +263,48 @@ priv fn safe_language(language: str) -> str {
     lowered
 }
 
-priv fn code_block(code: str, language: str) -> str {
-    let lang: str = safe_language(language)
-    if lang.len() == 0 || lang == "blood" {
-        let out: str = "<pre><code class=\"language-blood\">"
-        out.push(highlight_blood(code))
-        out.push("</code></pre>")
-        return out
-    }
+priv fn is_bash_language(lang: str) -> bool {
+    lang == "bash" || lang == "sh" || lang == "shell" || lang == "zsh" || lang == "console"
+}
+
+priv fn is_env_language(lang: str) -> bool {
+    lang == "env" || lang == "dotenv"
+}
+
+priv fn is_config_language(lang: str) -> bool {
+    lang == "config" || lang == "ini" || lang == "toml" || lang == "yaml" || lang == "yml"
+}
+
+priv fn highlighted_code_block(lang: str, body: str) -> str {
     let out: str = "<pre><code class=\"language-"
     out.push(escape(lang))
     out.push("\">")
-    out.push(escape(code))
+    out.push(body)
     out.push("</code></pre>")
     out
+}
+
+priv fn code_block(code: str, language: str) -> str {
+    let lang: str = safe_language(language)
+    if lang.len() == 0 || lang == "blood" {
+        return highlighted_code_block("blood", highlight_blood(code))
+    }
+    if is_bash_language(lang) {
+        return highlighted_code_block(lang, highlight_bash(code))
+    }
+    if is_env_language(lang) {
+        return highlighted_code_block(lang, highlight_env(code))
+    }
+    if is_config_language(lang) {
+        return highlighted_code_block(lang, highlight_config(code))
+    }
+    if lang == "json" {
+        return highlighted_code_block(lang, highlight_json(code))
+    }
+    if lang == "xml" {
+        return highlighted_code_block(lang, highlight_xml(code))
+    }
+    highlighted_code_block(lang, escape(code))
 }
 
 priv fn plain_slice(code: str, start: u64, end: u64) -> str {
@@ -569,6 +597,672 @@ pub fn highlight_blood(code: str) -> str {
             out.push(plain_slice(code, plain_start, i))
             out.push(token_span(code, i, i + op_len, "tok-operator"))
             i += op_len
+            plain_start = i
+            continue
+        }
+        i += 1
+    }
+    out.push(plain_slice(code, plain_start, n))
+    out
+}
+
+priv fn shell_comment_prev(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == ';' || b == '|' || b == '&' || b == '(' || b == ')'
+}
+
+priv fn single_quote_end(bytes: [u8], start: u64) -> u64 {
+    let j: u64 = start + 1
+    while j < bytes.len() {
+        if bytes[j] == '\'' {
+            return j + 1
+        }
+        if bytes[j] == '\n' {
+            return j
+        }
+        j += 1
+    }
+    bytes.len()
+}
+
+priv fn backtick_end(bytes: [u8], start: u64) -> u64 {
+    let j: u64 = start + 1
+    while j < bytes.len() {
+        if bytes[j] == '`' {
+            return j + 1
+        }
+        if bytes[j] == '\n' {
+            return j
+        }
+        j += 1
+    }
+    bytes.len()
+}
+
+priv fn shell_var_end(bytes: [u8], start: u64) -> u64 {
+    let n: u64 = bytes.len()
+    if start + 1 >= n {
+        return start
+    }
+    let next: u8 = bytes[start + 1]
+    if next == '{' {
+        let j: u64 = start + 2
+        while j < n {
+            if bytes[j] == '}' {
+                return j + 1
+            }
+            if bytes[j] == '\n' {
+                return j
+            }
+            j += 1
+        }
+        return start + 2
+    }
+    if is_ident_start(next) {
+        let j: u64 = start + 2
+        while j < n && is_ident_continue(bytes[j]) {
+            j += 1
+        }
+        return j
+    }
+    if (next >= '0' && next <= '9') || next == '?' || next == '!' || next == '#' || next == '@' || next == '*' || next == '$' || next == '-' {
+        return start + 2
+    }
+    start
+}
+
+priv fn shell_flag_start(b: u8) -> bool {
+    is_ident_start(b) || b == '-'
+}
+
+priv fn shell_flag_continue(b: u8) -> bool {
+    is_ident_continue(b) || b == '-' || b == '.'
+}
+
+priv fn shell_operator_len(bytes: [u8], i: u64) -> u64 {
+    let n: u64 = bytes.len()
+    let b: u8 = bytes[i]
+    if i + 1 < n {
+        let next: u8 = bytes[i + 1]
+        let pair: bool = (b == '>' && next == '>') || (b == '<' && next == '<') || (b == '&' && next == '&') || (b == '|' && next == '|') || (b == ';' && next == ';') || (b == '>' && next == '&') || (b == '<' && next == '&') || (b == '&' && next == '>')
+        if pair {
+            return 2
+        }
+    }
+    if b == '|' || b == '&' || b == ';' || b == '<' || b == '>' || b == '=' || b == '+' || b == '-' || b == '*' || b == '/' || b == '%' || b == '(' || b == ')' || b == '{' || b == '}' || b == '[' || b == ']' || b == '!' {
+        return 1
+    }
+    0
+}
+
+priv fn is_bash_keyword(word: str) -> bool {
+    if word == "if" || word == "then" || word == "else" || word == "elif" { return true }
+    if word == "fi" || word == "for" || word == "in" || word == "do" || word == "done" { return true }
+    if word == "while" || word == "until" || word == "case" || word == "esac" { return true }
+    if word == "function" || word == "select" || word == "time" || word == "coproc" { return true }
+    if word == "return" || word == "exit" || word == "export" || word == "local" { return true }
+    if word == "readonly" || word == "declare" || word == "typeset" || word == "unset" { return true }
+    if word == "source" || word == "alias" || word == "unalias" || word == "set" { return true }
+    false
+}
+
+priv fn bash_keyword_continues_command(word: str) -> bool {
+    word == "if" || word == "then" || word == "elif" || word == "else" || word == "while" || word == "until" || word == "do" || word == "time" || word == "coproc"
+}
+
+/// Syntax-highlights a Bash/shell code block into escaped HTML spans.
+pub fn highlight_bash(code: str) -> str {
+    let out: str = ""
+    let bytes: [u8] = code
+    let n: u64 = bytes.len()
+    let plain_start: u64 = 0
+    let i: u64 = 0
+    let expect_command: bool = true
+    while i < n {
+        let b: u8 = bytes[i]
+        if b == '#' && (i == 0 || shell_comment_prev(bytes[i - 1])) {
+            let end: u64 = i + 1
+            while end < n && bytes[end] != '\n' {
+                end += 1
+            }
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-comment"))
+            i = end
+            plain_start = i
+            expect_command = true
+            continue
+        }
+        if b == '\n' {
+            i += 1
+            expect_command = true
+            continue
+        }
+        if b == '\'' {
+            let end: u64 = single_quote_end(bytes, i)
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-string"))
+            i = end
+            plain_start = i
+            expect_command = false
+            continue
+        }
+        if b == '"' {
+            let end: u64 = quoted_end(bytes, i, '"')
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-string"))
+            i = end
+            plain_start = i
+            expect_command = false
+            continue
+        }
+        if b == '`' {
+            let end: u64 = backtick_end(bytes, i)
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-string"))
+            i = end
+            plain_start = i
+            expect_command = false
+            continue
+        }
+        if b == '$' && i + 1 < n {
+            let end: u64 = shell_var_end(bytes, i)
+            if end > i + 1 {
+                out.push(plain_slice(code, plain_start, i))
+                out.push(token_span(code, i, end, "tok-constant"))
+                i = end
+                plain_start = i
+                expect_command = false
+                continue
+            }
+        }
+        if b == '-' && i + 1 < n && shell_flag_start(bytes[i + 1]) {
+            let end: u64 = i + 1
+            while end < n && shell_flag_continue(bytes[end]) {
+                end += 1
+            }
+            if end > i + 1 {
+                out.push(plain_slice(code, plain_start, i))
+                out.push(token_span(code, i, end, "tok-annotation"))
+                i = end
+                plain_start = i
+                expect_command = false
+                continue
+            }
+        }
+        if b >= '0' && b <= '9' && i + 1 < n && (bytes[i + 1] == '>' || bytes[i + 1] == '<') {
+            let end: u64 = i + 1
+            if end + 1 < n && (bytes[end + 1] == '>' || bytes[end + 1] == '&') {
+                end += 1
+            }
+            end += 1
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-operator"))
+            i = end
+            plain_start = i
+            continue
+        }
+        if b >= '0' && b <= '9' {
+            let end: u64 = number_end(bytes, i)
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-number"))
+            i = end
+            plain_start = i
+            expect_command = false
+            continue
+        }
+        if is_ident_start(b) {
+            let end: u64 = i + 1
+            while end < n && is_ident_continue(bytes[end]) {
+                end += 1
+            }
+            let word: str = code[i..end].clone()
+            let assignment: bool = expect_command && end < n && bytes[end] == '='
+            let kind: str = if is_bash_keyword(word) {
+                "tok-keyword"
+            } else if assignment {
+                "tok-constant"
+            } else if expect_command {
+                "tok-function"
+            } else {
+                ""
+            }
+            if kind.len() > 0 {
+                out.push(plain_slice(code, plain_start, i))
+                out.push(token_span(code, i, end, kind))
+                plain_start = end
+            }
+            if is_bash_keyword(word) {
+                expect_command = bash_keyword_continues_command(word)
+            } else if !assignment {
+                expect_command = false
+            }
+            i = end
+            continue
+        }
+        let op_len: u64 = shell_operator_len(bytes, i)
+        if op_len > 0 {
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, i + op_len, "tok-operator"))
+            let op: str = code[i..i + op_len].clone()
+            if op == ";" || op == "|" || op == "&" || op == "||" || op == "&&" || op == "(" || op == "{" {
+                expect_command = true
+            } else if op == ")" || op == "}" {
+                expect_command = false
+            }
+            i += op_len
+            plain_start = i
+            continue
+        }
+        i += 1
+    }
+    out.push(plain_slice(code, plain_start, n))
+    out
+}
+
+priv fn is_config_key_char(b: u8) -> bool {
+    is_ident_continue(b) || b == '.' || b == '-'
+}
+
+priv fn is_config_keyword(word: str) -> bool {
+    if word == "true" || word == "false" || word == "null" || word == "none" { return true }
+    if word == "yes" || word == "no" || word == "on" || word == "off" { return true }
+    false
+}
+
+/// Syntax-highlights a `.env`-style code block into escaped HTML spans.
+pub fn highlight_env(code: str) -> str {
+    highlight_config_like(code, true)
+}
+
+/// Syntax-highlights INI/TOML/YAML-style config code into escaped HTML spans.
+pub fn highlight_config(code: str) -> str {
+    highlight_config_like(code, false)
+}
+
+priv fn highlight_config_like(code: str, env: bool) -> str {
+    let out: str = ""
+    let bytes: [u8] = code
+    let n: u64 = bytes.len()
+    let start: u64 = 0
+    while start < n {
+        let end: u64 = start
+        while end < n && bytes[end] != '\n' {
+            end += 1
+        }
+        out.push(highlight_config_line(code, start, end, env))
+        if end < n {
+            out.push("\n")
+            start = end + 1
+        } else {
+            start = end
+        }
+    }
+    out
+}
+
+priv fn highlight_config_line(code: str, start: u64, end: u64, env: bool) -> str {
+    let bytes: [u8] = code
+    let first: u64 = start
+    while first < end && (bytes[first] == ' ' || bytes[first] == '\t') {
+        first += 1
+    }
+    if first >= end {
+        return escape(code[start..end].clone())
+    }
+    let b0: u8 = bytes[first]
+    if b0 == '#' || (!env && b0 == ';') {
+        let out: str = ""
+        out.push(escape(code[start..first].clone()))
+        out.push(token_span(code, first, end, "tok-comment"))
+        return out
+    }
+    if !env && b0 == '[' {
+        let close: u64 = first + 1
+        while close < end && bytes[close] != ']' {
+            close += 1
+        }
+        if close < end {
+            close += 1
+        }
+        let out: str = ""
+        out.push(escape(code[start..first].clone()))
+        out.push(token_span(code, first, close, "tok-keyword"))
+        if close < end {
+            out.push(highlight_config_value(code, close, end, env))
+        }
+        return out
+    }
+    if env && first + 6 <= end && code[first..first + 6] == "export" {
+        let after: u64 = first + 6
+        if after < end && (bytes[after] == ' ' || bytes[after] == '\t') {
+            let out: str = ""
+            out.push(escape(code[start..first].clone()))
+            out.push(token_span(code, first, after, "tok-keyword"))
+            out.push(highlight_config_line(code, after, end, env))
+            return out
+        }
+    }
+    let key_end: u64 = first
+    while key_end < end && is_config_key_char(bytes[key_end]) {
+        key_end += 1
+    }
+    let sep: u64 = key_end
+    while sep < end && (bytes[sep] == ' ' || bytes[sep] == '\t') {
+        sep += 1
+    }
+    if key_end > first && sep < end && (bytes[sep] == '=' || (!env && bytes[sep] == ':')) {
+        let out: str = ""
+        out.push(escape(code[start..first].clone()))
+        out.push(token_span(code, first, key_end, "tok-function"))
+        out.push(escape(code[key_end..sep].clone()))
+        out.push(token_span(code, sep, sep + 1, "tok-operator"))
+        out.push(highlight_config_value(code, sep + 1, end, env))
+        return out
+    }
+    highlight_config_value(code, start, end, env)
+}
+
+priv fn highlight_config_value(code: str, start: u64, end: u64, env: bool) -> str {
+    let out: str = ""
+    let bytes: [u8] = code
+    let plain_start: u64 = start
+    let i: u64 = start
+    while i < end {
+        let b: u8 = bytes[i]
+        if b == '#' || (!env && b == ';') {
+            out.push(escape(code[plain_start..i].clone()))
+            out.push(token_span(code, i, end, "tok-comment"))
+            return out
+        }
+        if b == '"' || b == '\'' {
+            let qend: u64 = quoted_end(bytes, i, b)
+            let clamped: u64 = if qend > end { end } else { qend }
+            out.push(escape(code[plain_start..i].clone()))
+            out.push(token_span(code, i, clamped, "tok-string"))
+            i = clamped
+            plain_start = i
+            continue
+        }
+        if b == '$' && i + 1 < end {
+            let vend: u64 = shell_var_end(bytes, i)
+            let clamped: u64 = if vend > end { end } else { vend }
+            if clamped > i + 1 {
+                out.push(escape(code[plain_start..i].clone()))
+                out.push(token_span(code, i, clamped, "tok-constant"))
+                i = clamped
+                plain_start = i
+                continue
+            }
+        }
+        if b >= '0' && b <= '9' && (i == start || !is_ident_continue(bytes[i - 1])) {
+            let nend: u64 = number_end(bytes, i)
+            let clamped: u64 = if nend > end { end } else { nend }
+            out.push(escape(code[plain_start..i].clone()))
+            out.push(token_span(code, i, clamped, "tok-number"))
+            i = clamped
+            plain_start = i
+            continue
+        }
+        if is_ident_start(b) {
+            let wend: u64 = i + 1
+            while wend < end && is_ident_continue(bytes[wend]) {
+                wend += 1
+            }
+            let word: str = code[i..wend].clone()
+            if is_config_keyword(word) {
+                out.push(escape(code[plain_start..i].clone()))
+                out.push(token_span(code, i, wend, "tok-keyword"))
+                plain_start = wend
+            }
+            i = wend
+            continue
+        }
+        i += 1
+    }
+    out.push(escape(code[plain_start..end].clone()))
+    out
+}
+
+priv fn next_non_space_is(bytes: [u8], start: u64, wanted: u8) -> bool {
+    let j: u64 = start
+    while j < bytes.len() && (bytes[j] == ' ' || bytes[j] == '\t' || bytes[j] == '\n' || bytes[j] == '\r') {
+        j += 1
+    }
+    j < bytes.len() && bytes[j] == wanted
+}
+
+/// Syntax-highlights JSON into escaped HTML spans.
+pub fn highlight_json(code: str) -> str {
+    let out: str = ""
+    let bytes: [u8] = code
+    let n: u64 = bytes.len()
+    let plain_start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = bytes[i]
+        if b == '"' {
+            let end: u64 = quoted_end(bytes, i, '"')
+            let is_key: bool = next_non_space_is(bytes, end, ':')
+            out.push(plain_slice(code, plain_start, i))
+            if is_key {
+                out.push(token_span(code, i, end, "tok-function"))
+            } else {
+                out.push(token_span(code, i, end, "tok-string"))
+            }
+            i = end
+            plain_start = i
+            continue
+        }
+        if b == '/' && i + 1 < n && bytes[i + 1] == '/' {
+            let end: u64 = i + 2
+            while end < n && bytes[end] != '\n' {
+                end += 1
+            }
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-comment"))
+            i = end
+            plain_start = i
+            continue
+        }
+        if b == '/' && i + 1 < n && bytes[i + 1] == '*' {
+            let end: u64 = i + 2
+            let closed: bool = false
+            while end + 1 < n && !closed {
+                if bytes[end] == '*' && bytes[end + 1] == '/' {
+                    end += 2
+                    closed = true
+                } else {
+                    end += 1
+                }
+            }
+            if !closed {
+                end = n
+            }
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-comment"))
+            i = end
+            plain_start = i
+            continue
+        }
+        if (b == '-' && i + 1 < n && bytes[i + 1] >= '0' && bytes[i + 1] <= '9') || (b >= '0' && b <= '9') {
+            let digit_start: u64 = if b == '-' { i + 1 } else { i }
+            let end: u64 = number_end(bytes, digit_start)
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-number"))
+            i = end
+            plain_start = i
+            continue
+        }
+        if is_ident_start(b) {
+            let end: u64 = i + 1
+            while end < n && is_ident_continue(bytes[end]) {
+                end += 1
+            }
+            let word: str = code[i..end].clone()
+            if word == "true" || word == "false" || word == "null" {
+                out.push(plain_slice(code, plain_start, i))
+                out.push(token_span(code, i, end, "tok-keyword"))
+                plain_start = end
+            }
+            i = end
+            continue
+        }
+        if b == '{' || b == '}' || b == '[' || b == ']' || b == ':' || b == ',' {
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, i + 1, "tok-operator"))
+            i += 1
+            plain_start = i
+            continue
+        }
+        i += 1
+    }
+    out.push(plain_slice(code, plain_start, n))
+    out
+}
+
+priv fn is_xml_name_start(b: u8) -> bool {
+    is_ident_start(b) || b == ':'
+}
+
+priv fn is_xml_name_continue(b: u8) -> bool {
+    is_ident_continue(b) || b == ':' || b == '-' || b == '.'
+}
+
+priv fn xml_cdata_at(bytes: [u8], i: u64) -> bool {
+    if i + 9 > bytes.len() {
+        return false
+    }
+    bytes[i] == '<' && bytes[i + 1] == '!' && bytes[i + 2] == '[' && bytes[i + 3] == 'C' && bytes[i + 4] == 'D' && bytes[i + 5] == 'A' && bytes[i + 6] == 'T' && bytes[i + 7] == 'A' && bytes[i + 8] == '['
+}
+
+priv fn xml_find_close(bytes: [u8], start: u64, a: u8, b: u8, c: u8) -> u64 {
+    let n: u64 = bytes.len()
+    let i: u64 = start
+    while i + 2 < n {
+        if bytes[i] == a && bytes[i + 1] == b && bytes[i + 2] == c {
+            return i + 3
+        }
+        i += 1
+    }
+    n
+}
+
+priv fn xml_entity_end(bytes: [u8], start: u64) -> u64 {
+    let n: u64 = bytes.len()
+    let j: u64 = start + 1
+    while j < n && j < start + 16 {
+        let b: u8 = bytes[j]
+        if b == ';' {
+            return j + 1
+        }
+        if b == '<' || b == '&' || b == ' ' || b == '\n' || b == '\t' {
+            return start
+        }
+        j += 1
+    }
+    start
+}
+
+/// Syntax-highlights XML/HTML-like markup into escaped HTML spans.
+pub fn highlight_xml(code: str) -> str {
+    let out: str = ""
+    let bytes: [u8] = code
+    let n: u64 = bytes.len()
+    let plain_start: u64 = 0
+    let i: u64 = 0
+    let in_tag: bool = false
+    let tag_head: bool = false
+    while i < n {
+        let b: u8 = bytes[i]
+        if !in_tag {
+            if b == '<' {
+                if i + 3 < n && bytes[i + 1] == '!' && bytes[i + 2] == '-' && bytes[i + 3] == '-' {
+                    let end: u64 = xml_find_close(bytes, i + 4, '-', '-', '>')
+                    out.push(plain_slice(code, plain_start, i))
+                    out.push(token_span(code, i, end, "tok-comment"))
+                    i = end
+                    plain_start = i
+                    continue
+                }
+                if xml_cdata_at(bytes, i) {
+                    let end: u64 = xml_find_close(bytes, i + 9, ']', ']', '>')
+                    out.push(plain_slice(code, plain_start, i))
+                    out.push(token_span(code, i, end, "tok-string"))
+                    i = end
+                    plain_start = i
+                    continue
+                }
+                out.push(plain_slice(code, plain_start, i))
+                let prefix: u64 = if i + 1 < n && (bytes[i + 1] == '/' || bytes[i + 1] == '?' || bytes[i + 1] == '!') { 2 } else { 1 }
+                out.push(token_span(code, i, i + prefix, "tok-operator"))
+                i += prefix
+                plain_start = i
+                in_tag = true
+                tag_head = true
+                continue
+            }
+            if b == '&' {
+                let end: u64 = xml_entity_end(bytes, i)
+                if end > i + 1 {
+                    out.push(plain_slice(code, plain_start, i))
+                    out.push(token_span(code, i, end, "tok-constant"))
+                    i = end
+                    plain_start = i
+                    continue
+                }
+            }
+            i += 1
+            continue
+        }
+        if b == '>' {
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, i + 1, "tok-operator"))
+            i += 1
+            plain_start = i
+            in_tag = false
+            tag_head = false
+            continue
+        }
+        if (b == '/' || b == '?') && i + 1 < n && bytes[i + 1] == '>' {
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, i + 2, "tok-operator"))
+            i += 2
+            plain_start = i
+            in_tag = false
+            tag_head = false
+            continue
+        }
+        if b == '"' || b == '\'' {
+            let j: u64 = i + 1
+            while j < n && bytes[j] != b {
+                j += 1
+            }
+            let end: u64 = if j < n { j + 1 } else { n }
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, end, "tok-string"))
+            i = end
+            plain_start = i
+            continue
+        }
+        if b == '=' {
+            out.push(plain_slice(code, plain_start, i))
+            out.push(token_span(code, i, i + 1, "tok-operator"))
+            i += 1
+            plain_start = i
+            continue
+        }
+        if is_xml_name_start(b) {
+            let end: u64 = i + 1
+            while end < n && is_xml_name_continue(bytes[end]) {
+                end += 1
+            }
+            out.push(plain_slice(code, plain_start, i))
+            if tag_head {
+                out.push(token_span(code, i, end, "tok-keyword"))
+            } else {
+                out.push(token_span(code, i, end, "tok-type"))
+            }
+            tag_head = false
+            i = end
             plain_start = i
             continue
         }

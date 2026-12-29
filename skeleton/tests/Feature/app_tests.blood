@@ -116,6 +116,14 @@ test "home, health, API health, and compiled CSS respond" {
         assert chapter.see("tok-string")
         assert chapter.see("tok-comment")
 
+        let viewer: laravel.TestResponse = client.get(application, "/docs/05-views-partials-and-tailwind.md")
+        assert viewer.status_is(200)
+        assert viewer.see("<code class=\"language-bash\">")
+        assert viewer.see("<code class=\"language-env\">")
+        assert viewer.see("<code class=\"language-config\">")
+        assert viewer.see("<code class=\"language-json\">")
+        assert viewer.see("<code class=\"language-xml\">")
+
         let missing_doc: laravel.TestResponse = client.get(application, "/docs/missing.md")
         assert missing_doc.status_is(404)
         assert missing_doc.see("Documentation page not found")

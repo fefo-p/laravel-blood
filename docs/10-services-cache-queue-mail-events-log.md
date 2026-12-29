@@ -117,7 +117,8 @@ pub fn record_activity(event: str, payload: str) -> str needs { laravel.Log } {
 `laravel.Log` service operations: `write(level, message)`, `info`, `warn`, `error`, `entries()`, `clear()`.
 
 - `Log.Stdio` (default; needs `std.sys.Stdio`) writes `[level] message` to stderr.
-- `Log.Json` (needs `std.sys.Stdio`) writes `{"level":...,"message":...}` one JSON line per record to stderr. The starter production app uses `Log.Json`.
+- `Log.Json` (needs `std.sys.Stdio`) writes `{"level":...,"message":...}` one JSON line per record to stderr.
+- `Log.File(path)` (needs `std.sys.Fs` and `std.sys.Stdio`) appends the same JSON lines to `path`, creating parent directories and the file on demand, and mirrors each line to stderr. The starter production app uses `Log.File("storage/logs/laravel.log")`, so request lines also appear in `storage/logs/laravel.log` (`storage/logs/` was previously empty because `Log.Json` only wrote to stderr).
 - `Log.Memory` records `LogRecord` values for tests (`Log.entries()`, `Log.clear()`).
 - `Log.Null` discards everything.
 

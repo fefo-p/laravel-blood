@@ -84,7 +84,7 @@ pub fn projects_page(_req: laravel.Request, _settings: laravel.AppSettings) -> l
 | Cache | `CacheStore.Database` | `CacheStore.Memory` |
 | Mail | `Mail.Log` (renders via Log) | `Mail.Memory` |
 | Queue | `DatabaseQueue` | in-memory `Queue` or `DatabaseQueue` |
-| Log | `Log.Json` (stderr JSON lines) | `Log.Memory` |
+| Log | `Log.File("storage/logs/laravel.log")` (JSON lines file + stderr) | `Log.Memory` |
 | Web server | `app.Http` (`http.App`) + `serve_app` | `TestClient` / `http.call` |
 
 Checklist before sharing/hosting:

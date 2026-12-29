@@ -186,7 +186,7 @@ provide {
     sql.sqlite.Open(db_path, .{}),
     laravel.Sessions.Database,
     laravel.CacheStore.Database,
-    laravel.Log.Json,
+    laravel.Log.File("storage/logs/laravel.log"),
     laravel.Mail.Log,
     app.AppActions(settings.clone()),
     app.Http(settings.clone()),

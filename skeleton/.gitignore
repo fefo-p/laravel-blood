@@ -12,3 +12,5 @@ database.db*
 .idea/
 editors/
 node_modules/
+
+storage/logs/*.log

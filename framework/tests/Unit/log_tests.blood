@@ -12,3 +12,18 @@ test "json log layer writes structured lines to stderr" {
         Log.clear()
     }
 }
+
+test "file log layer appends json lines and mirrors them to stderr" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, Log.File("storage/logs/laravel.log") } {
+        Log.info("hello file")
+        Log.warn("careful")
+        let text: str = std.sys.Fs.read_text("storage/logs/laravel.log")?
+        assert text.contains("{\"level\":\"info\",\"message\":\"hello file\"}\n")
+        assert text.contains("{\"level\":\"warn\",\"message\":\"careful\"}\n")
+        assert text.lines().len() == 2
+        let out: str = std.sys.Stdio.Capture.stderr_text()?
+        assert out.contains("{\"level\":\"info\",\"message\":\"hello file\"}")
+        assert out.lines().len() == 2
+        assert Log.entries().len() == 0
+    }
+}

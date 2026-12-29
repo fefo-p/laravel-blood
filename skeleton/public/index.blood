@@ -5,7 +5,7 @@ namespace laravel
 ///
 /// `DB_CONNECTION` selects `sqlite` (default, file `DB_DATABASE` = `database.db`), `mysql`
 /// (`laravel.Mysql`), or `pgsql` (`sql.pg` pool). Production layers are database-backed:
-/// `Sessions.Database`, `CacheStore.Database`, `Log.Json`, `Mail.Log`, `app.AppActions`, and
+/// `Sessions.Database`, `CacheStore.Database`, `Log.File("storage/logs/laravel.log")`, `Mail.Log`, `app.AppActions`, and
 /// `app.Http`. See `.env.example` for every key.
 pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, laravel.ConfigError, std.os.Errno } {
     provide { std.sys.Host } {
@@ -26,7 +26,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
                 laravel.Mysql(mysql_config),
                 laravel.Sessions.Database,
                 laravel.CacheStore.Database,
-                laravel.Log.Json,
+                laravel.Log.File("storage/logs/laravel.log"),
                 laravel.Mail.Log,
                 app.AppActions(settings.clone()),
                 app.Http(settings.clone()),
@@ -47,7 +47,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
                 sql.pg.Pooled(pool),
                 laravel.Sessions.Database,
                 laravel.CacheStore.Database,
-                laravel.Log.Json,
+                laravel.Log.File("storage/logs/laravel.log"),
                 laravel.Mail.Log,
                 app.AppActions(settings.clone()),
                 app.Http(settings.clone()),
@@ -61,7 +61,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
                 sql.sqlite.Open(db_path, .{}),
                 laravel.Sessions.Database,
                 laravel.CacheStore.Database,
-                laravel.Log.Json,
+                laravel.Log.File("storage/logs/laravel.log"),
                 laravel.Mail.Log,
                 app.AppActions(settings.clone()),
                 app.Http(settings.clone()),

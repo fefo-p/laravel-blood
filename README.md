@@ -9,7 +9,7 @@ A batteries-included web framework for the [Blood programming language](https://
 This public repository is both the **installer download page** and the **framework payload source**:
 
 - Only the `laravel-blood` executable is distributed. You install it once.
-- When you run `laravel-blood <directory>`, it fetches the matching source tag (`v0.20.6`) from this public repository with `git`, copies the application skeleton plus the vendored `laravel_bloodline` and `laravel_markdown` packages into the new app, writes `.env` with an `APP_NAME` derived from the directory name, and generates a fresh `APP_KEY=base64:...`.
+- When you run `laravel-blood <directory>`, it fetches the matching source tag (`v0.21.0`) from this public repository with `git`, copies the application skeleton plus the vendored `laravel_bloodline` and `laravel_markdown` packages into the new app, writes `.env` with an `APP_NAME` derived from the directory name, and generates a fresh `APP_KEY=base64:...`.
 - The complete user guide lives in [`docs/README.md`](docs/README.md) and is also copied into every generated app.
 
 > **Pre-alpha warning.** Blood is early pre-alpha, and its cryptography/TLS are unaudited. `.Memory` layers are process-local; production wiring uses `Sessions.Database`, `CacheStore.Database`, `DatabaseQueue`, `Log.Json`, and `Mail.Log`. The default `APP_KEY` is for local development only. The bundled MySQL adapter speaks plain TCP with `mysql_native_password` only (no TLS); terminate TLS at a trusted proxy and keep database listeners private. Use this for prototypes and experiments with test data, not for production workloads.
@@ -45,8 +45,8 @@ export PATH="$HOME/.local/bin:$PATH"
 Useful overrides:
 
 ```sh
-# Install a specific version (maps to GitHub tag v0.20.6):
-LARAVEL_BLOOD_VERSION=0.20.6 curl -fsSL https://raw.githubusercontent.com/fefo-p/laravel-blood/main/scripts/install-laravel-blood.sh | sh
+# Install a specific version (maps to GitHub tag v0.21.0):
+LARAVEL_BLOOD_VERSION=0.21.0 curl -fsSL https://raw.githubusercontent.com/fefo-p/laravel-blood/main/scripts/install-laravel-blood.sh | sh
 
 # Install somewhere else:
 INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/fefo-p/laravel-blood/main/scripts/install-laravel-blood.sh | sh
@@ -76,7 +76,7 @@ INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/fefo-p/l
 
 ```sh
 laravel-blood -v
-# laravel-blood 0.20.6 (Laravel Bloodline 0.20.6)
+# laravel-blood 0.21.0 (Laravel Bloodline 0.21.0)
 ```
 
 ## Create an application
@@ -94,7 +94,7 @@ blood run          # http://127.0.0.1:8080/
 
 What `laravel-blood my-app` does:
 
-1. Fetches the source for this installer's version from `https://github.com/fefo-p/laravel-blood.git` at tag `v0.20.6` (depth 1).
+1. Fetches the source for this installer's version from `https://github.com/fefo-p/laravel-blood.git` at tag `v0.21.0` (depth 1).
 2. Copies `skeleton/` into `my-app/`, `framework/` into `my-app/vendor/laravel_bloodline/` (package source under `src/`), and `markdown/` into `my-app/vendor/laravel_markdown/`.
 3. Copies `docs/` and the locked `package.lock`.
 4. Creates `.env` from `.env.example`, sets `APP_NAME="My App"` from the target directory name, and replaces the starter placeholder with a fresh 32-byte `APP_KEY=base64:...` (standard base64). SQLite defaults to `database.db`.
@@ -115,7 +115,7 @@ laravel-blood -k my-existing-app     # updates only existing app's .env APP_KEY,
 For testing a fork or a local checkout:
 
 ```sh
-LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.20.6 laravel-blood /tmp/my-app
+LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.21.0 laravel-blood /tmp/my-app
 ```
 
 - `LARAVEL_BLOOD_REPO` — git repository URL or local path (default `https://github.com/fefo-p/laravel-blood.git`).
@@ -159,10 +159,10 @@ Use the generated app's `docs/README.md` or start with [`docs/01-hello-world.md`
 
 ## Releases and the version contract
 
-- Installer `VERSION` (`0.20.6`) maps to Git tag `v0.20.6`.
+- Installer `VERSION` (`0.21.0`) maps to Git tag `v0.21.0`.
 - Release assets:
   - `laravel-blood-darwin-aarch64`, `laravel-blood-darwin-x86_64`, `laravel-blood-linux-aarch64`, `laravel-blood-linux-x86_64`
-  - `laravel-bloodline-v0.20.6.tar.gz` — packaged payload mirror (`framework/`, `markdown/`, `skeleton/`, `docs/`, `package.lock`)
+  - `laravel-bloodline-v0.21.0.tar.gz` — packaged payload mirror (`framework/`, `markdown/`, `skeleton/`, `docs/`, `package.lock`)
   - `SHASUMS256.txt` — SHA-256 checksums for all release assets
 - Pushing a `v*` tag runs `.github/workflows/release.yml`, builds the platform binaries with `blood build cli.main --release`, packages the payload, writes `SHASUMS256.txt`, and publishes the GitHub Release.
 
