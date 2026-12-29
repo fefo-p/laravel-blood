@@ -1,5 +1,16 @@
 namespace laravel
 
+priv fn skeleton_key_rejected(settings: AppSettings) -> bool {
+    let outcome: Result<(), laravel.ConfigError> = try {
+        let _: () = validate_app_key(settings)?
+        .Ok(())
+    } catch { error => .Err(error) }
+    match outcome {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+}
+
 test "home, health, API health, and compiled CSS respond" {
     provide {
         std.sys.Clock.Fixed,
@@ -15,6 +26,32 @@ test "home, health, API health, and compiled CSS respond" {
     } {
         assert db_connection(Config.from_pairs([])) == "sqlite"
         assert db_database(Config.from_pairs([]), "sqlite") == "database.db"
+        assert debug_enabled("local", true) && debug_enabled("testing", true)
+        assert !debug_enabled("production", true) && !debug_enabled("staging", true)
+        let production: Config = Config.from_pairs([("APP_ENV", "production"), ("APP_DEBUG", "true")])
+        assert !AppSettings.from_config(production).debug
+        let local: Config = Config.from_pairs([("APP_ENV", "local"), ("APP_DEBUG", "true")])
+        assert AppSettings.from_config(local).debug
+        assert !AppSettings.default().session_secure
+        let secure: Config = Config.from_pairs([("SESSION_SECURE", "true")])
+        assert AppSettings.from_config(secure).session_secure
+        let insecure: Config = Config.from_pairs([("SESSION_SECURE", "false")])
+        assert !AppSettings.from_config(insecure).session_secure
+        assert AppSettings.default().cors_allowed_origins.len() == 0
+        let origins: Vec<str> = parse_cors_origins(" https://one.test , ,https://two.test ")
+        assert origins.len() == 2 && origins[0] == "https://one.test" && origins[1] == "https://two.test"
+        let cors_config: Config = Config.from_pairs([
+            ("CORS_ALLOWED_ORIGINS", "https://spa.test,https://admin.test"),
+        ])
+        assert AppSettings.from_config(cors_config).cors_allowed_origins.len() == 2
+        assert docs_enabled("local") && docs_enabled("testing")
+        assert !docs_enabled("production") && !docs_enabled("staging")
+        assert skeleton_key_rejected(AppSettings { app_env: "production" })
+        assert skeleton_key_rejected(AppSettings { app_env: "staging", app_key: "" })
+        assert skeleton_key_rejected(AppSettings { app_env: " Production ", app_key: "laravel-bloodline-dev-key-change-me" })
+        assert !skeleton_key_rejected(AppSettings { app_env: "production", app_key: "production-key-0123456789abcdef" })
+        assert !skeleton_key_rejected(AppSettings { app_env: "local" })
+        assert !skeleton_key_rejected(AppSettings { app_env: "testing" })
         let application: laravel.Application<()> = laravel.build_app()
         let client: laravel.TestClient = laravel.TestClient.new()
 
@@ -23,7 +60,12 @@ test "home, health, API health, and compiled CSS respond" {
         assert home.see("Hello, world.")
         assert home.see("Laravel Bloodline App")
         assert home.has_header_value("X-Frame-Options", "DENY")
+        assert home.has_header_value("X-Content-Type-Options", "nosniff")
+        assert home.has_header_value("Referrer-Policy", "strict-origin-when-cross-origin")
+        assert home.has_header_value("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+        assert home.has_header_value("Cache-Control", "no-store")
         assert home.cookie("laravel_session") is .Some(_)
+        assert !(home.header("set-cookie") ?? "").contains("Secure")
         assert home.see("href=\"/docs\"")
         assert home.see("<title>Home · Laravel Bloodline App</title>")
         assert !home.see(r#"$title"#)
@@ -65,9 +107,169 @@ test "home, health, API health, and compiled CSS respond" {
         assert missing_doc.status_is(404)
         assert missing_doc.see("Documentation page not found")
 
+        for path in [
+            "/docs/../.env",
+            "/docs/..%2f.env",
+            "/docs/%2e%2e%2f.env",
+            "/docs/README.md%00.txt",
+            "/docs/.env.md",
+            "/docs/README.MD",
+            "/docs/..%252f.env",
+        ] {
+            let blocked: laravel.TestResponse = client.get(application, path)
+            assert blocked.status == 404 || blocked.status == 400
+            assert !(blocked.text() ?? "").contains("APP_KEY")
+        }
+        let decoded_doc: laravel.TestResponse = client.get(application, "/docs/%52EADME.md")
+        assert decoded_doc.status_is(200) && decoded_doc.see("Laravel Bloodline Guide")
+
+        let missing_page: laravel.TestResponse = client.get(application, "/missing")
+        assert missing_page.status_is(404)
+        assert missing_page.has_header_value("X-Content-Type-Options", "nosniff")
+        assert missing_page.has_header_value("X-Frame-Options", "DENY")
+        assert missing_page.has_header_value("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+        let wrong_method: laravel.TestResponse = client.request(
+            application,
+            laravel.Request.post("/api/health"),
+        )
+        assert wrong_method.status_is(405)
+        assert wrong_method.has_header_value("X-Frame-Options", "DENY")
+        assert wrong_method.has_header_value("X-Content-Type-Options", "nosniff")
+        let wrong_web: laravel.TestResponse = client.request(
+            application,
+            laravel.Request.post("/").with_form("name=Ada"),
+        )
+        assert wrong_web.status_is(405)
+        assert wrong_web.has_header_value("X-Content-Type-Options", "nosniff")
+        let automatic_options: laravel.TestResponse = client.request(
+            application,
+            laravel.Request.new(.Options, "/api/health"),
+        )
+        assert automatic_options.status_is(204)
+        assert automatic_options.has_header_value("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+
+        let evil_api: laravel.TestResponse = client.request(
+            application,
+            laravel.Request.get("/api/health").with_header("Origin", "https://evil.example"),
+        )
+        assert evil_api.status_is(200) && evil_api.header("Access-Control-Allow-Origin") is .None
+        let evil_preflight: laravel.TestResponse = client.request(
+            application,
+            laravel.Request.new(.Options, "/api/health")
+                .with_header("Origin", "https://evil.example")
+                .with_header("Access-Control-Request-Method", "GET"),
+        )
+        assert evil_preflight.status_is(204)
+        assert evil_preflight.header("Access-Control-Allow-Origin") is .None
+        let evil_web: laravel.TestResponse = client.request(
+            application,
+            laravel.Request.get("/").with_header("Origin", "https://evil.example"),
+        )
+        assert evil_web.status_is(200) && evil_web.header("Access-Control-Allow-Origin") is .None
+
+        let allow_settings: AppSettings = AppSettings { cors_allowed_origins: ["https://spa.test"] }
+        let allow_app: laravel.Application<()> = build_app_with(allow_settings)
+        let allow_preflight: laravel.TestResponse = client.request(
+            allow_app,
+            laravel.Request.new(.Options, "/api/health")
+                .with_header("Origin", "https://spa.test")
+                .with_header("Access-Control-Request-Method", "GET"),
+        )
+        assert allow_preflight.status_is(204)
+        assert allow_preflight.has_header_value("Access-Control-Allow-Origin", "https://spa.test")
+        assert allow_preflight.has_header_value("Access-Control-Allow-Credentials", "true")
+        assert allow_preflight.has_header_value("Vary", "Origin")
+        let allow_api: laravel.TestResponse = client.request(
+            allow_app,
+            laravel.Request.get("/api/health").with_header("Origin", "https://spa.test"),
+        )
+        assert allow_api.status_is(200)
+        assert allow_api.has_header_value("Access-Control-Allow-Origin", "https://spa.test")
+        let allow_web: laravel.TestResponse = client.request(
+            allow_app,
+            laravel.Request.get("/health").with_header("Origin", "https://spa.test"),
+        )
+        assert allow_web.status_is(200) && allow_web.header("Access-Control-Allow-Origin") is .None
+
         assert application.url("home", []) == .Some("/")
         assert application.url("api.health", []) == .Some("/api/health")
         assert application.url("docs", []) == .Some("/docs")
         assert application.url("docs.page", [("file", "README.md")]) == .Some("/docs/README.md")
+
+        laravel.Sessions.configure("laravel_session", 1, false, "Lax")?
+        let stale: laravel.Request = laravel.Request.get("/")
+        let stale_session: laravel.Session = laravel.Sessions.begin(stale, 0)?
+        let stale_cookie: laravel.Cookie = laravel.Sessions.commit(stale_session, 0)?
+        assert laravel.Sessions.has(stale_cookie.value)?
+        let refreshed: laravel.TestResponse = client.get(application, "/")
+        assert refreshed.status_is(200)
+        assert !laravel.Sessions.has(stale_cookie.value)?
+    }
+}
+
+test "production settings hide docs and require a real APP_KEY" {
+    let production: AppSettings = AppSettings {
+        app_env: "production",
+        app_key: "production-key-0123456789abcdef",
+    }
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Log.Memory,
+        app.AppActions(production.clone()),
+        app.Http(production.clone()),
+    } {
+        let application: laravel.Application<()> = build_app_with(production)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        assert application.url("docs", []) is .None
+        assert application.url("docs.page", [("file", "README.md")]) is .None
+        let docs: laravel.TestResponse = client.get(application, "/docs")
+        assert docs.status_is(404)
+        let doc_page: laravel.TestResponse = client.get(application, "/docs/README.md")
+        assert doc_page.status_is(404)
+        let home: laravel.TestResponse = client.get(application, "/")
+        assert home.status_is(200)
+        assert home.see("Hello, world.")
+        assert !home.see("href=\"/docs\"")
+        assert home.has_header_value("Cache-Control", "no-store")
+        assert home.has_header_value("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+    }
+}
+
+test "SQLite hardening restricts the database and sidecar permissions to owner-only" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-bloodline-db")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        let db_path: str = std.path.join(root, "nested/database.db")
+        harden_sqlite_database(db_path)?
+        assert (std.sys.Fs.stat(db_path)?.mode & 0o777) == 0o600
+        let existing: str = std.path.join(root, "existing.db")
+        std.sys.write_text(existing, "x")?
+        std.sys.write_text("$existing-wal", "wal")?
+        std.sys.write_text("$existing-shm", "shm")?
+        harden_sqlite_database(existing)?
+        assert (std.sys.Fs.stat(existing)?.mode & 0o777) == 0o600
+        assert (std.sys.Fs.stat("$existing-wal")?.mode & 0o777) == 0o600
+        assert (std.sys.Fs.stat("$existing-shm")?.mode & 0o777) == 0o600
+
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            let _: i64 = sql.exec("CREATE TABLE hardened (id INTEGER PRIMARY KEY, name TEXT NOT NULL)", [])?
+            let _: i64 = sql.exec("INSERT INTO hardened (name) VALUES (?)", [sql.text("ok")])?
+            let rows: i64 = sql.scalar<i64>("SELECT count(*) FROM hardened", [])?
+            assert rows == 1
+            for suffix in ["-wal", "-shm", "-journal"] {
+                let sidecar: str = "$db_path$suffix"
+                if std.sys.Fs.exists(sidecar)? {
+                    assert (std.sys.Fs.stat(sidecar)?.mode & 0o777) == 0o600
+                }
+            }
+        }
+        assert (std.sys.Fs.stat(db_path)?.mode & 0o777) == 0o600
     }
 }

@@ -1,8 +1,10 @@
 namespace laravel
 
 /// Registers the server-rendered HTML routes, health check, and compiled CSS asset under the
-/// default `web` middleware group (CSRF applies to unsafe methods).
-pub fn register_web_routes(mut application: laravel.Application<()>) {
+/// default `web` middleware group (CSRF applies to unsafe methods). The `/docs` viewer is only
+/// registered in `local` and `testing`.
+pub fn register_web_routes(mut application: laravel.Application<()>, settings: AppSettings) {
+    let show_docs: bool = docs_enabled(settings.app_env)
     application.with_group("web", |mut web: laravel.Router<()>| {
         web.get_action("/", app.ACTION_HOME)
         web.name("home")
@@ -10,9 +12,11 @@ pub fn register_web_routes(mut application: laravel.Application<()>) {
         web.name("health")
         web.get_action("/assets/app.css", app.ACTION_ASSET_CSS)
         web.name("assets.css")
-        web.redirect("/docs", "/docs/README.md")
-        web.name("docs")
-        web.get_action("/docs/{file}", app.ACTION_DOCS)
-        web.name("docs.page")
+        if show_docs {
+            web.redirect("/docs", "/docs/README.md")
+            web.name("docs")
+            web.get_action("/docs/{file}", app.ACTION_DOCS)
+            web.name("docs.page")
+        }
     })
 }

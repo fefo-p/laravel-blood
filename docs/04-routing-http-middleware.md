@@ -77,13 +77,14 @@ web.redirect_permanent("/legacy/projects", "/projects")
 Redirect routes are `302`/`301` with a `Location` header and do not run a handler. The starter app uses a redirect so the docs link has a stable URL:
 
 ```blood
+// Registered by the starter only when docs_enabled(settings.app_env) is true (local/testing).
 web.redirect("/docs", "/docs/README.md")
 web.name("docs")
 web.get_action("/docs/{file}", app.ACTION_DOCS)
 web.name("docs.page")
 ```
 
-`docs_page` reads `docs/{file}` through `std.sys.Fs`, restricts names to `*.md` files without path traversal, and renders the Markdown to a styled HTML viewer page with the default `laravel_markdown` package (`markdown.document(content, "Documentation")`). Because `AppActions` calls it, its layer declares `needs { sql.Db, laravel.Sessions, std.sys.Fs }` (production `std.sys.Host` supplies Fs; tests provide `std.sys.SystemFs`).
+`docs_page` reads `docs/{file}` through `std.sys.Fs`, restricts names to `*.md` files without path traversal, and renders the Markdown to a styled HTML viewer page with the default `laravel_markdown` package (`markdown.document(content, "Documentation")`). Because `AppActions` calls it, its layer declares `needs { sql.Db, laravel.Sessions, std.sys.Fs }` (production `std.sys.Host` supplies Fs; tests provide `std.sys.SystemFs`). Outside `local`/`testing` the routes are not registered, `docs_page` also returns `404` as a defensive check, and the landing page hides its docs link.
 
 ## Requests
 
@@ -138,14 +139,19 @@ let custom: laravel.Response = laravel.Response.new(418)
 
 ## Middleware
 
-`Application.new()` creates two named groups, `web` and `api`, each containing `Middleware.SecurityHeaders`. The starter app adds CSRF to `web` and global permissive CORS in `app/Providers/AppServiceProvider.blood`:
+`Application.new()` creates two named groups, `web` and `api`, each containing `Middleware.SecurityHeaders`. The starter app adds CSRF to `web` and configured CORS to `api` in `app/Providers/AppServiceProvider.blood` (never globally, and never on HTML routes):
 
 ```blood
 // app/Providers/AppServiceProvider.blood
 namespace laravel
 
 pub fn register_middleware(mut app: laravel.Application<()>, settings: AppSettings) {
-    app.middleware(laravel.Middleware.Cors(laravel.CorsConfig.permissive()))
+    let cors: laravel.CorsConfig = if settings.cors_allowed_origins.len() == 0 {
+        laravel.CorsConfig {}
+    } else {
+        laravel.CorsConfig.origins(settings.cors_allowed_origins.clone())
+    }
+    app.add_group_middleware("api", laravel.Middleware.Cors(cors))
     app.add_group_middleware("web", laravel.Middleware.Csrf(laravel.CsrfConfig {
         secret: settings.app_key.clone(),
         session_cookie: settings.session_cookie.clone(),
@@ -155,8 +161,8 @@ pub fn register_middleware(mut app: laravel.Application<()>, settings: AppSettin
 
 `bootstrap/app.blood` calls `laravel.register_middleware(mut application, settings)`. Available middleware:
 
-- `Middleware.SecurityHeaders` — adds `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`.
-- `Middleware.Cors(CorsConfig)` — CORS response headers and automatic preflight handling. `CorsConfig.permissive()` allows `*` without credentials; `CorsConfig.origins([...])` reflects listed origins with credentials; defaults deny all.
+- `Middleware.SecurityHeaders` — adds `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`, and `Cache-Control: no-store` on HTML responses that did not set their own cache policy (tokens are embedded in rendered pages). Baseline security headers are also applied by `finish_pipeline` to every outcome, including `404`, `405`, automatic `OPTIONS`, handler errors, and route-table errors.
+- `Middleware.Cors(CorsConfig)` — CORS response headers and automatic preflight handling. Defaults deny all cross-origin requests; `CorsConfig.origins([...])` reflects listed exact origins with `Access-Control-Allow-Credentials: true` and `Vary: Origin`; `CorsConfig.permissive()` allows `*` without credentials for genuinely public APIs. Disallowed preflights are not short-circuited (no `Access-Control-Allow-Origin` header).
 - `Middleware.Csrf(CsrfConfig { secret, session_cookie, field_name, header_name })` — protects unsafe methods (`POST`/`PUT`/`PATCH`/`DELETE`) on routes in the group. Safe methods pass; missing/mismatched tokens return `419` (`CSRF token mismatch` or a JSON `ErrorEnvelope`).
 - `Middleware.Before(fn(move Request) -> Option<Response>)` — short-circuits when returning `.Some(response)`.
 - `Middleware.After(fn(move Request, move Response) -> Response)` — transforms responses in reverse order.
@@ -169,13 +175,13 @@ web.with(laravel.Middleware.SecurityHeaders, |mut scoped: laravel.Router<()>| {
 })
 ```
 
-Group middleware runs before route-scoped middleware. Global middleware runs for every outcome, including 404/405 and automatic OPTIONS; apply CORS globally so preflight works.
+Group middleware runs before route-scoped middleware. Global middleware runs for every outcome, including 404/405 and automatic OPTIONS. For automatic `OPTIONS`/`405` answers the framework runs the CORS middleware attached to the best matching path route (CSRF/auth route hooks do not run because no handler executes), so group CORS and preflight work when mounted on the `api` group without exposing HTML routes.
 
 ## Errors and debugging
 
 - Unmatched paths answer `404`; wrong methods answer `405` with `Allow`; automatic `OPTIONS` answers `204` with `Allow`.
 - `HandlerError { status, message }` (or `HandlerError.new(status, message)`) returned from an action fails the request with that status. For JSON requests the body is `{"error": "...", "status": ...}` (`laravel.ErrorEnvelope`); otherwise plain text.
-- 5xx `HandlerError` messages are logged through `Log.error` and replaced with `Internal Server Error` unless `APP_DEBUG=true` (or `Application.with_debug(true)`). 4xx messages are visible.
+- 5xx `HandlerError` messages are logged through `Log.error` and replaced with `Internal Server Error` unless `APP_DEBUG=true` in `local`/`testing` (or `Application.with_debug(true)` directly). 4xx messages are visible.
 - `laravel.error_response(req, status, message)` builds the framework error answer manually.
 - Route table conflicts/malformed patterns are stored in `Router.error()`; dispatching such an app returns `500` (details only in debug mode).
 

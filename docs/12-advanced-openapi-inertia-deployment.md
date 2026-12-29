@@ -35,7 +35,7 @@ pub fn openapi_json(_req: laravel.Request, settings: laravel.AppSettings) -> lar
 }
 ```
 
-Register it in `web` or `api`; the skeleton's `openapi.yaml` is the hand-written contract (schemas, status codes, examples). Keep both in sync when the API changes. For the contract file:
+Register it in `web` or `api`; the skeleton's `openapi.yaml` is the hand-written contract covering the starter routes (`/`, `/health`, `/api/health`, `/assets/app.css`, `/docs`, `/docs/{file}`) with schemas, status codes, and examples. Keep both in sync when routes or the API change. For the contract file:
 
 - Use relative `servers: [{ url: / }]` (same origin; localhost URLs trigger Redocly warnings).
 - Give every operation at least one `4XX` response and a `500` `ErrorEnvelope` where SQL can fail.
@@ -67,10 +67,11 @@ pub fn projects_page(_req: laravel.Request, _settings: laravel.AppSettings) -> l
 
 ## Middleware patterns
 
-- Global middleware: `app.middleware(Middleware.Cors(...))`, `SecurityHeaders`, custom `Before`/`After`.
-- Group middleware: `app.add_group_middleware("web", Middleware.Csrf(...))`.
+- Global middleware: `app.middleware(Middleware.Cors(...))`, `SecurityHeaders`, custom `Before`/`After` (runs for every outcome, including 404/405/automatic OPTIONS).
+- Group middleware: `app.add_group_middleware("web", Middleware.Csrf(...))`, `app.add_group_middleware("api", Middleware.Cors(...))` (the starter mounts configured CORS only on `api`; empty `CORS_ALLOWED_ORIGINS` denies all origins).
 - Route middleware: `router.with(mw, |mut r| { ... })`.
-- `Before` can short-circuit a request and returns `.Some(response)`; `After` transforms responses in reverse order. Hooks receive owned snapshots.
+- `Before` can short-circuit a request and returns `.Some(response)`; `After` transforms responses in reverse order. Hooks receive owned snapshots. Automatic `OPTIONS`/`405` responses run only the CORS middleware of the best path-matching route (no handler runs, so CSRF/auth hooks are skipped) so group CORS applies without exposing HTML routes.
+- Baseline security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, and `Cache-Control: no-store` on HTML) are applied to every response including errors; override them in middleware if needed.
 
 ## Production configuration and deployment
 
@@ -88,17 +89,21 @@ pub fn projects_page(_req: laravel.Request, _settings: laravel.AppSettings) -> l
 
 Checklist before sharing/hosting:
 
-1. Set a strong random `APP_KEY` in `.env` (CSRF + cookie signing) and keep `.env` out of version control.
+1. Set a strong random `APP_KEY` in `.env` (CSRF + cookie signing) and keep `.env` out of version control. Boot refuses a missing/empty key or the starter placeholder outside `local`/`testing`.
 2. Run `blood check`, `blood test`, `blood lint` (0 findings), and OpenAPI lint.
-3. Set `APP_ENV=production`, `APP_DEBUG=false`; configure the database driver and credentials.
-4. Build a standalone binary with `blood build laravel.main -o app` (or run with `blood run`). The binary reads `.env` relative to its working directory on every start.
-5. Terminate TLS at a trusted proxy if using the built-in HTTP server; MySQL/PostgreSQL adapters need secure networks/TLS termination. Set session `cookie_secure=true` in `Sessions.configure` when serving over HTTPS.
-6. Back up the database file or server; reset local demo/development data with `rm -f database.db*`.
-7. Keep `package.lock` committed and run `blood pkg lock` after manifest changes (including adding vendor packages).
+3. Set `APP_ENV=production`, `APP_DEBUG=false`; configure the database driver and credentials. Debug mode is forced off automatically outside `local`/`testing`, but keep `APP_DEBUG=false` explicit for clarity.
+4. Set `CORS_ALLOWED_ORIGINS` to an explicit comma-separated allowlist of browser origins that may call `/api/*`; leave it empty to deny all cross-origin requests. CORS is mounted only on the `api` group.
+5. Build a standalone binary with `blood build laravel.main -o app` (or run with `blood run`). The binary reads `.env` relative to its working directory on every start.
+6. Terminate TLS at a trusted proxy if using the built-in HTTP server; MySQL/PostgreSQL adapters need secure networks/TLS termination. Set `SESSION_SECURE=true` in `.env` when serving over HTTPS so the session cookie carries `Secure` (the starter passes `settings.session_secure` to `Sessions.configure`).
+7. Add `Strict-Transport-Security` (`max-age=31536000; includeSubDomains`) at the TLS edge or in middleware once HTTPS is enforced; HSTS is only meaningful over TLS. Add a `Content-Security-Policy` appropriate for your UI — the starter layout uses two inline `<script>` blocks, so use nonces/hashes or move them to external files; frame-ancestors and object-src restrictions can start from `default-src 'self'`.
+8. Keep `/docs` disabled in production: the starter registers it only in `local`/`testing`, `DocsController` returns `404` elsewhere, and `markdown` rejects unsafe link schemes.
+9. SQLite files and sidecars are created `0600` by `harden_sqlite_database`; keep database directories owner-only as well. Session payloads are stored as plaintext JSON, so do not store secrets in session values.
+10. Back up the database file or server; reset local demo/development data with `rm -f database.db*`.
+11. Keep `package.lock` committed and run `blood pkg lock` after manifest changes (including adding vendor packages). Expired sessions are reclaimed lazily by `Sessions.gc` in the starter's boot and `start_session` paths; add edge rate limiting if the app is exposed to untrusted traffic.
 
 ## Limitations and current gaps
 
-- Blood is pre-alpha; cryptography/TLS are unaudited. PBKDF2 password hashing and cookie signing are not production-hardened; there is no bcrypt/argon2/rehash yet.
+- Blood is pre-alpha; cryptography/TLS are unaudited. PBKDF2 password hashing uses 600,000 iterations by default (matching OWASP guidance) but cookie signing and crypto are not production-hardened; there is no bcrypt/argon2/rehash yet.
 - No dynamic imports/reflection or proc-macros: routes use explicit action ids and one layer; `Actions`/services are explicit Blood `needs`.
 - SQLite/PostgreSQL/MySQL supported; MySQL adapter is plain TCP `mysql_native_password` only (no TLS, compression, caching_sha2, prepared statements, >16 MiB packets). PostgreSQL uses Blood's TLS/crypto.
 - Query builder has groups/aggregates/upsert but no subqueries/CTEs yet.

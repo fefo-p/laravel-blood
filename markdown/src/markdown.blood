@@ -428,11 +428,17 @@ priv fn render_inline(text: str) -> str {
                         if i > segment {
                             out.push(escape(text[segment..i].clone()))
                         }
-                        out.push("<a href=\"")
-                        out.push(escape(text[rpos + 2..rpos2].trim().clone()))
-                        out.push("\">")
-                        out.push(render_inline(text[i + 1..rpos].clone()))
-                        out.push("</a>")
+                        let url: str = text[rpos + 2..rpos2].trim().clone()
+                        let label: str = render_inline(text[i + 1..rpos].clone())
+                        if safe_link_url(url) {
+                            out.push("<a href=\"")
+                            out.push(escape(url))
+                            out.push("\">")
+                            out.push(label)
+                            out.push("</a>")
+                        } else {
+                            out.push(label)
+                        }
                         i = rpos2 + 1
                         segment = i
                         continue
@@ -446,4 +452,27 @@ priv fn render_inline(text: str) -> str {
         out.push(escape(text[segment..n].clone()))
     }
     out
+}
+
+/// Allows only `http:`, `https:`, `mailto:`, and relative URL/path/fragment links. Other schemes
+/// (including `javascript:`, `data:`, and `vbscript:`) are rejected so links cannot execute code.
+priv fn safe_link_url(url: str) -> bool {
+    let trimmed: str = url.trim().clone()
+    if trimmed.len() == 0 { return true }
+    let bytes: [u8] = trimmed
+    for i in 0..bytes.len() {
+        let b: u8 = bytes[i]
+        if b < 32 || b == 127 || b == '\\' { return false }
+    }
+    let lower: str = trimmed.lower()
+    if lower.starts_with("http:") || lower.starts_with("https:") || lower.starts_with("mailto:") {
+        return true
+    }
+    if lower.starts_with("//") { return false }
+    for i in 0..bytes.len() {
+        let b: u8 = bytes[i]
+        if b == ':' { return false }
+        if b == '/' || b == '?' || b == '#' { return true }
+    }
+    true
 }

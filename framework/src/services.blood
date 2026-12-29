@@ -462,7 +462,10 @@ pub layer CacheStore.Database: CacheStore needs { sql.Db } fails { sql.Error } {
         match found {
             .Some(row) => {
                 if !cache_expired(row.expires_at_ms, now_ms) {
-                    current = std.num.parse_i64(row.value.trim()) catch { _ => 0 }
+                    current = std.num.parse_i64(row.value.trim()) catch {
+                        std.Malformed { .. } => 0,
+                        std.Overflow { .. } => 0,
+                    }
                     expiry = row.expires_at_ms
                 }
             },

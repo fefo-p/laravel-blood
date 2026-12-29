@@ -6,9 +6,11 @@ pub fn migrations() -> Vec<laravel.Migration> {
     []
 }
 
-/// Boot step run when the `AppActions` layer is constructed: apply pending migrations and
-/// configure sessions from `.env`.
-pub fn boot_app(settings: laravel.AppSettings) -> () needs { sql.Db, laravel.Sessions } fails { sql.Error } {
+/// Boot step run when the `AppActions` layer is constructed: validate the application key, apply
+/// pending migrations, and configure sessions from `.env`.
+pub fn boot_app(settings: laravel.AppSettings) -> () needs { sql.Db, laravel.Sessions } fails { sql.Error, laravel.ConfigError } {
+    laravel.validate_app_key(settings)?
     let _applied: u64 = laravel.Migrator.up(migrations())?
-    laravel.Sessions.configure(settings.session_cookie, settings.session_lifetime_ms, false, "Lax")?
+    laravel.Sessions.configure(settings.session_cookie, settings.session_lifetime_ms, settings.session_secure, "Lax")?
+    let _expired: u64 = laravel.Sessions.gc(now_ms())?
 }

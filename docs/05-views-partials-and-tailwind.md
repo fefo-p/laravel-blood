@@ -116,12 +116,12 @@ assert doc.title.len() > 0
 
 API:
 
-- `markdown.render(source: str) -> str` — converts Markdown to HTML: headings with anchor ids, paragraphs, bold/italic, inline code, links, fenced code blocks, unordered/ordered lists, blockquotes, tables, horizontal rules, and HTML escaping for raw text.
+- `markdown.render(source: str) -> str` — converts Markdown to HTML: headings with anchor ids, paragraphs, bold/italic, inline code, links, fenced code blocks, unordered/ordered lists, blockquotes, tables, horizontal rules, and HTML escaping for raw text. Link targets are restricted to `http:`, `https:`, `mailto:`, and relative paths/queries/fragments; other schemes (`javascript:`, `data:`, `vbscript:`, etc.) and protocol-relative/backslash tricks render the link label as plain text without an `<a>`.
 - `markdown.title(source: str, fallback: str) -> str` — returns the text of the first `# Heading` or `fallback`.
 - `markdown.document(source: str, fallback_title: str) -> markdown.MarkdownDocument` — returns `MarkdownDocument { title, html }` where `html` is wrapped in `<article class="markdown-body">...</article>`.
 - `markdown.escape(text: str) -> str` — HTML-escapes text for custom snippets.
 
-The skeleton's `resources/css/app.css` styles `.markdown-body` (headings, paragraphs, code blocks, tables, lists, blockquotes, links in light/dark mode) and `.table-scroll`; rebuild the compiled CSS after changing those styles. The viewer page is available at `/docs` (redirects to `/docs/README.md`) and `/docs/{file}` for any chapter markdown file.
+The skeleton's `resources/css/app.css` styles `.markdown-body` (headings, paragraphs, code blocks, tables, lists, blockquotes, links in light/dark mode) and `.table-scroll`; rebuild the compiled CSS after changing those styles. The viewer page is available at `/docs` (redirects to `/docs/README.md`) and `/docs/{file}` for any chapter markdown file in `local` and `testing`; outside those environments the routes are not registered and answer `404`.
 
 ## Tailwind CSS v4 setup
 

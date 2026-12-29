@@ -23,7 +23,9 @@ let mysql: laravel.MysqlConfig = laravel.MysqlConfig {
 provide { std.sys.Host, laravel.Mysql(mysql) } { ... }
 ```
 
-The starter `public/index.blood` selects the layer from `DB_CONNECTION` (`sqlite`, `mysql`, `pgsql`/`postgres`). `.env.example` documents all keys. `DB_DATABASE` defaults to `database.db` for SQLite and `laravel_bloodline` for MySQL/PostgreSQL.
+The bundled MySQL adapter (`laravel.Mysql`) speaks plaintext TCP with `mysql_native_password` only (no TLS or `caching_sha2_password`). Keep the MySQL listener private or terminate TLS at a trusted proxy; do not expose it directly to untrusted networks.
+
+The starter `public/index.blood` selects the layer from `DB_CONNECTION` (`sqlite`, `mysql`, `pgsql`/`postgres`). `.env.example` documents all keys. `DB_DATABASE` defaults to `database.db` for SQLite and `laravel_bloodline` for MySQL/PostgreSQL. For SQLite, `main` calls `harden_sqlite_database(db_path)` before `sql.sqlite.Open`: a missing database file is pre-created with `0600`, existing database and `-wal`/`-shm`/`-journal` files are `chmod`ed to `0600`, and SQLite derives the same restricted mode for new sidecars from the main file.
 
 Transactions: wrap work in `sql.tx_write(|mut tx: sql.Tx| -> () { provide { sql.InTx(tx.id()) } { ... } })?`. Failures roll back and unique/foreign-key violations surface as typed `sql.Error` values.
 
@@ -57,9 +59,11 @@ pub fn migrations() -> Vec<laravel.Migration> {
     laravel.notes_migrations()
 }
 
-pub fn boot_app(settings: laravel.AppSettings) -> () needs { sql.Db, laravel.Sessions } fails { sql.Error } {
+pub fn boot_app(settings: laravel.AppSettings) -> () needs { sql.Db, laravel.Sessions } fails { sql.Error, laravel.ConfigError } {
+    laravel.validate_app_key(settings)?
     let _applied: u64 = laravel.Migrator.up(migrations())?
-    laravel.Sessions.configure(settings.session_cookie, settings.session_lifetime_ms, false, "Lax")?
+    laravel.Sessions.configure(settings.session_cookie, settings.session_lifetime_ms, settings.session_secure, "Lax")?
+    let _expired: u64 = laravel.Sessions.gc(now_ms())?
 }
 ```
 

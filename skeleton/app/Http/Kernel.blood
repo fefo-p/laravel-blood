@@ -4,7 +4,7 @@ namespace app
 /// migrations and session configuration run once. Each request dispatches one controller
 /// function; `sql.Error` failures become a `HandlerError` rendered and logged by
 /// `Application.dispatch`.
-pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs { sql.Db, laravel.Sessions, std.sys.Fs } fails { sql.Error } {
+pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs { sql.Db, laravel.Sessions, std.sys.Fs } fails { sql.Error, laravel.ConfigError } {
     let booted: () = boot_app(settings)?
 
     fn run(action: u32, req: laravel.Request) -> laravel.Response fails { laravel.HandlerError } {

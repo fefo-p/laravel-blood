@@ -23,7 +23,7 @@ test "router matches static routes and reports 404 for unknown paths" {
     assert users.status == 200 && rt_index(users) == 1
     let missing: MatchOutcome = r.resolve(.Get, "/nope")
     assert missing.status == 404
-    assert missing.route_index is .None
+    assert missing.route_index is .None && missing.matched_index is .None
     assert missing.allowed.len() == 0
 }
 
@@ -75,17 +75,21 @@ test "router returns 405 with canonical Allow and handles HEAD and OPTIONS autom
     let wrong: MatchOutcome = r.resolve(.Delete, "/posts")
     assert wrong.status == 405
     assert allow_header(wrong.allowed) == "GET, HEAD, POST, OPTIONS"
+    assert wrong.route_index is .None && wrong.matched_index == .Some(0)
 
     let submit_get: MatchOutcome = r.resolve(.Get, "/submit")
     assert submit_get.status == 405
     assert allow_header(submit_get.allowed) == "POST, OPTIONS"
+    assert submit_get.matched_index == .Some(2)
 
     let head: MatchOutcome = r.resolve(.Head, "/posts")
     assert head.status == 200 && rt_index(head) == 0
+    assert head.matched_index == .Some(0)
 
     let options: MatchOutcome = r.resolve(.Options, "/posts")
     assert options.status == 204
     assert allow_header(options.allowed) == "GET, HEAD, POST, OPTIONS"
+    assert options.route_index is .None && options.matched_index == .Some(0)
 }
 
 test "explicit HEAD and OPTIONS routes take precedence over automatic behavior" {

@@ -7,7 +7,8 @@ info:
     identifier: MIT
   description: |
     Starter OpenAPI contract for the generated Laravel Bloodline application. Keep this file in
-    sync as you add API routes under `/api`.
+    sync as you add routes. The JSON API lives under `/api`; HTML pages set a session cookie and
+    embed a per-session CSRF token, while `/docs` is registered only in `local`/`testing`.
 servers:
   - url: /
     description: Same origin as the application
@@ -15,6 +16,10 @@ security: []
 tags:
   - name: Health
     description: Process liveness checks.
+  - name: Web
+    description: Server-rendered pages and static assets.
+  - name: Docs
+    description: Bundled Markdown guide viewer (local/testing only).
 paths:
   /health:
     get:
@@ -32,6 +37,126 @@ paths:
                 status: ok
         "4XX":
           description: Malformed HTTP request rejected before dispatch.
+  /api/health:
+    get:
+      tags: [Health]
+      operationId: apiHealth
+      summary: API liveness probe
+      responses:
+        "200":
+          description: The API is accepting requests.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+              example:
+                status: ok
+        "4XX":
+          description: Malformed HTTP request rejected before dispatch.
+  /:
+    get:
+      tags: [Web]
+      operationId: home
+      summary: Render the starter landing page
+      description: |
+        Begins or resumes a session, sets the session cookie, and embeds a per-session CSRF token.
+        Responses include `Cache-Control: no-store` and the baseline security headers.
+      responses:
+        "200":
+          description: Server-rendered HTML landing page (the `/docs` link is shown only in local/testing).
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+              example: no-store
+          content:
+            text/html:
+              schema:
+                type: string
+        "500":
+          description: Internal failure (for example database unavailable); details are hidden unless debug is enabled.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: Internal Server Error
+        "4XX":
+          description: Malformed HTTP request rejected before dispatch.
+  /assets/app.css:
+    get:
+      tags: [Web]
+      operationId: appCss
+      summary: Compiled Tailwind CSS stylesheet
+      responses:
+        "200":
+          description: Compiled application CSS, including markdown viewer styles.
+          content:
+            text/css:
+              schema:
+                type: string
+        "4XX":
+          description: Malformed HTTP request rejected before dispatch.
+  /docs:
+    get:
+      tags: [Docs]
+      operationId: docsIndex
+      summary: Redirect to the bundled documentation index
+      description: Registered only when `APP_ENV` is `local` or `testing`; other environments answer `404`.
+      responses:
+        "200":
+          description: Documentation index HTML at `/docs/README.md` after following the redirect.
+          content:
+            text/html:
+              schema:
+                type: string
+        "302":
+          description: Redirect to the documentation index.
+          headers:
+            Location:
+              schema:
+                type: string
+              example: /docs/README.md
+        "404":
+          description: Documentation viewer is disabled or the route is not registered.
+          content:
+            text/plain:
+              schema:
+                type: string
+        "4XX":
+          description: Malformed HTTP request rejected before dispatch.
+  /docs/{file}:
+    get:
+      tags: [Docs]
+      operationId: docsPage
+      summary: Render a bundled Markdown chapter
+      description: |
+        Registered only when `APP_ENV` is `local` or `testing` (otherwise `404`). Filenames are
+        confined to `docs/` and limited to `[A-Za-z0-9._-]+`.md; invalid or missing names return
+        `404`.
+      parameters:
+        - name: file
+          in: path
+          required: true
+          description: Markdown filename under `docs/`.
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9._-]+\.md$'
+          example: README.md
+      responses:
+        "200":
+          description: Styled HTML documentation page.
+          content:
+            text/html:
+              schema:
+                type: string
+        "400":
+          description: Malformed HTTP request rejected before dispatch.
+        "404":
+          description: Documentation viewer is disabled, filename invalid, or file missing.
+          content:
+            text/html:
+              schema:
+                type: string
 components:
   schemas:
     Health:

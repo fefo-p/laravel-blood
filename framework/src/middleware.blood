@@ -65,7 +65,7 @@ pub fn cors_preflight(req: Request, cfg: CorsConfig) -> Option<Response> {
     let out: Response = Response.no_content()
     let with_origin: Response = apply_cors(req, move out, cfg)
     let has_origin: bool = with_origin.header("Access-Control-Allow-Origin") is .Some(_)
-    if !has_origin { return .Some(Response.no_content()) }
+    if !has_origin { return .None }
     let answer: Response = with_origin
         .with_header("Access-Control-Allow-Methods", cfg.allow_methods)
     let requested_headers: str = req.header("Access-Control-Request-Headers") ?? ""
@@ -133,10 +133,31 @@ priv fn vary_origin(move res: Response) -> Response {
 }
 
 /// Adds baseline hardening headers to `res` without overwriting values the handler already set.
+/// HTML responses also receive `Cache-Control: no-store` unless the handler set its own cache
+/// policy, because server-rendered pages can carry per-session CSRF tokens.
 pub fn apply_security_headers(move res: Response) -> Response {
     let out: Response = with_header_if_missing(move res, "X-Content-Type-Options", "nosniff")
     let out: Response = with_header_if_missing(move out, "X-Frame-Options", "DENY")
-    with_header_if_missing(move out, "Referrer-Policy", "strict-origin-when-cross-origin")
+    let out: Response = with_header_if_missing(move out, "Referrer-Policy", "strict-origin-when-cross-origin")
+    let out: Response = with_header_if_missing(
+        move out,
+        "Permissions-Policy",
+        "camera=(), microphone=(), geolocation=(), payment=()",
+    )
+    no_store_html(move out)
+}
+
+priv fn no_store_html(move res: Response) -> Response {
+    match res.header("Content-Type") {
+        .Some(content_type) => {
+            if content_type.lower().contains("text/html") {
+                with_header_if_missing(move res, "Cache-Control", "no-store")
+            } else {
+                res
+            }
+        },
+        .None => res,
+    }
 }
 
 priv fn with_header_if_missing(move res: Response, name: str, value: str) -> Response {

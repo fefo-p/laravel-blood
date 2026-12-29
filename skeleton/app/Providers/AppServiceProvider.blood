@@ -1,8 +1,14 @@
 namespace laravel
 
-/// Registers global CORS and CSRF verification on the `web` middleware group.
+/// Registers configured CORS on the `api` group only (denying all origins by default) and CSRF
+/// verification on the `web` middleware group.
 pub fn register_middleware(mut app: laravel.Application<()>, settings: AppSettings) {
-    app.middleware(laravel.Middleware.Cors(laravel.CorsConfig.permissive()))
+    let cors: laravel.CorsConfig = if settings.cors_allowed_origins.len() == 0 {
+        laravel.CorsConfig {}
+    } else {
+        laravel.CorsConfig.origins(settings.cors_allowed_origins)
+    }
+    app.add_group_middleware("api", laravel.Middleware.Cors(cors))
     app.add_group_middleware("web", laravel.Middleware.Csrf(laravel.CsrfConfig {
         secret: settings.app_key.clone(),
         session_cookie: settings.session_cookie.clone(),

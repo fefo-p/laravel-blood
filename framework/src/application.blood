@@ -252,9 +252,9 @@ priv fn handle_owned<S: ?Discard>(
     if app.router.error() is .Some(message) {
         if app.debug {
             let body: str = "Route table error: $message\n"
-            return Response.text(500, body)
+            return apply_security_headers(Response.text(500, body))
         }
-        return Response.text(500, "Internal Server Error\n")
+        return apply_security_headers(Response.text(500, "Internal Server Error\n"))
     }
 
     let outcome: MatchOutcome = app.router.resolve(req.method, req.path)
@@ -264,7 +264,10 @@ priv fn handle_owned<S: ?Discard>(
             req.route_name = app.router.routes[index].name.clone()
             app.router.routes[index].middleware.clone()
         },
-        .None => [],
+        .None => match outcome.matched_index {
+            .Some(index) => automatic_route_middleware(app.router.routes[index].middleware.clone()),
+            .None => [],
+        },
     }
 
     let executed: Vec<Middleware> = []
@@ -325,6 +328,16 @@ priv fn handle_owned<S: ?Discard>(
     finish_pipeline(executed, req, move answer)
 }
 
+/// Automatic `OPTIONS`/`405` answers only run matched-path CORS middleware: no handler executes,
+/// so CSRF/auth route hooks must not turn a wrong-method answer into 403/419.
+priv fn automatic_route_middleware(middleware: Vec<Middleware>) -> Vec<Middleware> {
+    let out: Vec<Middleware> = []
+    for stage in middleware {
+        if stage is .Cors(_) { out.push(stage.clone()) }
+    }
+    out
+}
+
 priv fn finish_pipeline(executed: Vec<Middleware>, req: Request, move res: Response) -> Response {
     let out: Response = res
     let i: u64 = executed.len()
@@ -334,7 +347,7 @@ priv fn finish_pipeline(executed: Vec<Middleware>, req: Request, move res: Respo
         let next: Response = middleware_after(stage, req, move out)
         out = next
     }
-    out
+    apply_security_headers(move out)
 }
 
 /// Runs the full kernel lifecycle for `req`: routing, global middleware, middleware groups, the
@@ -361,7 +374,7 @@ priv fn dispatch_owned<S: ?Discard>(
     if app.router.error() is .Some(message) {
         Log.error("route table error: $message")
         let detail: str = if app.debug { "Route table error: $message" } else { "Internal Server Error" }
-        let answer: Response = error_response(req, 500, detail)
+        let answer: Response = apply_security_headers(error_response(req, 500, detail))
         log_request(method, path, answer.status, started)
         return answer
     }
@@ -373,7 +386,10 @@ priv fn dispatch_owned<S: ?Discard>(
             req.route_name = app.router.routes[index].name.clone()
             app.router.routes[index].middleware.clone()
         },
-        .None => [],
+        .None => match outcome.matched_index {
+            .Some(index) => automatic_route_middleware(app.router.routes[index].middleware.clone()),
+            .None => [],
+        },
     }
 
     let executed: Vec<Middleware> = []

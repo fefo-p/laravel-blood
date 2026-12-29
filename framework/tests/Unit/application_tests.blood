@@ -25,6 +25,14 @@ priv fn ap_plain_echo(req: Request, _state: ()) -> Response {
     Response.text(200, body)
 }
 
+priv fn ap_html(_req: Request, _state: ()) -> Response {
+    Response.html(200, "<p>page</p>")
+}
+
+priv fn ap_cached_html(_req: Request, _state: ()) -> Response {
+    Response.html(200, "<p>cached</p>").with_header("Cache-Control", "public, max-age=60")
+}
+
 priv fn ap_protected(req: Request, _state: ()) -> Response {
     Response.text(200, "secret").with_header("X-Order", "H")
 }
@@ -157,17 +165,72 @@ test "global and route middleware run as an onion and short-circuit in order" {
     assert no_route.header("X-Order") == .Some("G")
 }
 
-test "security headers apply to successful and not-found responses" {
+test "security headers apply to successful, cached, error, and automatic responses" {
     let app: Application<()> = Application.new()
-    app.middleware(Middleware.SecurityHeaders)
     app.get("/hello", ap_hello)
+    app.get("/page", ap_html)
+    app.get("/cached", ap_cached_html)
     let ok: Response = app.handle(Request.get("/hello"), ())
     assert ok.header("X-Content-Type-Options") == .Some("nosniff")
     assert ok.header("X-Frame-Options") == .Some("DENY")
     assert ok.header("Referrer-Policy") == .Some("strict-origin-when-cross-origin")
+    assert ok.header("Permissions-Policy") == .Some("camera=(), microphone=(), geolocation=(), payment=()")
+    assert ok.header("Cache-Control") is .None
+    let page: Response = app.handle(Request.get("/page"), ())
+    assert page.header("Cache-Control") == .Some("no-store")
+    let cached: Response = app.handle(Request.get("/cached"), ())
+    assert cached.header("Cache-Control") == .Some("public, max-age=60")
     let missing: Response = app.handle(Request.get("/missing"), ())
     assert missing.status == 404
     assert missing.header("X-Content-Type-Options") == .Some("nosniff")
+    assert missing.header("Permissions-Policy") is .Some(_)
+    let wrong: Response = app.handle(Request.post("/hello"), ())
+    assert wrong.status == 405
+    assert wrong.header("X-Frame-Options") == .Some("DENY")
+    assert wrong.header("Permissions-Policy") is .Some(_)
+    let options: Response = app.handle(Request.new(.Options, "/hello"), ())
+    assert options.status == 204
+    assert options.header("X-Content-Type-Options") == .Some("nosniff")
+    assert options.header("Permissions-Policy") is .Some(_)
+}
+
+test "route group CORS decorates automatic preflight and 405 responses" {
+    let app: Application<()> = Application.new()
+    app.add_group_middleware("api", Middleware.Cors(CorsConfig.origins(["https://app.test"])))
+    app.with_group("api", |mut api: Router<()>| {
+        api.get("/items", ap_hello)
+    })
+    let preflight: Response = app.handle(
+        Request.new(.Options, "/items")
+            .with_header("Origin", "https://app.test")
+            .with_header("Access-Control-Request-Method", "POST"),
+        (),
+    )
+    assert preflight.status == 204
+    assert preflight.header("Access-Control-Allow-Origin") == .Some("https://app.test")
+    assert preflight.header("Access-Control-Allow-Credentials") == .Some("true")
+    assert preflight.header("Vary") == .Some("Origin")
+    assert preflight.header("X-Frame-Options") == .Some("DENY")
+    let denied: Response = app.handle(
+        Request.new(.Options, "/items")
+            .with_header("Origin", "https://evil.test")
+            .with_header("Access-Control-Request-Method", "POST"),
+        (),
+    )
+    assert denied.status == 204
+    assert denied.header("Access-Control-Allow-Origin") is .None
+    assert denied.header("Permissions-Policy") is .Some(_)
+    let simple: Response = app.handle(Request.get("/items").with_header("Origin", "https://app.test"), ())
+    assert simple.status == 200
+    assert simple.header("Access-Control-Allow-Origin") == .Some("https://app.test")
+    let wrong: Response = app.handle(Request.post("/items").with_header("Origin", "https://app.test"), ())
+    assert wrong.status == 405
+    assert wrong.header("Access-Control-Allow-Origin") == .Some("https://app.test")
+    assert wrong.header("X-Content-Type-Options") == .Some("nosniff")
+    let missing: Response = app.handle(Request.get("/items/missing").with_header("Origin", "https://app.test"), ())
+    assert missing.status == 404
+    assert missing.header("Access-Control-Allow-Origin") is .None
+    assert missing.header("X-Frame-Options") == .Some("DENY")
 }
 
 test "CORS middleware answers preflight and decorates normal responses" {
@@ -221,6 +284,8 @@ test "route table errors become 500 responses and debug reveals the message" {
     let res: Response = app.handle(Request.get("/a"), ())
     assert res.status == 500
     assert res.text_body() == .Some("Internal Server Error\n")
+    assert res.header("X-Content-Type-Options") == .Some("nosniff")
+    assert res.header("Permissions-Policy") is .Some(_)
     let debug_app: Application<()> = app.clone().with_debug(true)
     let debug_res: Response = debug_app.handle(Request.get("/a"), ())
     assert debug_res.status == 500

@@ -173,7 +173,7 @@ For a combined wire test include `std.sys.Clock.Fixed`, `std.sys.Random.Fixed`, 
 
 ## Testing exceptions and debug mode
 
-`blood.ErrorEnvelope { error, status }` decodes error responses. To test hidden 500s, drop a table (`let _ = sql.exec("DROP TABLE projects", [])?`) and assert the public response says `Internal Server Error` while `Log.entries()` contains an error line; then build an app with `AppSettings { debug: true }` via `build_app_with` and assert the detailed message is visible. Restore nothing—use a fresh `provide` block per test.
+`blood.ErrorEnvelope { error, status }` decodes error responses. To test hidden 500s, drop a table (`let _ = sql.exec("DROP TABLE projects", [])?`) and assert the public response says `Internal Server Error` while `Log.entries()` contains an error line; then build an app with `AppSettings { debug: true }` (whose default `app_env` is `local`) via `build_app_with` and assert the detailed message is visible. Debug output is gated to `local`/`testing`; with `app_env: "production"` it stays hidden even when `debug: true`. Restore nothing—use a fresh `provide` block per test.
 
 ## Testing checklist
 

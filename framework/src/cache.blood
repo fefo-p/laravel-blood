@@ -90,7 +90,10 @@ pub fn Cache.increment(mut cache: Cache, key: str, delta: i64, now_ms: u64) -> i
     let expiry: Option<u64> = .None
     if cache.entries.lookup(key) is .Some(entry) {
         if !entry_expired(entry, now_ms) {
-            let parsed: i64 = std.num.parse_i64(entry.value.trim()) catch { _ => 0 }
+            let parsed: i64 = std.num.parse_i64(entry.value.trim()) catch {
+                std.Malformed { .. } => 0,
+                std.Overflow { .. } => 0,
+            }
             current = parsed
             expiry = entry.expires_at_ms
         }

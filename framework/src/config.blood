@@ -50,9 +50,7 @@ pub fn Config.from_dotenv(text: str, label: str) -> Config fails { ConfigError }
 
 /// Builds a configuration from explicit key/value pairs (useful in tests and embedded defaults).
 pub fn Config.from_pairs(pairs: Vec<(str, str)>) -> Config {
-    let snapshot: config.Snapshot = try { config.Loader.new().with_override_pairs(pairs.clone()).finish()? } catch {
-        _ => config.Snapshot.new(),
-    }
+    let snapshot: config.Snapshot = config.Snapshot.from_pairs(pairs.clone(), "override")
     Config { snapshot, origin: "pairs" }
 }
 
@@ -106,24 +104,32 @@ pub fn Config.require(cfg: Config, key: str) -> str fails { ConfigError } {
 /// Boolean value of `key` (`true/false`, `1/0`, `on/off`, `yes/no`), or `fallback` when missing or
 /// not parseable as a boolean.
 pub fn Config.bool(cfg: Config, key: str, fallback: bool) -> bool {
-    let found: Option<bool> = try { cfg.snapshot.get<bool>(key)? } catch { _ => return fallback }
+    let found: Option<bool> = try { cfg.snapshot.get<bool>(key)? } catch {
+        config.Error { .. } => return fallback,
+    }
     found ?? fallback
 }
 
 /// Unsigned 16-bit value of `key`, or `fallback` when missing or out of range/not an integer.
 pub fn Config.u16(cfg: Config, key: str, fallback: u16) -> u16 {
-    let found: Option<u16> = try { cfg.snapshot.get<u16>(key)? } catch { _ => return fallback }
+    let found: Option<u16> = try { cfg.snapshot.get<u16>(key)? } catch {
+        config.Error { .. } => return fallback,
+    }
     found ?? fallback
 }
 
 /// Unsigned 64-bit value of `key`, or `fallback` when missing or invalid.
 pub fn Config.u64(cfg: Config, key: str, fallback: u64) -> u64 {
-    let found: Option<u64> = try { cfg.snapshot.get<u64>(key)? } catch { _ => return fallback }
+    let found: Option<u64> = try { cfg.snapshot.get<u64>(key)? } catch {
+        config.Error { .. } => return fallback,
+    }
     found ?? fallback
 }
 
 /// Signed 64-bit value of `key`, or `fallback` when missing or invalid.
 pub fn Config.i64(cfg: Config, key: str, fallback: i64) -> i64 {
-    let found: Option<i64> = try { cfg.snapshot.get<i64>(key)? } catch { _ => return fallback }
+    let found: Option<i64> = try { cfg.snapshot.get<i64>(key)? } catch {
+        config.Error { .. } => return fallback,
+    }
     found ?? fallback
 }

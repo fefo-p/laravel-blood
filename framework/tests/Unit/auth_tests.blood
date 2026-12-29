@@ -80,5 +80,8 @@ test "password hasher derives and verifies salted PBKDF2 hashes" {
     assert !hasher.verify("correct horse", "other-salt", encoded)
     assert !hasher.verify("correct horse", "fixed-salt", "bad")
     let slow: PasswordHasher = PasswordHasher.new()
+    let explicit: PasswordHasher = PasswordHasher.new().with_iterations(600_000)
+    assert slow.hash("a", "b")? == explicit.hash("a", "b")?
     assert slow.hash("a", "b")? != hasher.hash("a", "b")?
+    assert !slow.verify("a", "b", "bad")
 }

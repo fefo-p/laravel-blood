@@ -42,3 +42,28 @@ test "document extracts the first H1 and wraps rendered markdown" {
     assert title("# First\n# Second", "Fallback") == "First"
     assert title("No heading", "Fallback") == "Fallback"
 }
+
+test "markdown allows only safe link schemes and relative targets" {
+    let source: str = "Allowed [secure](https://example.com/a), [plain](http://example.com), [mail](mailto:user@example.com), [doc](01-hello-world.md), [root](/docs/README.md), [anchor](#section), [query](?page=2)."
+    let html: str = render(source)
+    assert html.contains("<a href=\"https://example.com/a\">secure</a>")
+    assert html.contains("<a href=\"http://example.com\">plain</a>")
+    assert html.contains("<a href=\"mailto:user@example.com\">mail</a>")
+    assert html.contains("<a href=\"01-hello-world.md\">doc</a>")
+    assert html.contains("<a href=\"/docs/README.md\">root</a>")
+    assert html.contains("<a href=\"#section\">anchor</a>")
+    assert html.contains("<a href=\"?page=2\">query</a>")
+
+    let unsafe: str = "Blocked [js](javascript:alert(1)), [mixed](JaVaScRiPt:alert(1)), [data](data:text/html,boom), [vb](vbscript:msgbox(1)), [proto](//evil.example/x), [slash](\\evil.example), [odd](/\\evil.example), [encoded](%6aavascript:alert(1))."
+    let blocked: str = render(unsafe)
+    assert !blocked.contains("<a ")
+    assert !blocked.contains("href=")
+    assert blocked.contains("js")
+    assert blocked.contains("mixed")
+    assert blocked.contains("data")
+    assert blocked.contains("vb")
+    assert blocked.contains("proto")
+    assert blocked.contains("slash")
+    assert blocked.contains("odd")
+    assert blocked.contains("encoded")
+}

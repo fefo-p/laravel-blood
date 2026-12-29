@@ -10,11 +10,18 @@ pub struct WebContext {
     pub csrf: str,
 }
 
+/// Lazily reclaims expired sessions before beginning a new one, keeping the session table
+/// bounded without a separate scheduler.
+pub fn start_session(req: laravel.Request, now: u64) -> laravel.Session needs { laravel.Sessions } fails { sql.Error } {
+    let _expired: u64 = laravel.Sessions.gc(now)?
+    laravel.Sessions.begin(req, now)?
+}
+
 /// Begins/resumes the session, reads the current flash message, commits the cookie, and derives
 /// the CSRF token for forms.
 pub fn begin_web(req: laravel.Request, _settings: laravel.AppSettings) -> WebContext needs { laravel.Sessions } fails { sql.Error } {
     let now: u64 = now_ms()
-    let session: laravel.Session = laravel.Sessions.begin(req, now)?
+    let session: laravel.Session = start_session(req, now)?
     let flash: str = session.get("flash") ?? ""
     let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
     let csrf: str = laravel.Csrf.token(_settings.app_key, cookie.value)

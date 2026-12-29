@@ -11,7 +11,7 @@ laravel-blood my-app
 cd my-app
 ```
 
-The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.20.3`), creates a complete application skeleton, copies the framework into `vendor/laravel_bloodline/` and the Markdown viewer into `vendor/laravel_markdown/`, and adds `workspace.blood`, `package.blood`, `package.lock`, `.env.example`, and this `docs/` directory. It refuses to overwrite a non-empty target directory.
+The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.20.4`), creates a complete application skeleton, copies the framework into `vendor/laravel_bloodline/` and the Markdown viewer into `vendor/laravel_markdown/`, and adds `workspace.blood`, `package.blood`, `package.lock`, `.env.example`, and this `docs/` directory. It refuses to overwrite a non-empty target directory.
 
 The installer automatically creates `.env` from `.env.example`:
 
@@ -31,7 +31,7 @@ laravel-blood -k my-app        # accepted on install; also used to rotate keys o
 To test a fork or a local checkout, point the installer at another repository or tag:
 
 ```sh
-LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.20.3 laravel-blood /tmp/my-app
+LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.20.4 laravel-blood /tmp/my-app
 ```
 
 ## Step 2 — Run the checks
@@ -59,9 +59,9 @@ curl -s http://127.0.0.1:8080/api/health
 
 Both return JSON such as `{"status":"ok"}`.
 
-The starter landing page also has a **Read the docs** button. It links to `/docs`, which redirects to `/docs/README.md`; the guide chapters are served from the bundled `docs/` directory at `/docs/{file}` (for example `/docs/01-hello-world.md`) as styled HTML rendered by the default `laravel_markdown` viewer package (`vendor/laravel_markdown/`, `namespace markdown`). Markdown links between chapters (`01-hello-world.md`, `02-language-basics.md`, ...) work in the browser, and headings get anchor ids for fragment links.
+The starter landing page also has a **Read the docs** button in `local` and `testing`. It links to `/docs`, which redirects to `/docs/README.md`; the guide chapters are served from the bundled `docs/` directory at `/docs/{file}` (for example `/docs/01-hello-world.md`) as styled HTML rendered by the default `laravel_markdown` viewer package (`vendor/laravel_markdown/`, `namespace markdown`). Markdown links between chapters (`01-hello-world.md`, `02-language-basics.md`, ...) work in the browser, and headings get anchor ids for fragment links. Link URLs are scheme-checked (`http:`, `https:`, `mailto:`, or relative paths/fragments; unsafe schemes are rendered as plain text). Outside `local`/`testing` the `/docs` routes are not registered, the viewer answers `404`, and the landing page hides the docs link.
 
-`blood run` loads `.env` on every start (if the file exists; otherwise defaults apply), selects the database from `DB_CONNECTION` (`sqlite` by default, file `database.db`), runs pending migrations, configures sessions, and binds `APP_HOST:APP_PORT`. Stop it with `Ctrl-C`.
+`blood run` loads `.env` on every start (if the file exists; otherwise defaults apply), refuses to boot when `APP_KEY` is missing or still the placeholder outside `local`/`testing`, selects the database from `DB_CONNECTION` (`sqlite` by default, file `database.db`), restricts SQLite database and sidecar files to `0600`, runs pending migrations, configures sessions, and binds `APP_HOST:APP_PORT`. Stop it with `Ctrl-C`.
 
 ## Step 4 — Change the home page
 
@@ -80,7 +80,7 @@ If you add new Tailwind utility classes, rebuild the compiled stylesheet later (
 Routes live in `routes/web.blood` inside the `web` middleware group:
 
 ```blood
-pub fn register_web_routes(mut application: laravel.Application<()>) {
+pub fn register_web_routes(mut application: laravel.Application<()>, settings: AppSettings) {
     application.with_group("web", |mut web: laravel.Router<()>| {
         web.get_action("/", app.ACTION_HOME)
         web.name("home")
@@ -88,6 +88,7 @@ pub fn register_web_routes(mut application: laravel.Application<()>) {
         web.name("health")
         web.get_action("/assets/app.css", app.ACTION_ASSET_CSS)
         web.name("assets.css")
+        // The starter registers /docs and /docs/{file} only when docs_enabled(settings.app_env).
 
         // Add a plain handler route:
         web.get("/hello/{name?}", hello_name)
@@ -158,7 +159,7 @@ Copy the template to create local configuration:
 # `.env` was already created by the installer; edit it as needed (or reset it with `cp .env.example .env`)
 ```
 
-Edit `.env` and restart `blood run` to change `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_PORT`, session settings, or the database driver. Process environment variables override `.env` for the keys listed in `config_keys()`:
+Edit `.env` and restart `blood run` to change `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_PORT`, session settings, `CORS_ALLOWED_ORIGINS`, or the database driver. Process environment variables override `.env` for the keys listed in `config_keys()`:
 
 ```sh
 APP_PORT=9000 APP_NAME="Demo Night" blood run

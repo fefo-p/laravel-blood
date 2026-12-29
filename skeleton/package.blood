@@ -1,6 +1,6 @@
 Package {
     name: "app"
-    version: "0.2.3"
+    version: "0.2.4"
     entry: "laravel.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: [.Env]

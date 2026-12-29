@@ -13,11 +13,11 @@ blood run          # http://127.0.0.1:8080/
 
 The `laravel-blood` installer fetched this app's skeleton and vendored packages from https://github.com/fefo-p/laravel-blood at the matching version tag, wrote `.env` from `.env.example`, set `APP_NAME` from the installation directory name, and generated a fresh `APP_KEY=base64:...`. It also supports `laravel-blood -v` (version) and `laravel-blood -k <dir>` (`--generate-key`: rotate the key on an existing app, prompting before replacing a real existing key).
 
-Edit `.env` and restart `blood run` to change branding, session settings, or the database driver.
-The default SQLite file is `database.db` (gitignored; delete `database.db*` to reset).
+Edit `.env` and restart `blood run` to change branding, session settings, `CORS_ALLOWED_ORIGINS` (comma-separated API origins; empty denies all), or the database driver. The placeholder `APP_KEY` is accepted only in `local`/`testing`.
+The default SQLite file is `database.db` (gitignored; delete `database.db*` to reset); it and its sidecars are restricted to `0600`.
 
 ## Documentation
 
-The landing page includes a **Read the docs** link to `/docs` (redirects to `/docs/README.md`); the markdown chapters are rendered to styled HTML at `/docs/{file}` by the default `laravel_markdown` package (`vendor/laravel_markdown/`, `namespace markdown`). Read the chapter-by-chapter guide in [`docs/README.md`](docs/README.md), starting with
+In `local`/`testing`, the landing page includes a **Read the docs** link to `/docs` (redirects to `/docs/README.md`); the markdown chapters are rendered to styled HTML at `/docs/{file}` by the default `laravel_markdown` package (`vendor/laravel_markdown/`, `namespace markdown`). Outside `local`/`testing` the docs routes are not registered and `/docs/*` returns `404`. Read the chapter-by-chapter guide in [`docs/README.md`](docs/README.md), starting with
 [`docs/01-hello-world.md`](docs/01-hello-world.md) and progressing from routes and views to SQL,
 auth, relationships, queues, and testing.

@@ -205,7 +205,7 @@ The starter app mounts `Middleware.Csrf(CsrfConfig { secret: settings.app_key, s
 - Unsafe methods (`POST`, `PUT`, `PATCH`, `DELETE`) must include the token as form field `_token` or header `X-CSRF-Token`.
 - Tokens are stateless HMAC-SHA256(`APP_KEY`, `"csrf:" + session_id`) values derived with `laravel.Csrf.token(secret, session_id)`. They rotate when the session id rotates (on login/logout), so recompute tokens on each rendered page.
 - Missing/mismatched tokens return `419` with `CSRF token mismatch` (or a JSON `ErrorEnvelope` when the request prefers JSON). API routes in the `api` group have no CSRF middleware and stay token-free for JSON clients.
-- `APP_KEY` is the signing secret for both CSRF and signed cookies. Set a long random value in `.env` for shared deployments; the default is development-only.
+- `APP_KEY` is the signing secret for both CSRF and signed cookies. Set a long random value in `.env` for shared deployments; the starter placeholder or an empty key is accepted only in `local`/`testing` and boot fails (`ConfigError`) elsewhere. HTML responses default to `Cache-Control: no-store` so per-session CSRF tokens are not cached by shared proxies.
 - To inspect or verify tokens manually: `laravel.Csrf.verify(secret, session_id, token)` and `laravel.constant_time_eq(a, b)` for constant-time comparisons.
 
 To use a custom form field or header name, set `field_name` / `header_name` on `CsrfConfig`.

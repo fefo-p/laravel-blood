@@ -146,14 +146,20 @@ pub fn ValidationResult.string(r: ValidationResult, field: str) -> Option<str> {
 /// Validated `u64` value, or `None` when absent or not an unsigned integer.
 pub fn ValidationResult.u64(r: ValidationResult, field: str) -> Option<u64> {
     let .Some(text) = r.values.lookup(field) else { return .None }
-    let n: u64 = std.num.parse_u64(text.trim()) catch { _ => return .None }
+    let n: u64 = std.num.parse_u64(text.trim()) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
     .Some(n)
 }
 
 /// Validated `i64` value, or `None` when absent or not an integer.
 pub fn ValidationResult.i64(r: ValidationResult, field: str) -> Option<i64> {
     let .Some(text) = r.values.lookup(field) else { return .None }
-    let n: i64 = std.num.parse_i64(text.trim()) catch { _ => return .None }
+    let n: i64 = std.num.parse_i64(text.trim()) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
     .Some(n)
 }
 
@@ -209,7 +215,11 @@ priv fn validate_field(
         }
         if name == "integer" {
             let parsed: i64 = std.num.parse_i64(trimmed) catch {
-                _ => {
+                std.Malformed { .. } => {
+                    add_error(mut errors, field, "The ${field_label(field)} field must be an integer.".clone())
+                    continue
+                },
+                std.Overflow { .. } => {
                     add_error(mut errors, field, "The ${field_label(field)} field must be an integer.".clone())
                     continue
                 },
@@ -219,7 +229,7 @@ priv fn validate_field(
         }
         if name == "numeric" {
             let parsed: f64 = std.num.parse_f64(trimmed) catch {
-                _ => {
+                std.Malformed { .. } => {
                     add_error(mut errors, field, "The ${field_label(field)} field must be a number.".clone())
                     continue
                 },
@@ -267,7 +277,10 @@ priv fn validate_field(
             if !only_digits(trimmed) {
                 add_error(mut errors, field, "The ${field_label(field)} field must contain only digits.".clone())
             } else if arg.len() > 0 {
-                let want: u64 = std.num.parse_u64(arg) catch { _ => 0 }
+                let want: u64 = std.num.parse_u64(arg) catch {
+                    std.Malformed { .. } => 0,
+                    std.Overflow { .. } => 0,
+                }
                 if want > 0 && trimmed.len() != want {
                     add_error(mut errors, field, "The ${field_label(field)} field must be $want digits.".clone())
                 }
@@ -442,7 +455,7 @@ pub fn field_label(field: str) -> str {
 }
 
 priv fn parse_number(text: str) -> Option<f64> {
-    let v: f64 = std.num.parse_f64(text.trim()) catch { _ => return .None }
+    let v: f64 = std.num.parse_f64(text.trim()) catch { std.Malformed { .. } => return .None }
     .Some(v)
 }
 

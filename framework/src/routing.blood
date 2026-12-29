@@ -39,6 +39,9 @@ pub struct Route<S> {
 pub struct MatchOutcome {
     /// Index of the handler to run, or `None` for 404, 405, and automatic OPTIONS answers.
     pub route_index: Option<u64>,
+    /// Index of the best path-matching route whose middleware should still run for automatic
+    /// `OPTIONS`/`405` answers (so group middleware such as CORS and security headers apply).
+    pub matched_index: Option<u64>,
     /// `200` (handler), `204` (automatic OPTIONS), `404`, or `405`.
     pub status: u16,
     /// Methods permitted for the matched path, in canonical order (for `Allow`).
@@ -321,11 +324,16 @@ pub fn Router.resolve<S: ?Discard>(r: Router<S>, method: Method, path: str) -> M
     let norm_path: str = normalize_path(path)
     let best_exact: Option<RouteCandidate> = .None
     let best_head: Option<RouteCandidate> = .None
+    let best_path: Option<RouteCandidate> = .None
     let allowed: Vec<Method> = []
     for i in 0..r.routes.len() {
         let route = r.routes[i]
         let matched: Option<MatchedPath> = match_path(route.path, norm_path)
         let .Some(hit) = matched else { continue }
+        let path_cand: RouteCandidate = RouteCandidate { index: i, types: hit.types.clone(), params: hit.params.clone() }
+        if better_candidate(path_cand, best_path) {
+            best_path = .Some(RouteCandidate { index: i, types: hit.types.clone(), params: hit.params.clone() })
+        }
         record_allowed(mut allowed, route.method)
         let exact: bool = route.method == method || route.method is .Any
         if exact {
@@ -343,6 +351,7 @@ pub fn Router.resolve<S: ?Discard>(r: Router<S>, method: Method, path: str) -> M
     if best_exact is .Some(cand) {
         return MatchOutcome {
             route_index: .Some(cand.index),
+            matched_index: .Some(cand.index),
             status: 200,
             allowed,
             params: cand.params.clone(),
@@ -351,19 +360,24 @@ pub fn Router.resolve<S: ?Discard>(r: Router<S>, method: Method, path: str) -> M
     if method is .Head && best_head is .Some(cand) {
         return MatchOutcome {
             route_index: .Some(cand.index),
+            matched_index: .Some(cand.index),
             status: 200,
             allowed,
             params: cand.params.clone(),
         }
     }
+    let matched_index: Option<u64> = match best_path {
+        .Some(cand) => .Some(cand.index),
+        .None => .None,
+    }
     if allowed.len() == 0 {
-        return MatchOutcome { route_index: .None, status: 404, allowed, params: Map.new<str, str>() }
+        return MatchOutcome { route_index: .None, matched_index: .None, status: 404, allowed, params: Map.new<str, str>() }
     }
     ensure_allowed(mut allowed, .Options)
     if method is .Options {
-        return MatchOutcome { route_index: .None, status: 204, allowed, params: Map.new<str, str>() }
+        return MatchOutcome { route_index: .None, matched_index, status: 204, allowed, params: Map.new<str, str>() }
     }
-    MatchOutcome { route_index: .None, status: 405, allowed, params: Map.new<str, str>() }
+    MatchOutcome { route_index: .None, matched_index, status: 405, allowed, params: Map.new<str, str>() }
 }
 
 /// Generates a URL for the route named `name`. Required `{parameters}` must be supplied, optional
@@ -635,7 +649,7 @@ priv fn match_from(
 
 priv fn decode_path_segment(seg: str) -> str {
     let out: str = ""
-    std.url.decode_component(seg, mut out) catch { _ => return seg.clone() }
+    std.url.decode_component(seg, mut out) catch { std.Malformed { .. } => return seg.clone() }
     out
 }
 

@@ -35,7 +35,10 @@ pub fn Auth.remembered(session: Session) -> bool {
 /// The authenticated user's identifier, or `None` when the session is a guest.
 pub fn Auth.id(session: Session) -> Option<u64> {
     let .Some(text) = session.get("auth.id") else { return .None }
-    let parsed: u64 = std.num.parse_u64(text) catch { _ => return .None }
+    let parsed: u64 = std.num.parse_u64(text) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
     .Some(parsed)
 }
 
@@ -75,14 +78,15 @@ pub fn Gate.check(gate: Gate, session: Session, ability: str, resource: str) -> 
     }
 }
 
-/// Salted PBKDF2-HMAC-SHA256 password hashing. Blood's crypto is pre-alpha/unaudited; verify with
-/// [[PasswordHasher.verify]] and store only the encoded digest plus salt.
+/// Salted PBKDF2-HMAC-SHA256 password hashing (600,000 iterations by default). Blood's crypto is
+/// pre-alpha/unaudited; verify with [[PasswordHasher.verify]] and store only the encoded digest
+/// plus salt. Use [[PasswordHasher.with_iterations]] to tune costs for tests or future upgrades.
 pub struct PasswordHasher {
-    priv iterations: u32 = 100_000,
+    priv iterations: u32 = 600_000,
     priv key_len: u64 = 32,
 }
 
-/// Creates a hasher with 100,000 PBKDF2 iterations and a 32-byte derived key.
+/// Creates a hasher with 600,000 PBKDF2 iterations (OWASP 2023 guidance) and a 32-byte derived key.
 pub fn PasswordHasher.new() -> PasswordHasher {
     PasswordHasher {}
 }
@@ -109,7 +113,9 @@ pub fn PasswordHasher.verify(h: PasswordHasher, password: str, salt: str, encode
     let derived: Option<str> = try {
         .Some(PasswordHasher.hash(h, password, salt)?)
     } catch {
-        _ => .None,
+        std.crypto.Pbkdf2Error.InvalidIterations => .None,
+        std.crypto.Pbkdf2Error.EmptyOutput => .None,
+        std.crypto.Pbkdf2Error.OutputTooLong => .None,
     }
     match derived {
         .Some(actual) => constant_time_eq(actual, encoded),

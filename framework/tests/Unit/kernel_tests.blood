@@ -51,6 +51,17 @@ test "application dispatch runs action routes through the Actions service and lo
         assert records.len() == 1
         assert records[0].level == "info"
         assert records[0].message.starts_with("GET /hello -> 200 (")
+
+        let missing: Response = app.dispatch(Request.get("/missing"), ())
+        assert missing.status == 404
+        assert missing.header("X-Content-Type-Options") == .Some("nosniff")
+        assert missing.header("Permissions-Policy") is .Some(_)
+        let wrong: Response = app.dispatch(Request.post("/hello"), ())
+        assert wrong.status == 405
+        assert wrong.header("X-Frame-Options") == .Some("DENY")
+        let options: Response = app.dispatch(Request.new(.Options, "/hello"), ())
+        assert options.status == 204
+        assert options.header("Referrer-Policy") == .Some("strict-origin-when-cross-origin")
     }
 }
 

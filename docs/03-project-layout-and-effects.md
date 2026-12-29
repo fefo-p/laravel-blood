@@ -126,25 +126,35 @@ Run `blood check` after adding the dependency. The workspace wildcard `vendor/*`
 `config/app.blood` defines `AppSettings` and `config_keys()`:
 
 ```blood
+pub const APP_KEY_PLACEHOLDER: str = "laravel-bloodline-dev-key-change-me"
+
 @derive(Eq, Show)
 pub struct AppSettings {
     pub app_name: str = "Laravel Bloodline App",
     pub app_env: str = "local",
     pub debug: bool = false,
-    pub app_key: str = "laravel-bloodline-dev-key-change-me",
+    pub app_key: str = APP_KEY_PLACEHOLDER,
     pub session_cookie: str = "laravel_session",
     pub session_lifetime_ms: u64 = 86_400_000,
+    pub session_secure: bool = false,
+    pub cors_allowed_origins: Vec<str> = [],
 }
 ```
 
-`public/index.blood` loads `.env` on every start:
+`public/index.blood` loads `.env` on every start, validates the application key before opening the database, and hardens SQLite files before `sql.sqlite.Open`:
 
 ```blood
 let config: laravel.Config = laravel.Config.load(".env", config_keys())?
 let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
+laravel.validate_app_key(settings)?
+harden_sqlite_database(db_path)?
 ```
 
-The 14 keys are `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_KEY`, `APP_HOST`, `APP_PORT`, `SESSION_COOKIE`, `SESSION_LIFETIME`, `DB_CONNECTION`, `DB_DATABASE`, `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`. Missing keys use the defaults in `config/app.blood` and `config/database.blood`; invalid values fall back safely from typed getters.
+The 16 keys are `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_KEY`, `APP_HOST`, `APP_PORT`, `SESSION_COOKIE`, `SESSION_LIFETIME`, `SESSION_SECURE`, `CORS_ALLOWED_ORIGINS`, `DB_CONNECTION`, `DB_DATABASE`, `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`. Missing keys use the defaults in `config/app.blood` and `config/database.blood`; invalid values fall back safely from typed getters.
+
+`APP_DEBUG` is only honored when `APP_ENV` is `local` or `testing` (`debug_enabled` in `config/app.blood`); every other environment forces debug mode off, and `build_app_with` applies the same gate when constructing the application.
+
+`APP_KEY` is validated by `validate_app_key` in both `main` and `boot_app`/`boot_demo`: an empty value or the starter/Helix placeholder is refused (`laravel.ConfigError`) unless `APP_ENV` is `local` or `testing`. `CORS_ALLOWED_ORIGINS` is a comma-separated list of exact origins (`parse_cors_origins`) mounted only on the `api` middleware group; empty denies all cross-origin requests. `docs_enabled` limits the bundled `/docs` viewer to `local`/`testing`, and `harden_sqlite_database` pre-creates missing SQLite database files (and `chmod`s existing main/sidecar files) to `0600` before SQLite opens them.
 
 Precedence: getter fallback → `.env` file → real process environment variables for keys in `config_keys()` → explicit `Config.with_override`. Example:
 
@@ -274,7 +284,7 @@ pub layer Http(move settings: laravel.AppSettings): http.App needs { laravel.Act
 }
 ```
 
-`Application.dispatch` runs routing, global and group middleware, the action, error conversion/logging, and request logging. `HandlerError` carries a status/message; 4xx messages are shown, 5xx messages are logged through `Log.error` and hidden unless `APP_DEBUG=true` (or `with_debug(true)`). Plain `Application.handle` bypasses `Actions` and answers action routes with `500 Action route requires Application.dispatch`.
+`Application.dispatch` runs routing, global and group middleware, the action, error conversion/logging, and request logging. `HandlerError` carries a status/message; 4xx messages are shown, 5xx messages are logged through `Log.error` and hidden unless `APP_DEBUG=true` in `local`/`testing` (or `with_debug(true)`). Plain `Application.handle` bypasses `Actions` and answers action routes with `500 Action route requires Application.dispatch`.
 
 Boot step: `boot_app(settings)` in `app/Services/AppService.blood` runs pending migrations and configures `Sessions` once per layer construction:
 

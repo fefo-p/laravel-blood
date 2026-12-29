@@ -253,7 +253,10 @@ test "validator works directly on parsed JSON request input including nested fie
 }
 
 priv fn even_check(value: str, _arg: str) -> bool {
-    let n: i64 = std.num.parse_i64(value.trim()) catch { _ => return false }
+    let n: i64 = std.num.parse_i64(value.trim()) catch {
+        std.Malformed { .. } => return false,
+        std.Overflow { .. } => return false,
+    }
     n % 2 == 0
 }
 

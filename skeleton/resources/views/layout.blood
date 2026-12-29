@@ -50,7 +50,7 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
     data.set("app_env", settings.app_env)
     data.set("flash", page.flash)
     data.set("csrf_token", page.csrf)
-    data.set("css_url", Asset.versioned(Asset.url("/assets", "app.css"), "0.2.3"))
+    data.set("css_url", Asset.versioned(Asset.url("/assets", "app.css"), "0.2.4"))
     let template: str = r#"{{#section title}}{{ page_title }}{{/section}}{{{ content }}}"#
     data.set("page_title", page.title)
     data.set("content", page.content)

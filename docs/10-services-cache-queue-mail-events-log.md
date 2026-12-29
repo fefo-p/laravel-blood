@@ -138,7 +138,7 @@ pub fn dashboard_stats(now_ms: u64) -> DashboardStats needs { sql.Db, laravel.Ca
         let cached: Option<DashboardStats> = try {
             .Some(std.json.decode<DashboardStats>(text)?)
         } catch {
-            _ => .None,
+            std.json.Bad { .. } => .None,
         }
         if cached is .Some(stats) {
             return stats

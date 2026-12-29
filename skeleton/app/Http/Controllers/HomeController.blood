@@ -2,7 +2,7 @@ namespace app
 
 pub fn home(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions } fails { sql.Error } {
     let ctx: WebContext = begin_web(req, settings)?
-    let content: str = laravel.home_content(ctx.csrf)
+    let content: str = laravel.home_content(ctx.csrf, laravel.docs_enabled(settings.app_env))
     let shell: laravel.ShellPage = laravel.ShellPage {
         title: "Home",
         content,

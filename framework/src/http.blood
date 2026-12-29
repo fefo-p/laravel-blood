@@ -198,14 +198,20 @@ pub fn Input.string(input: Input, key: str) -> Option<str> {
 /// Parsed `u64` value of `key`, or `None` when absent or not an unsigned integer.
 pub fn Input.u64(input: Input, key: str) -> Option<u64> {
     let .Some(text) = input.get(key) else { return .None }
-    let n: u64 = std.num.parse_u64(text.trim()) catch { _ => return .None }
+    let n: u64 = std.num.parse_u64(text.trim()) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
     .Some(n)
 }
 
 /// Parsed `i64` value of `key`, or `None` when absent or not an integer.
 pub fn Input.i64(input: Input, key: str) -> Option<i64> {
     let .Some(text) = input.get(key) else { return .None }
-    let n: i64 = std.num.parse_i64(text.trim()) catch { _ => return .None }
+    let n: i64 = std.num.parse_i64(text.trim()) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
     .Some(n)
 }
 
@@ -594,7 +600,10 @@ pub fn Request.param(r: Request, name: str) -> Option<str> {
 /// Parsed `u64` route parameter, or `None`.
 pub fn Request.param_u64(r: Request, name: str) -> Option<u64> {
     let .Some(text) = r.param(name) else { return .None }
-    let n: u64 = std.num.parse_u64(text) catch { _ => return .None }
+    let n: u64 = std.num.parse_u64(text) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
     .Some(n)
 }
 
