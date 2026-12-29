@@ -38,9 +38,10 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
     let data: Input = Input.new()
     data.set("app_name", settings.app_name)
     data.set("app_env", settings.app_env)
+    data.set("app_version", settings.app_version)
     data.set("flash", page.flash)
     data.set("csrf_token", page.csrf)
-    data.set("css_url", Asset.versioned(Asset.url("/assets", "app.css"), "0.1.0"))
+    data.set("css_url", Asset.versioned(Asset.url("/assets", "app.css"), "0.1.8"))
     let template: str = r#"{{#section title}}{{ page_title }}{{/section}}{{{ content }}}"#
     data.set("page_title", page.title)
     data.set("content", page.content)
@@ -48,7 +49,7 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
 }
 ```
 
-`layout_template()` contains the HTML shell and `{{> header }}` / `{{> footer }}` partials; `base_partials()` in `resources/views/partials.blood` supplies those partials. The raw page template keeps `{{ ... }}` tags for the View engine; `{{ page_title }}` inside the `title` section is rendered from `data` and becomes `{{ section.title }}` in the layout `<title>` (avoiding Blood's own `$variable` interpolation, which would otherwise turn a literal `$title` into browser tab text).
+`layout_template()` contains the HTML shell and `{{> header }}` / `{{> footer }}` partials; `base_partials()` in `resources/views/partials.blood` supplies those partials. The footer legend ends with the app version in parentheses (`Built with Laravel Bloodline (v0.1.8)`), taken from the app's `package.blood` at boot. The raw page template keeps `{{ ... }}` tags for the View engine; `{{ page_title }}` inside the `title` section is rendered from `data` and becomes `{{ section.title }}` in the layout `<title>` (avoiding Blood's own `$variable` interpolation, which would otherwise turn a literal `$title` into browser tab text).
 
 ## Step-by-step: add an About view
 

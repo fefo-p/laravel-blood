@@ -11,6 +11,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
     provide { std.sys.Host } {
         let config: laravel.Config = laravel.Config.load(".env", config_keys())?
         let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
+        settings.app_version = load_app_version()
         validate_app_key(settings)?
         let connection: str = db_connection(config)
         if connection == "mysql" {

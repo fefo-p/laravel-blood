@@ -132,6 +132,7 @@ pub const APP_KEY_PLACEHOLDER: str = "laravel-bloodline-dev-key-change-me"
 pub struct AppSettings {
     pub app_name: str = "Laravel Bloodline App",
     pub app_env: str = "local",
+    pub app_version: str = "",
     pub debug: bool = false,
     pub app_key: str = APP_KEY_PLACEHOLDER,
     pub session_cookie: str = "laravel_session",
@@ -146,11 +147,12 @@ pub struct AppSettings {
 ```blood
 let config: laravel.Config = laravel.Config.load(".env", config_keys())?
 let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
+settings.app_version = load_app_version()
 laravel.validate_app_key(settings)?
 harden_sqlite_database(db_path)?
 ```
 
-The 16 keys are `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_KEY`, `APP_HOST`, `APP_PORT`, `SESSION_COOKIE`, `SESSION_LIFETIME`, `SESSION_SECURE`, `CORS_ALLOWED_ORIGINS`, `DB_CONNECTION`, `DB_DATABASE`, `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`. Missing keys use the defaults in `config/app.blood` and `config/database.blood`; invalid values fall back safely from typed getters.
+`app_version` is not an environment key: `load_app_version()` reads the `version` field from the app's `package.blood` manifest (`parse_package_version` / `package_version_at`), so the footer shows the current app version without duplicating it. The 16 environment keys are `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_KEY`, `APP_HOST`, `APP_PORT`, `SESSION_COOKIE`, `SESSION_LIFETIME`, `SESSION_SECURE`, `CORS_ALLOWED_ORIGINS`, `DB_CONNECTION`, `DB_DATABASE`, `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`. Missing keys use the defaults in `config/app.blood` and `config/database.blood`; invalid values fall back safely from typed getters.
 
 `APP_DEBUG` is only honored when `APP_ENV` is `local` or `testing` (`debug_enabled` in `config/app.blood`); every other environment forces debug mode off, and `build_app_with` applies the same gate when constructing the application.
 

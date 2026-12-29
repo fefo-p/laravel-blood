@@ -8,6 +8,7 @@ pub const APP_KEY_PLACEHOLDER: str = "laravel-bloodline-dev-key-change-me"
 pub struct AppSettings {
     pub app_name: str = "Laravel Bloodline App",
     pub app_env: str = "local",
+    pub app_version: str = "",
     pub debug: bool = false,
     pub app_key: str = APP_KEY_PLACEHOLDER,
     pub session_cookie: str = "laravel_session",
@@ -19,6 +20,45 @@ pub struct AppSettings {
 /// Fallback settings used when no configuration is supplied (tests, tools).
 pub fn AppSettings.default() -> AppSettings {
     AppSettings {}
+}
+
+/// Extracts the first `version: "..."` value from a `package.blood` manifest.
+pub fn parse_package_version(manifest: str) -> Option<str> {
+    for line in manifest.lines() {
+        let trimmed: str = line.trim()
+        if trimmed.starts_with("version:") {
+            let rest: str = trimmed[8..].trim().clone()
+            if rest.starts_with("\"") {
+                let quoted: str = rest[1..].clone()
+                for part in quoted.split("\"") {
+                    let version: str = part.trim().clone()
+                    if version.len() > 0 {
+                        return .Some(version)
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Reads `version` from a package manifest at `path`; returns `None` when missing or unreadable.
+pub fn package_version_at(path: str) -> Option<str> needs { std.sys.Fs } {
+    let manifest: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    match manifest {
+        .Some(text) => parse_package_version(text),
+        .None => .None,
+    }
+}
+
+/// Reads the app version from the current package's `package.blood` manifest.
+pub fn load_app_version() -> str needs { std.sys.Fs } {
+    package_version_at("package.blood") ?? ""
 }
 
 /// Debug output is only allowed in `local` and `testing`; every other `APP_ENV` forces it off.

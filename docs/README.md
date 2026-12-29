@@ -27,7 +27,7 @@ What installation creates:
 Installer options:
 
 ```sh
-laravel-blood -v                  # or --version: laravel-blood 0.20.4 (Laravel Bloodline 0.20.4)
+laravel-blood -v                  # or --version: laravel-blood 0.20.5 (Laravel Bloodline 0.20.5)
 laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)

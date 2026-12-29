@@ -46,6 +46,14 @@ test "home, health, API health, and compiled CSS respond" {
         assert AppSettings.from_config(cors_config).cors_allowed_origins.len() == 2
         assert docs_enabled("local") && docs_enabled("testing")
         assert !docs_enabled("production") && !docs_enabled("staging")
+        let manifest_path: str = if std.sys.Fs.exists("skeleton/package.blood")? {
+            "skeleton/package.blood"
+        } else {
+            "package.blood"
+        }
+        assert package_version_at(manifest_path) is .Some(_)
+        assert parse_package_version("Package {\n    version: \"1.2.3\"\n}") == .Some("1.2.3")
+        assert parse_package_version("Package {\n    name: \"app\"\n}") is .None
         assert skeleton_key_rejected(AppSettings { app_env: "production" })
         assert skeleton_key_rejected(AppSettings { app_env: "staging", app_key: "" })
         assert skeleton_key_rejected(AppSettings { app_env: " Production ", app_key: "laravel-bloodline-dev-key-change-me" })
@@ -210,6 +218,7 @@ test "home, health, API health, and compiled CSS respond" {
 test "production settings hide docs and require a real APP_KEY" {
     let production: AppSettings = AppSettings {
         app_env: "production",
+        app_version: "1.2.3",
         app_key: "production-key-0123456789abcdef",
     }
     provide {
@@ -235,6 +244,7 @@ test "production settings hide docs and require a real APP_KEY" {
         let home: laravel.TestResponse = client.get(application, "/")
         assert home.status_is(200)
         assert home.see("Hello, world.")
+        assert home.see("Laravel Bloodline App · production · Built with Laravel Bloodline (v1.2.3)")
         assert !home.see("href=\"/docs\"")
         assert home.has_header_value("Cache-Control", "no-store")
         assert home.has_header_value("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
