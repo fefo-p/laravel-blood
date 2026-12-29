@@ -1,7 +1,7 @@
 namespace cli
 
 /// Installer and framework version reported by `laravel-blood -v` / `--version`.
-pub const VERSION: str = "0.21.0"
+pub const VERSION: str = "0.22.0"
 
 /// Default public GitHub repository containing the framework source.
 pub const DEFAULT_REPO_URL: str = "https://github.com/fefo-p/laravel-blood.git"
@@ -17,8 +17,22 @@ pub struct CliOptions {
     pub directory: Option<str>,
     pub version: bool,
     pub generate_key: bool,
+    pub update: bool,
     pub help: bool,
     pub error: Option<str>,
+}
+
+/// Resolved release tag and display version for `--update`.
+@derive(Eq, Show)
+pub struct UpdateTarget {
+    pub tag: str,
+    pub version: str,
+}
+
+/// One file projected from a downloaded source tree into an app root.
+pub struct UpdateFile {
+    pub path: str,
+    pub body: str,
 }
 
 pub fn version_line() -> str {
@@ -34,6 +48,7 @@ pub fn parse_args(args: Vec<str>) -> CliOptions {
     let directory: Option<str> = .None
     let version: bool = false
     let generate_key: bool = false
+    let update: bool = false
     let help: bool = false
     let error: Option<str> = .None
     for arg in args {
@@ -42,6 +57,18 @@ pub fn parse_args(args: Vec<str>) -> CliOptions {
             version = true
         } else if token == "-k" || token == "--generate-key" {
             generate_key = true
+        } else if token == "--update" {
+            update = true
+        } else if token.starts_with("--update=") {
+            update = true
+            let raw: str = token[9..].trim().clone()
+            if raw.len() == 0 {
+                error = .Some("`--update` requires a non-empty version")
+            } else if directory is .Some(_) {
+                error = .Some("unexpected extra argument `$raw`")
+            } else {
+                directory = .Some(raw)
+            }
         } else if token == "-h" || token == "--help" {
             help = true
         } else if token.starts_with("-") {
@@ -54,7 +81,122 @@ pub fn parse_args(args: Vec<str>) -> CliOptions {
             directory = .Some(token)
         }
     }
-    CliOptions { directory, version, generate_key, help, error }
+    CliOptions { directory, version, generate_key, update, help, error }
+}
+
+/// Validates a `X.Y.Z` (or `vX.Y.Z`) version and returns it normalized without a leading `v`.
+pub fn normalize_version(raw: str) -> Option<str> {
+    let trimmed: str = raw.trim().clone()
+    let candidate: str = if trimmed.starts_with("v") {
+        trimmed[1..].clone()
+    } else {
+        trimmed
+    }
+    let parts: Vec<str> = candidate.split(".")
+    if parts.len() != 3 {
+        return .None
+    }
+    for part in parts {
+        let piece: str = part.trim().clone()
+        if piece.len() == 0 {
+            return .None
+        }
+        let bytes: [u8] = piece
+        let index: u64 = 0
+        while index < bytes.len() {
+            let b: u8 = bytes[index]
+            if b < '0' || b > '9' {
+                return .None
+            }
+            index += 1
+        }
+        let parsed: Option<u64> = try {
+            .Some(std.num.parse_u64(piece)?)
+        } catch {
+            std.Malformed { .. } => .None,
+            std.Overflow { .. } => .None,
+        }
+        if parsed is .None {
+            return .None
+        }
+    }
+    .Some(candidate)
+}
+
+/// Parses an already-normalized `X.Y.Z` version into numeric components.
+pub fn version_numbers(version: str) -> Option<Vec<u64>> {
+    let parts: Vec<str> = version.split(".")
+    if parts.len() != 3 {
+        return .None
+    }
+    let numbers: Vec<u64> = []
+    for part in parts {
+        let parsed: u64 = std.num.parse_u64(part.trim()) catch {
+            std.Malformed { .. } => return .None,
+            std.Overflow { .. } => return .None,
+        }
+        numbers.push(parsed)
+    }
+    .Some(numbers)
+}
+
+/// Returns true when `a` is a higher `X.Y.Z` semver than `b`.
+pub fn version_greater(a: str, b: str) -> bool {
+    let left: Option<Vec<u64>> = version_numbers(a)
+    let right: Option<Vec<u64>> = version_numbers(b)
+    let .Some(left_parts) = left else {
+        return false
+    }
+    let .Some(right_parts) = right else {
+        return true
+    }
+    let index: u64 = 0
+    while index < 3 {
+        if left_parts[index] > right_parts[index] {
+            return true
+        }
+        if left_parts[index] < right_parts[index] {
+            return false
+        }
+        index += 1
+    }
+    false
+}
+
+/// Picks the highest `vX.Y.Z` tag from `git ls-remote --tags --refs` output.
+pub fn latest_version_from_ls_remote(output: str) -> Option<str> {
+    let best: str = ""
+    let has_best: bool = false
+    for line in output.lines() {
+        let trimmed: str = line.trim().clone()
+        if trimmed.len() == 0 {
+            continue
+        }
+        let columns: Vec<str> = trimmed.split("\t")
+        if columns.len() < 2 {
+            continue
+        }
+        let ref_name: str = columns[1].trim().clone()
+        if !ref_name.starts_with("refs/tags/") {
+            continue
+        }
+        let tag: str = ref_name[10..].clone()
+        if !tag.starts_with("v") {
+            continue
+        }
+        let .Some(version) = normalize_version(tag) else {
+            continue
+        }
+        if !has_best || version_greater(version, best) {
+            best = version
+            has_best = true
+        }
+    }
+    if has_best {
+        .Some(best)
+    } else {
+        .None
+    }
 }
 
 fn print_usage() needs { std.sys.Stdio } {
@@ -65,6 +207,7 @@ fn print_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Options:")
     std.sys.Stdio.eprintln("  -v, --version       Print installer and framework version")
     std.sys.Stdio.eprintln("  -k, --generate-key  Rotate/generate APP_KEY=base64:... in .env")
+    std.sys.Stdio.eprintln("      --update [ver]  Update the app in the current directory to the latest or given version")
     std.sys.Stdio.eprintln("  -h, --help          Show this help")
     std.sys.Stdio.eprintln("")
     std.sys.Stdio.eprintln("Environment overrides:")
@@ -252,11 +395,8 @@ pub fn is_yes(reply: str) -> bool {
     answer == "y" || answer == "yes"
 }
 
-/// Shows a warning and asks on stderr/stdin whether to replace an existing APP_KEY.
-pub fn prompt_replace(current_key: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.eprintln("warning: APP_KEY already exists in .env")
-    std.sys.Stdio.eprintln("current APP_KEY: $current_key")
-    std.sys.Stdio.eprintln("Replace existing APP_KEY with a newly generated value? [y/N]")
+/// Reads a `[y/N]` reply from stdin; EOF or a negative answer returns false.
+pub fn read_confirmation() -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
     let input = std.bytes.Bytes.new()
     let n: u64 = std.sys.Stdio.read_in(mut input)?
     if n == 0 {
@@ -265,12 +405,20 @@ pub fn prompt_replace(current_key: str) -> bool needs { std.sys.Stdio } fails { 
     let reply: Option<str> = try {
         .Some(input.to_str()?)
     } catch {
-        _ => .None,
+        std.Malformed { .. } => .None,
     }
     match reply {
         .Some(text) => is_yes(text),
         .None => false,
     }
+}
+
+/// Shows a warning and asks on stderr/stdin whether to replace an existing APP_KEY.
+pub fn prompt_replace(current_key: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln("warning: APP_KEY already exists in .env")
+    std.sys.Stdio.eprintln("current APP_KEY: $current_key")
+    std.sys.Stdio.eprintln("Replace existing APP_KEY with a newly generated value? [y/N]")
+    read_confirmation()?
 }
 
 /// Writes a generated APP_KEY into the target's `.env` (creating `.env` from `.env.example`
@@ -345,6 +493,63 @@ pub fn copy_tree(source: str, dest: str) -> u64 needs { std.sys.Fs } fails { std
     files
 }
 
+/// Lists release tags from `repo` using `git ls-remote`.
+pub fn run_git_list_tags(repo: str) -> str needs { std.sys.Process } fails { InstallerError, std.sys.IoError } {
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.arg(mut cmd, "ls-remote")
+    std.sys.arg(mut cmd, "--tags")
+    std.sys.arg(mut cmd, "--refs")
+    std.sys.arg(mut cmd, repo)
+    let output: std.sys.Output = std.sys.Process.run_status(cmd)?
+    let ok: bool = match output.status {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+    if !ok {
+        let detail: str = output.stderr.trim().clone()
+        if detail.len() == 0 {
+            detail = output.stdout.trim().clone()
+        }
+        let message: str = "could not list release tags from $repo"
+        if detail.len() > 0 {
+            message.push(": ")
+            message.push(detail)
+        }
+        fail InstallerError { message }
+    }
+    output.stdout.clone()
+}
+
+/// Resolves the release tag and display version for `--update`.
+pub fn resolve_update_target(requested: Option<str>) -> UpdateTarget needs { std.sys.Env, std.sys.Process } fails { InstallerError, std.sys.IoError } {
+    if requested is .Some(version) {
+        let tag: str = "v"
+        tag.push(version)
+        return UpdateTarget { tag, version: version.clone() }
+    }
+    if std.sys.Env.var("LARAVEL_BLOOD_TAG") is .Some(raw) {
+        let trimmed: str = raw.trim().clone()
+        if trimmed.len() > 0 {
+            let version: str = if trimmed.starts_with("v") {
+                trimmed[1..].clone()
+            } else {
+                trimmed.clone()
+            }
+            return UpdateTarget { tag: trimmed, version }
+        }
+    }
+    let repo: str = resolve_repo_url()
+    let output: str = run_git_list_tags(repo)?
+    match latest_version_from_ls_remote(output) {
+        .Some(version) => {
+            let tag: str = "v"
+            tag.push(version)
+            UpdateTarget { tag, version }
+        },
+        .None => fail InstallerError { message: "no release tags found in $repo" },
+    }
+}
+
 /// Clones the framework source at `tag` from `repo` into `dest`.
 pub fn run_git_clone(repo: str, tag: str, dest: str) -> () needs { std.sys.Process } fails { InstallerError, std.sys.IoError } {
     let cmd: std.sys.Command = std.sys.command("git")
@@ -399,7 +604,7 @@ fn cleanup_temp(path: str) -> bool needs { std.sys.Fs } {
         std.sys.Fs.remove_tree(path)?
         true
     } catch {
-        _ => false
+        std.sys.IoError { .. } => false
     }
 }
 
@@ -437,10 +642,152 @@ pub fn install_from_source(source_root: str, target: str) -> u64 needs { std.sys
     mut_count
 }
 
+/// Recursively reads files under `root`, assigning each a target path prefixed with `prefix`.
+fn collect_files(root: str, prefix: str) -> Vec<UpdateFile> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files: Vec<UpdateFile> = []
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(root)?
+    for entry in entries {
+        let name: str = entry.name.clone()
+        if name == ".git" {
+            continue
+        }
+        let full: str = std.path.join(root, name)
+        let relative: str = if prefix.len() == 0 {
+            name
+        } else {
+            std.path.join(prefix, name)
+        }
+        match entry.kind {
+            .File => {
+                let body: str = std.sys.Fs.read_text(full)?
+                files.push(UpdateFile { path: relative, body })
+            },
+            .Dir => {
+                let nested: Vec<UpdateFile> = collect_files(full, relative)?
+                for file in nested {
+                    files.push(file.clone())
+                }
+            },
+            .Symlink | .Other => (),
+        }
+    }
+    files
+}
+
+/// Collects every app template file from a downloaded framework source tree.
+pub fn collect_source_files(source_root: str) -> Vec<UpdateFile> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files: Vec<UpdateFile> = collect_files(std.path.join(source_root, "skeleton"), "")?
+    let framework_manifest: str = std.sys.Fs.read_text(std.path.join(source_root, "framework/package.blood"))?
+    files.push(UpdateFile { path: "vendor/laravel_bloodline/package.blood", body: framework_manifest })
+    let framework_files: Vec<UpdateFile> = collect_files(std.path.join(source_root, "framework/src"), "vendor/laravel_bloodline/src")?
+    for file in framework_files {
+        files.push(file.clone())
+    }
+    let markdown_manifest: str = std.sys.Fs.read_text(std.path.join(source_root, "markdown/package.blood"))?
+    files.push(UpdateFile { path: "vendor/laravel_markdown/package.blood", body: markdown_manifest })
+    let markdown_files: Vec<UpdateFile> = collect_files(std.path.join(source_root, "markdown/src"), "vendor/laravel_markdown/src")?
+    for file in markdown_files {
+        files.push(file.clone())
+    }
+    let doc_files: Vec<UpdateFile> = collect_files(std.path.join(source_root, "docs"), "docs")?
+    for file in doc_files {
+        files.push(file.clone())
+    }
+    files
+}
+
+/// Checks whether `target` looks like the root of a Laravel Bloodline app.
+pub fn is_app_root(target: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let manifest: str = std.path.join(target, "package.blood")
+    let framework: str = std.path.join(target, "vendor/laravel_bloodline/package.blood")
+    std.sys.Fs.exists(manifest)? && std.sys.Fs.exists(framework)?
+}
+
+/// Updates every file from `files` under `target`, listing changed paths and asking for
+/// confirmation before overwriting existing files whose contents differ.
+pub fn update_templates(target: str, version: str, files: Vec<UpdateFile>) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let changed: Vec<str> = []
+    let added: Vec<str> = []
+    for file in files {
+        let path: str = std.path.join(target, file.path)
+        if std.sys.Fs.exists(path)? {
+            let existing: str = std.sys.Fs.read_text(path)?
+            if existing != file.body {
+                changed.push(file.path.clone())
+            }
+        } else {
+            added.push(file.path.clone())
+        }
+    }
+    if changed.len() == 0 && added.len() == 0 {
+        std.sys.Stdio.eprintln("Laravel Bloodline $version is already up to date")
+        return 0
+    }
+    if changed.len() > 0 {
+        changed.sort()
+        std.sys.Stdio.eprintln("warning: updating to Laravel Bloodline $version will change these existing files:")
+        for path in changed {
+            std.sys.Stdio.eprintln("  $path")
+        }
+        if added.len() > 0 {
+            let added_note: str = ""
+            added_note.push_u64(added.len())
+            std.sys.Stdio.eprintln("$added_note new file(s) will also be added")
+        }
+        std.sys.Stdio.eprintln("Overwrite these files and update? [y/N]")
+        if !read_confirmation()? {
+            std.sys.Stdio.eprintln("update cancelled; no files were changed")
+            return 0
+        }
+    }
+    let written: u64 = 0
+    for file in files {
+        let path: str = std.path.join(target, file.path)
+        if std.sys.Fs.exists(path)? {
+            let existing: str = std.sys.Fs.read_text(path)?
+            if existing == file.body {
+                continue
+            }
+        }
+        let parent: str = try { std.path.parent(path)? } catch { std.NotFound { .. } => target.clone() }
+        std.sys.Fs.make_dir_all(parent)?
+        std.sys.write_text(path, file.body)?
+        written += 1
+    }
+    let overwritten: str = ""
+    overwritten.push_u64(changed.len())
+    let added_count: str = ""
+    added_count.push_u64(added.len())
+    std.sys.Stdio.eprintln("updated app to Laravel Bloodline $version ($overwritten overwritten, $added_count added)")
+    written
+}
+
+/// Updates `target` from a downloaded source tree at `version`.
+pub fn update_from_source(source_root: str, target: str, version: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { InstallerError, std.sys.IoError, std.Malformed } {
+    validate_source(source_root)?
+    let files: Vec<UpdateFile> = collect_source_files(source_root)?
+    update_templates(target, version, files)?
+}
+
+/// Clones the release tag into a temporary directory and updates `target` from it.
+pub fn update_remote(target: str, source: UpdateTarget) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { InstallerError, std.sys.IoError, std.Malformed } {
+    let repo: str = resolve_repo_url()
+    let parent: str = parent_dir(target)
+    std.sys.Fs.make_dir_all(parent)?
+    let pid: str = std.text.show(std.sys.Process.pid())
+    let temp: str = std.path.join(parent, ".laravel-blood-source-$pid")
+    if std.sys.Fs.exists(temp)? {
+        let _ = std.sys.Fs.remove_tree(temp)?
+    }
+    defer { let _ = cleanup_temp(temp) }
+    run_git_clone(repo, source.tag, temp)?
+    update_from_source(temp, target, source.version)?
+}
+
 /// Parent directory for creating the temporary source checkout. Relative targets with no
 /// explicit parent (for example `my-app`) resolve to `.` instead of an empty path.
 pub fn parent_dir(target: str) -> str {
-    let parent: str = try { std.path.parent(target)? } catch { _ => "." }
+    let parent: str = try { std.path.parent(target)? } catch { std.NotFound { .. } => "." }
     if parent.len() == 0 {
         return "."
     }
@@ -479,6 +826,52 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, std.Malformed } {
         if options.help {
             print_usage()
             return 0
+        }
+        if options.update {
+            if options.generate_key {
+                std.sys.Stdio.eprintln("laravel-blood: `--update` cannot be combined with `--generate-key`")
+                return 1
+            }
+            let requested: Option<str> = match options.directory {
+                .Some(raw) => match normalize_version(raw) {
+                    .Some(parsed) => .Some(parsed),
+                    .None => {
+                        std.sys.Stdio.eprintln("laravel-blood: invalid version `$raw` (expected X.Y.Z)")
+                        return 1
+                    },
+                },
+                .None => .None,
+            }
+            if !is_app_root(".")? {
+                std.sys.Stdio.eprintln("laravel-blood: run `--update` from the root of a Laravel Bloodline app")
+                return 1
+            }
+            let resolved: Result<UpdateTarget, InstallerError> = try {
+                .Ok(resolve_update_target(requested)?)
+            } catch {
+                InstallerError { message } => .Err(InstallerError { message }),
+                _ => ?,
+            }
+            let source: UpdateTarget = match resolved {
+                .Ok(target) => target,
+                .Err(error) => {
+                    std.sys.Stdio.eprintln("laravel-blood: ${error.message}")
+                    return 1
+                },
+            }
+            let updated: Result<u64, InstallerError> = try {
+                .Ok(update_remote(".", source)?)
+            } catch {
+                InstallerError { message } => .Err(InstallerError { message }),
+                _ => ?,
+            }
+            match updated {
+                .Ok(_) => return 0,
+                .Err(error) => {
+                    std.sys.Stdio.eprintln("laravel-blood: ${error.message}")
+                    return 1
+                },
+            }
         }
         let .Some(directory) = options.directory else {
             print_usage()

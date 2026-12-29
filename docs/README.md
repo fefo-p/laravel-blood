@@ -27,14 +27,18 @@ What installation creates:
 Installer options:
 
 ```sh
-laravel-blood -v                  # or --version: laravel-blood 0.21.0 (Laravel Bloodline 0.21.0)
+laravel-blood -v                  # or --version: laravel-blood 0.22.0 (Laravel Bloodline 0.22.0)
 laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
+laravel-blood --update            # from an app root: update all app files to the latest release
+laravel-blood --update 0.22.0     # from an app root: update to a specific version (v0.22.0 also accepted)
 laravel-blood --help              # usage and options
 ```
 
 If an existing `.env` already contains a real `APP_KEY`, rotating with `-k` prints a warning showing the current value and asks `Replace existing APP_KEY with a newly generated value? [y/N]`; answer `y`/`yes` to replace or anything else/Enter/EOF to keep it. Starter placeholder keys (`laravel-bloodline-dev-key-change-me`) are replaced automatically during a fresh install without prompting. Passing `-k` against an existing application directory that has a `.env` updates only the key and does not overwrite app files.
+
+From the root of an existing app, `laravel-blood --update` updates every scaffolded file (application skeleton files, `vendor/laravel_bloodline/`, `vendor/laravel_markdown/`, `docs/`, `.env.example`, and `package.lock`) to the latest release or to the version passed as the argument (`X.Y.Z`). It resolves the latest release tag from the repository with `git ls-remote`, or uses the requested tag; set `LARAVEL_BLOOD_REPO`/`LARAVEL_BLOOD_TAG` to override the source. Changed files are listed before anything is written and the command asks `Overwrite these files and update? [y/N]`; answer `y`/`yes` to apply the update, or anything else to cancel without changing files. `.env` is left untouched.
 
 Override the source repository or ref when testing a fork or local checkout with `LARAVEL_BLOOD_REPO` and `LARAVEL_BLOOD_TAG` (defaults: `https://github.com/fefo-p/laravel-blood.git` and `v<VERSION>`).
 

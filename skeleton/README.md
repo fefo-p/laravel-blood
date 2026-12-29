@@ -11,7 +11,7 @@ blood lint
 blood run          # http://127.0.0.1:8080/
 ```
 
-The `laravel-blood` installer fetched this app's skeleton and vendored packages from https://github.com/fefo-p/laravel-blood at the matching version tag, wrote `.env` from `.env.example`, set `APP_NAME` from the installation directory name, and generated a fresh `APP_KEY=base64:...`. It also supports `laravel-blood -v` (version) and `laravel-blood -k <dir>` (`--generate-key`: rotate the key on an existing app, prompting before replacing a real existing key).
+The `laravel-blood` installer fetched this app's skeleton and vendored packages from https://github.com/fefo-p/laravel-blood at the matching version tag, wrote `.env` from `.env.example`, set `APP_NAME` from the installation directory name, and generated a fresh `APP_KEY=base64:...`. It also supports `laravel-blood -v` (version) and `laravel-blood -k <dir>` (`--generate-key`: rotate the key on an existing app, prompting before replacing a real existing key). From this app's root, `laravel-blood --update [version]` updates all scaffolded files to the latest release (or a specific `X.Y.Z` version), listing changed files and asking `[y/N]` before overwriting them.
 
 Edit `.env` and restart `blood run` to change branding, session settings, `CORS_ALLOWED_ORIGINS` (comma-separated API origins; empty denies all), or the database driver. The placeholder `APP_KEY` is accepted only in `local`/`testing`.
 The default SQLite file is `database.db` (gitignored; delete `database.db*` to reset); it and its sidecars are restricted to `0600`.

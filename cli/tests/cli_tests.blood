@@ -45,20 +45,85 @@ test "validate_source rejects a source tree missing required files" {
     }
 }
 
-test "cli options parse version, generate-key, help, and errors" {
+test "cli options parse version, generate-key, update, help, and errors" {
     let version: CliOptions = parse_args(["-v"])
-    assert version.version && version.directory is .None && !version.generate_key && !version.help
+    assert version.version && version.directory is .None && !version.generate_key && !version.update && !version.help
     assert parse_args(["--version"]).version
     let short: CliOptions = parse_args(["-k", "my-app"])
     assert short.generate_key && short.directory == .Some("my-app")
     let reordered: CliOptions = parse_args(["my-app", "--generate-key"])
     assert reordered.generate_key && reordered.directory == .Some("my-app")
+    let update: CliOptions = parse_args(["--update"])
+    assert update.update && update.directory is .None
+    let pinned: CliOptions = parse_args(["--update", "0.21.0"])
+    assert pinned.update && pinned.directory == .Some("0.21.0")
+    let inline: CliOptions = parse_args(["--update=v0.21.0"])
+    assert inline.update && inline.directory == .Some("v0.21.0")
+    assert parse_args(["--update="]).error is .Some(_)
     assert parse_args(["-h"]).help
     assert parse_args(["--help"]).help
     assert parse_args(["--nope"]).error is .Some(_)
     assert parse_args(["one", "two"]).error is .Some(_)
+    assert normalize_version("0.21.0") == .Some("0.21.0")
+    assert normalize_version("v1.2.3") == .Some("1.2.3")
+    assert normalize_version("latest") is .None
+    assert normalize_version("1.2") is .None
+    assert normalize_version("1.2.x") is .None
+    assert normalize_version("") is .None
+    assert version_numbers("1.2.3") == .Some([1, 2, 3])
+    assert version_greater("0.22.0", "0.21.9")
+    assert version_greater("1.0.0", "0.99.99")
+    assert !version_greater("0.21.0", "0.21.0")
+    assert !version_greater("0.21.0", "0.22.0")
+    let tags: str = "abc\trefs/tags/v0.9.0\ndef\trefs/tags/v0.21.0\nghi\trefs/tags/v0.20.9\njkl\trefs/tags/not-a-version\n"
+    assert latest_version_from_ls_remote(tags) == .Some("0.21.0")
+    assert latest_version_from_ls_remote("abc\trefs/heads/main\n") is .None
     let line: str = version_line()
     assert line.contains("laravel-blood") && line.contains(VERSION) && line.contains("Laravel Bloodline")
+}
+
+test "update_from_source lists changed files, asks before overwriting, and updates everything" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-blood-update")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let target: str = std.path.join(std.r#test.TempDir.path(dir), "my-app")
+        let count: u64 = install_from_source(".", target)?
+        assert count > 50
+        let manifest_path: str = std.path.join(target, "package.blood")
+        let original_manifest: str = std.sys.Fs.read_text(manifest_path)?
+        std.sys.write_text(manifest_path, "changed locally\n")?
+        let docs_index: str = std.path.join(target, "docs/README.md")
+        std.sys.Fs.remove(docs_index)?
+
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Stdio.Capture.feed_text("n\n")
+        let declined: u64 = update_from_source(".", target, "0.21.0")?
+        assert declined == 0
+        let declined_out: str = std.sys.Stdio.Capture.stderr_text()?
+        assert declined_out.contains("warning: updating to Laravel Bloodline 0.21.0 will change these existing files:")
+        assert declined_out.contains("  package.blood")
+        assert declined_out.contains("Overwrite these files and update? [y/N]")
+        assert declined_out.contains("update cancelled; no files were changed")
+        assert std.sys.Fs.read_text(manifest_path)? == "changed locally\n"
+        assert !std.sys.Fs.exists(docs_index)?
+
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Stdio.Capture.feed_text("y\n")
+        let updated: u64 = update_from_source(".", target, "0.21.0")?
+        assert updated >= 2
+        let updated_out: str = std.sys.Stdio.Capture.stderr_text()?
+        assert updated_out.contains("  package.blood")
+        assert updated_out.contains("updated app to Laravel Bloodline 0.21.0 (1 overwritten, 1 added)")
+        assert std.sys.Fs.read_text(manifest_path)? == original_manifest
+        assert std.sys.Fs.exists(docs_index)?
+
+        std.sys.Stdio.Capture.clear_stderr()
+        let up_to_date: u64 = update_from_source(".", target, "0.21.0")?
+        assert up_to_date == 0
+        let up_to_date_out: str = std.sys.Stdio.Capture.stderr_text()?
+        assert up_to_date_out.contains("Laravel Bloodline 0.21.0 is already up to date")
+        assert !up_to_date_out.contains("warning:")
+    }
 }
 
 test "parent_dir handles relative target names" {
