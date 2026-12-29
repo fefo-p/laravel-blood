@@ -90,7 +90,7 @@ pub fn register_web_routes(mut application: laravel.Application<()>) {
         web.name("assets.css")
 
         // Add a plain handler route:
-        web.get("/hello/{name}", hello_name)
+        web.get("/hello/{name?}", hello_name)
         web.name("hello")
     })
 }
