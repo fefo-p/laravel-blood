@@ -321,7 +321,7 @@ pub struct SqsEnvelope {
 /// SQS-backed generic job queue using the same handler contract as [[Queue]] and
 /// [[DatabaseQueue]]. Each message body is a [[SqsEnvelope]] whose `job_json` is `J`.
 pub struct SqsQueue<J: std.Storable + std.Clone + Discard + std.Json> {
-    pub handler: fn(J, u64) -> JobResult,
+    pub handler: Option<fn(J, u64) -> JobResult>,
     pub config: SqsConfig,
     priv max_attempts: u64 = 3,
     priv backoff_ms: u64 = 1000,
@@ -329,12 +329,20 @@ pub struct SqsQueue<J: std.Storable + std.Clone + Discard + std.Json> {
     priv visibility_timeout: u64 = 30,
 }
 
-/// Creates an SQS queue driver bound to `config` and `handler`.
+/// Creates an SQS queue driver bound to `config` and a stored pure `fn` handler.
 pub fn SqsQueue.new<J: std.Storable + std.Clone + std.Json>(
     config: SqsConfig,
     handler: fn(J, u64) -> JobResult,
 ) -> SqsQueue<J> {
-    SqsQueue { handler, config: config.clone() }
+    SqsQueue { handler: .Some(handler), config: config.clone() }
+}
+
+/// Creates an unbound SQS queue driver without a stored handler. Pass an effect-capable handler
+/// inline to [[SqsQueue.work_with]] or [[SqsQueue.work_loop_with]].
+pub fn SqsQueue.open<J: std.Storable + std.Clone + std.Json>(
+    config: SqsConfig,
+) -> SqsQueue<J> {
+    SqsQueue { handler: .None, config: config.clone() }
 }
 
 pub fn SqsQueue.set_max_attempts<J: std.Storable + std.Clone + std.Json>(mut q: SqsQueue<J>, attempts: u64) {
@@ -382,11 +390,71 @@ pub fn SqsQueue.work<J: std.Storable + std.Clone + std.Json>(
     q: SqsQueue<J>,
     now_ms: u64,
 ) -> WorkReport needs { HttpTransport, std.sys.Clock } fails { sql.Error } {
+    let handler: fn(J, u64) -> JobResult = match q.handler {
+        .Some(stored) => stored,
+        .None => return WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 },
+    }
     let messages: Vec<SqsMessage> = Sqs.receive(q.config, 10, 0, q.visibility_timeout) catch {
         err => fail sqs_sql_error(err),
     }
     let report: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
-    let handler: fn(J, u64) -> JobResult = q.handler
+    for message in messages {
+        let envelope: SqsEnvelope = std.json.decode<SqsEnvelope>(message.body.clone()) catch {
+            _ => {
+                let _ = Sqs.delete(q.config, message.receipt_handle) catch { err => fail sqs_sql_error(err) }
+                fail sql.Error.Usage
+            },
+        }
+        let job: J = std.json.decode<J>(envelope.job_json.clone()) catch {
+            _ => {
+                let _ = Sqs.delete(q.config, message.receipt_handle) catch { err => fail sqs_sql_error(err) }
+                fail sql.Error.Usage
+            },
+        }
+        let attempt: u64 = envelope.attempts + 1
+        let outcome: JobResult = handler(job.clone(), attempt).clone()
+        report.processed += 1
+        match outcome {
+            .Done => {
+                report.succeeded += 1
+                let _ = Sqs.delete(q.config, message.receipt_handle) catch { err => fail sqs_sql_error(err) }
+            },
+            .Retry(reason) => {
+                if attempt >= q.max_attempts {
+                    report.failed += 1
+                    let _ = reason
+                    let _ = Sqs.delete(q.config, message.receipt_handle) catch { err => fail sqs_sql_error(err) }
+                } else {
+                    report.released += 1
+                    let delay_ms: u64 = retry_delay_ms(q.backoff_ms, attempt, q.backoff_exponential)
+                    let delay_seconds: u64 = if delay_ms == 0 { 0 } else { (delay_ms + 999) / 1000 }
+                    let next_envelope: SqsEnvelope = SqsEnvelope { job_json: std.json.encode(job), attempts: attempt }
+                    let _ = Sqs.delete(q.config, message.receipt_handle) catch { err => fail sqs_sql_error(err) }
+                    let _ = Sqs.send(q.config, std.json.encode(next_envelope), delay_seconds) catch { err => fail sqs_sql_error(err) }
+                }
+            },
+            .Fail(reason) => {
+                report.failed += 1
+                let _ = reason
+                let _ = Sqs.delete(q.config, message.receipt_handle) catch { err => fail sqs_sql_error(err) }
+            },
+        }
+    }
+    let _ = now_ms
+    report
+}
+
+/// Receives one batch and runs `handler(job, attempt)` for each message. The inline handler may
+/// use services required by the caller (`Log`, `Mail`, `sql.Db`, ...).
+pub fn SqsQueue.work_with<J: std.Storable + std.Clone + std.Json>(
+    q: SqsQueue<J>,
+    now_ms: u64,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport needs { HttpTransport, std.sys.Clock } fails { sql.Error } {
+    let messages: Vec<SqsMessage> = Sqs.receive(q.config, 10, 0, q.visibility_timeout) catch {
+        err => fail sqs_sql_error(err),
+    }
+    let report: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
     for message in messages {
         let envelope: SqsEnvelope = std.json.decode<SqsEnvelope>(message.body.clone()) catch {
             _ => {
@@ -454,12 +522,44 @@ pub fn SqsQueue.work_loop<J: std.Storable + std.Clone + std.Json>(
     total
 }
 
+/// Runs [[SqsQueue.work_with]] repeatedly as a background worker loop with an inline handler that
+/// may use services required by the caller.
+pub fn SqsQueue.work_loop_with<J: std.Storable + std.Clone + std.Json>(
+    q: SqsQueue<J>,
+    config: WorkerConfig,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport needs { HttpTransport, std.sys.Clock } fails { sql.Error } {
+    let total: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
+    let iterations: u64 = 0
+    let started: u64 = worker_now_ms()
+    loop {
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        let part: WorkReport = q.work_with(worker_now_ms(), handler)?
+        total = total.merge(part)
+        iterations += 1
+        if config.stop_when_empty && part.processed == 0 { break }
+        if config.duration_ms > 0 && worker_now_ms() >= started && worker_now_ms() - started >= config.duration_ms { break }
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        if config.sleep_ms > 0 { worker_sleep_ms(config.sleep_ms) }
+    }
+    total
+}
+
 /// Alias for [[SqsQueue.work_loop]].
 pub fn SqsQueue.daemon<J: std.Storable + std.Clone + std.Json>(
     q: SqsQueue<J>,
     config: WorkerConfig,
 ) -> WorkReport needs { HttpTransport, std.sys.Clock } fails { sql.Error } {
     SqsQueue.work_loop(q, config)?
+}
+
+/// Alias for [[SqsQueue.work_loop_with]].
+pub fn SqsQueue.daemon_with<J: std.Storable + std.Clone + std.Json>(
+    q: SqsQueue<J>,
+    config: WorkerConfig,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport needs { HttpTransport, std.sys.Clock } fails { sql.Error } {
+    SqsQueue.work_loop_with(q, config, handler)?
 }
 
 /// Approximate number of pending messages in the SQS queue.

@@ -10,6 +10,11 @@ priv fn transport_job_handler(job: TransportJob, _attempt: u64) -> JobResult {
     if job.fail { .Retry("later") } else { .Done }
 }
 
+priv fn transport_effect_handler(job: TransportJob, _attempt: u64) -> JobResult needs { Log } {
+    Log.info("sqs effect ${job.label}")
+    .Done
+}
+
 test "smtp helpers render envelopes, dot-stuffing, auth, and replies" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
     let message: MailMessage = MailMessage.new("App <app@example.test>", "Ada <ada@example.test>", "Hello")
@@ -377,5 +382,30 @@ test "Broadcast hub and memory service queue messages per connection and channel
         Broadcast.unsubscribe_all("conn-1")
         assert Broadcast.subscriber_count("room") == 0
         Broadcast.clear()
+    }
+}
+
+
+test "SQS queue open and work_with run handlers that use services" {
+    let config: SqsConfig = SqsConfig.new("https://sqs.example.test/123456789012/jobs", "us-east-1", "AKIAKEY", "SECRET")
+    provide { std.sys.Clock.Fixed, HttpTransport.Fake, Log.Memory } {
+        Log.clear()
+        HttpTransport.clear()
+        let queue: SqsQueue<TransportJob> = SqsQueue.open(config.clone())
+        let job_json: str = std.json.encode(TransportJob { label: "effect", fail: false })
+        let env_json: str = std.json.encode(SqsEnvelope { job_json, attempts: 0 })
+        let receive_json: str = "{\"Messages\":[{\"MessageId\":\"m-effect\",\"ReceiptHandle\":\"r-effect\",\"Body\":"
+        receive_json.push(std.json.encode(env_json))
+        receive_json.push("}]}")
+        HttpTransport.fake([
+            Http.response(200, receive_json),
+            Http.response(200, "{}"),
+        ])
+        let report: WorkReport = queue.work_with(1_000, transport_effect_handler)?
+        assert report.processed == 1 && report.succeeded == 1
+        assert Log.entries()[0].message == "sqs effect effect"
+        assert queue.work(1_000)?.processed == 0
+        let requests: Vec<HttpRequest> = HttpTransport.recorded()
+        assert requests.len() == 2
     }
 }

@@ -921,7 +921,7 @@ pub struct RedisFailedJob {
 /// [[DatabaseQueue]]. Jobs are JSON envelopes stored in `<prefix>:jobs` and failures in
 /// `<prefix>:failed`; each operation opens a short-lived connection via [[Redis.command]].
 pub struct RedisQueue<J: std.Storable + std.Clone + Discard + std.Json> {
-    pub handler: fn(J, u64) -> JobResult,
+    pub handler: Option<fn(J, u64) -> JobResult>,
     pub config: RedisConfig,
     pub prefix: str = "laravel_queue",
     priv max_attempts: u64 = 3,
@@ -929,13 +929,22 @@ pub struct RedisQueue<J: std.Storable + std.Clone + Discard + std.Json> {
     priv backoff_exponential: bool = false,
 }
 
-/// Creates a Redis queue using `prefix` as its key namespace.
+/// Creates a Redis queue using `prefix` as its key namespace and storing a pure `fn` handler.
 pub fn RedisQueue.new<J: std.Storable + std.Clone + std.Json>(
     config: RedisConfig,
     prefix: str,
     handler: fn(J, u64) -> JobResult,
 ) -> RedisQueue<J> {
-    RedisQueue { handler, config: config.clone(), prefix: prefix.clone() }
+    RedisQueue { handler: .Some(handler), config: config.clone(), prefix: prefix.clone() }
+}
+
+/// Creates an unbound Redis queue without a stored handler. Pass an effect-capable handler inline
+/// to [[RedisQueue.work_with]] or [[RedisQueue.work_loop_with]].
+pub fn RedisQueue.open<J: std.Storable + std.Clone + std.Json>(
+    config: RedisConfig,
+    prefix: str,
+) -> RedisQueue<J> {
+    RedisQueue { handler: .None, config: config.clone(), prefix: prefix.clone() }
 }
 
 pub fn RedisQueue.set_max_attempts<J: std.Storable + std.Clone + std.Json>(mut q: RedisQueue<J>, attempts: u64) {
@@ -1170,6 +1179,10 @@ pub fn RedisQueue.failed<J: std.Storable + std.Clone + std.Json>(q: RedisQueue<J
 pub fn RedisQueue.work<J: std.Storable + std.Clone + std.Json>(q: RedisQueue<J>, now_ms: u64) -> WorkReport needs {
     std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
 } fails { sql.Error } {
+    let handler: fn(J, u64) -> JobResult = match q.handler {
+        .Some(stored) => stored,
+        .None => return WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 },
+    }
     let jobs: Vec<RedisQueueJob> = rq_list(q.config, rq_jobs_key(q.prefix))?
     let now_i: i64 = redis_queue_now_i64(now_ms)
     let due: Vec<RedisQueueJob> = []
@@ -1180,7 +1193,79 @@ pub fn RedisQueue.work<J: std.Storable + std.Clone + std.Json>(q: RedisQueue<J>,
     due.sort_by { a, b => if a.priority > b.priority { .Less } else if a.priority < b.priority { .Greater } else if a.id < b.id { .Less } else if a.id > b.id { .Greater } else { .Equal } }
     let report: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
     let remaining: Vec<RedisQueueJob> = waiting.clone()
-    let handler: fn(J, u64) -> JobResult = q.handler
+    for item in move due {
+        let job: J = try { std.json.decode<J>(item.job_json.clone())? } catch { _ => fail sql.Error.Usage }
+        let attempt: u64 = item.attempts + 1
+        let outcome: JobResult = handler(job.clone(), attempt).clone()
+        report.processed += 1
+        match outcome {
+            .Done => report.succeeded += 1,
+            .Retry(reason) => {
+                if attempt >= q.max_attempts {
+                    report.failed += 1
+                    let failed_entry: RedisFailedJob = RedisFailedJob {
+                        id: item.id,
+                        job_json: item.job_json.clone(),
+                        attempts: attempt,
+                        error: reason,
+                    }
+                    let encoded: str = std.json.encode(failed_entry)
+                    let reply: RedisReply = Redis.command(q.config, ["RPUSH", rq_failed_key(q.prefix), encoded]) catch { err => fail redis_sql_error(err) }
+                    match redis_reply_ok(reply) { .Ok(_) => (), .Err(err) => fail err }
+                } else {
+                    report.released += 1
+                    let delay: u64 = retry_delay_ms(q.backoff_ms, attempt, q.backoff_exponential)
+                    let next_available: u64 = saturating_add_redis(now_ms, delay)
+                    remaining.push(RedisQueueJob {
+                        id: item.id,
+                        job_json: item.job_json,
+                        attempts: attempt,
+                        available_at_ms: redis_queue_now_i64(next_available),
+                        priority: item.priority,
+                        unique_key: item.unique_key,
+                    })
+                }
+            },
+            .Fail(reason) => {
+                report.failed += 1
+                let failed_entry: RedisFailedJob = RedisFailedJob {
+                    id: item.id,
+                    job_json: item.job_json.clone(),
+                    attempts: attempt,
+                    error: reason,
+                }
+                let encoded: str = std.json.encode(failed_entry)
+                let reply: RedisReply = Redis.command(q.config, ["RPUSH", rq_failed_key(q.prefix), encoded]) catch { err => fail redis_sql_error(err) }
+                match redis_reply_ok(reply) { .Ok(_) => (), .Err(err) => fail err }
+            },
+        }
+    }
+    rq_delete_key(q.config, rq_jobs_key(q.prefix))?
+    for item in remaining {
+        rq_push_list(q.config, rq_jobs_key(q.prefix), item)?
+    }
+    report
+}
+
+/// Runs due Redis jobs once using `handler(job, attempt)`. The inline handler may use services
+/// required by the caller (for example `needs { Log, Mail }`).
+pub fn RedisQueue.work_with<J: std.Storable + std.Clone + std.Json>(
+    q: RedisQueue<J>,
+    now_ms: u64,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let jobs: Vec<RedisQueueJob> = rq_list(q.config, rq_jobs_key(q.prefix))?
+    let now_i: i64 = redis_queue_now_i64(now_ms)
+    let due: Vec<RedisQueueJob> = []
+    let waiting: Vec<RedisQueueJob> = []
+    for item in move jobs {
+        if item.available_at_ms <= now_i { due.push(item) } else { waiting.push(item) }
+    }
+    due.sort_by { a, b => if a.priority > b.priority { .Less } else if a.priority < b.priority { .Greater } else if a.id < b.id { .Less } else if a.id > b.id { .Greater } else { .Equal } }
+    let report: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
+    let remaining: Vec<RedisQueueJob> = waiting.clone()
     for item in move due {
         let job: J = try { std.json.decode<J>(item.job_json.clone())? } catch { _ => fail sql.Error.Usage }
         let attempt: u64 = item.attempts + 1
@@ -1258,6 +1343,31 @@ pub fn RedisQueue.work_loop<J: std.Storable + std.Clone + std.Json>(
     total
 }
 
+/// Runs [[RedisQueue.work_with]] repeatedly as a background worker loop with an inline handler
+/// that may use services required by the caller.
+pub fn RedisQueue.work_loop_with<J: std.Storable + std.Clone + std.Json>(
+    q: RedisQueue<J>,
+    config: WorkerConfig,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let total: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
+    let iterations: u64 = 0
+    let started: u64 = worker_now_ms()
+    loop {
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        let part: WorkReport = q.work_with(worker_now_ms(), handler)?
+        total = total.merge(part)
+        iterations += 1
+        if config.stop_when_empty && part.processed == 0 { break }
+        if config.duration_ms > 0 && worker_now_ms() >= started && worker_now_ms() - started >= config.duration_ms { break }
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        if config.sleep_ms > 0 { worker_sleep_ms(config.sleep_ms) }
+    }
+    total
+}
+
 /// Alias for [[RedisQueue.work_loop]].
 pub fn RedisQueue.daemon<J: std.Storable + std.Clone + std.Json>(
     q: RedisQueue<J>,
@@ -1266,6 +1376,17 @@ pub fn RedisQueue.daemon<J: std.Storable + std.Clone + std.Json>(
     std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
 } fails { sql.Error } {
     RedisQueue.work_loop(q, config)?
+}
+
+/// Alias for [[RedisQueue.work_loop_with]].
+pub fn RedisQueue.daemon_with<J: std.Storable + std.Clone + std.Json>(
+    q: RedisQueue<J>,
+    config: WorkerConfig,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    RedisQueue.work_loop_with(q, config, handler)?
 }
 
 pub fn RedisQueue.retry_failed<J: std.Storable + std.Clone + std.Json>(q: RedisQueue<J>, now_ms: u64) -> u64 needs {

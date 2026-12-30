@@ -33,21 +33,47 @@ pub struct DemoNotificationJob {
     pub level: str,
     pub action_url: str,
     pub action_text: str,
+    pub created_at_ms: u64,
 }
 
-// Pure queue handlers: DatabaseQueue callbacks cannot carry services in Blood 0.0.27, so these
-// confirm the queued payload and the controller performs the observable side effect after the
-// inline drain (each demo page documents this).
-fn demo_discard_event(_job: DemoEventJob, _attempt: u64) -> laravel.JobResult {
+// Queue job handlers run through `DatabaseQueue.work_with`, so they can use `Log`, `Mail`, and
+// `sql.Db` directly.
+fn demo_process_event_job(job: DemoEventJob, _attempt: u64) -> laravel.JobResult needs { laravel.Log } {
+    let dispatcher: laravel.EventDispatcher = laravel.EventDispatcher.new()
+    dispatcher.listen(job.name, demo_event_prefix)
+    dispatcher.listen(job.name, demo_event_tag)
+    let line: str = dispatcher.dispatch(job.name, job.payload)
+    laravel.Log.info("demo event: dispatched event ${job.name} -> $line")
     .Done
 }
 
-fn demo_discard_mail(_job: DemoMailJob, _attempt: u64) -> laravel.JobResult {
-    .Done
+fn demo_process_mail_job(job: DemoMailJob, _attempt: u64) -> laravel.JobResult needs { laravel.Mail, laravel.Log } {
+    let message: laravel.MailMessage = laravel.MailMessage.new(job.from, job.to, job.subject).text(job.body)
+    let delivery: str = demo_try_mail(message)
+    laravel.Log.info("demo queued-mail: processed job email to ${job.to} subject \"${job.subject}\" result=$delivery")
+    if delivery == "sent" { .Done } else { .Fail(delivery) }
 }
 
-fn demo_discard_notification(_job: DemoNotificationJob, _attempt: u64) -> laravel.JobResult {
-    .Done
+fn demo_process_notification_job(job: DemoNotificationJob, _attempt: u64) -> laravel.JobResult needs { sql.Db, laravel.Mail, laravel.Log } {
+    let notification: laravel.Notification = laravel.Notification.new(job.title, job.body).with_level(job.level)
+    if job.action_url.len() > 0 {
+        notification = notification.with_action(job.action_url, job.action_text)
+    }
+    let pushed: Result<i64, sql.Error> = try {
+        .Ok(laravel.Notifications.push(job.user_id, notification, job.created_at_ms)?)
+    } catch { err => .Err(err) }
+    match pushed {
+        .Ok(stored_id) => {
+            let message: laravel.MailMessage = notification.to_mail(job.from, job.recipient)
+            let delivery: str = demo_try_mail(message)
+            laravel.Log.info("demo notification: processed job inbox=#$stored_id mail to ${job.recipient} result=$delivery")
+            .Done
+        },
+        .Err(_) => {
+            laravel.Log.warn("demo notification: could not store notification \"${job.title}\"")
+            .Retry("notification store failed")
+        },
+    }
 }
 
 fn demo_event_prefix(event: str, payload: str) -> str {
@@ -154,8 +180,8 @@ fn demo_config_rows(settings: laravel.AppSettings, kind: str, spanish: bool) -> 
         rows.push((
             demo_tr(spanish, "Trabajador", "Worker"),
             demo_tr(spanish,
-                "Drenado en línea tras despachar en esta demo; en producción usa work_loop",
-                "Drained inline after dispatch in this demo; production uses work_loop"),
+                "Drenado en línea con work_with en esta demo; en producción usa work_loop_with",
+                "Drained inline with work_with in this demo; production uses work_loop_with"),
         ))
     }
     if kind == DEMO_EVENT {
@@ -418,17 +444,13 @@ fn demo_handle_event(req: laravel.Request, spanish: bool) -> str needs { sql.Db,
     let name: str = result.string("event_name") ?? ""
     let payload: str = result.string("payload") ?? ""
     let now: u64 = now_ms()
-    let queue: laravel.DatabaseQueue<DemoEventJob> = laravel.DatabaseQueue.new(demo_discard_event)?
+    let queue: laravel.DatabaseQueue<DemoEventJob> = laravel.DatabaseQueue.open()?
     queue.set_max_attempts(3)
     queue.set_backoff_ms(1_000)
     let job_id: i64 = queue.dispatch(DemoEventJob { name: name.clone(), payload: payload.clone() }, now)?
     laravel.Log.info("demo event: queued event $name (job #$job_id) on DatabaseQueue")
-    let report: laravel.WorkReport = queue.work(now)?
-    let dispatcher: laravel.EventDispatcher = laravel.EventDispatcher.new()
-    dispatcher.listen(name, demo_event_prefix)
-    dispatcher.listen(name, demo_event_tag)
-    let line: str = dispatcher.dispatch(name, payload)
-    laravel.Log.info("demo event: dispatched event $name -> $line (queue processed=${report.processed} succeeded=${report.succeeded})")
+    let report: laravel.WorkReport = queue.work_with(now, demo_process_event_job)?
+    laravel.Log.info("demo event: queue job #$job_id drained processed=${report.processed} succeeded=${report.succeeded} failed=${report.failed}")
     demo_tr(spanish,
         "Evento $name encolado (job #$job_id), drenado y despachado. Revisa el log.",
         "Event $name queued (job #$job_id), drained, and dispatched. Check the log.")
@@ -449,23 +471,21 @@ fn demo_handle_queued_mail(req: laravel.Request, settings: laravel.AppSettings, 
     let body: str = result.string("message") ?? ""
     let from: str = demo_effective_from(settings)
     let now: u64 = now_ms()
-    let queue: laravel.DatabaseQueue<DemoMailJob> = laravel.DatabaseQueue.new(demo_discard_mail)?
+    let queue: laravel.DatabaseQueue<DemoMailJob> = laravel.DatabaseQueue.open()?
     queue.set_max_attempts(3)
     queue.set_backoff_ms(1_000)
     let job_id: i64 = queue.dispatch(DemoMailJob { from: from.clone(), to: to.clone(), subject: subject.clone(), body: body.clone() }, now)?
     laravel.Log.info("demo queued-mail: queued email to $to (job #$job_id) on DatabaseQueue")
-    let report: laravel.WorkReport = queue.work(now)?
-    let message: laravel.MailMessage = laravel.MailMessage.new(from, to, subject).text(body)
-    let delivery: str = demo_try_mail(message)
-    laravel.Log.info("demo queued-mail: processed job #$job_id, email to $to result=$delivery (queue processed=${report.processed} succeeded=${report.succeeded})")
-    if delivery == "sent" {
+    let report: laravel.WorkReport = queue.work_with(now, demo_process_mail_job)?
+    laravel.Log.info("demo queued-mail: queue job #$job_id drained processed=${report.processed} succeeded=${report.succeeded} failed=${report.failed}")
+    if report.failed == 0 && report.released == 0 {
         demo_tr(spanish,
             "Correo a $to encolado (job #$job_id) y enviado. Revisa el log.",
             "Email to $to queued (job #$job_id) and sent. Check the log.")
     } else {
         demo_tr(spanish,
-            "Correo a $to encolado (job #$job_id); la entrega falló ($delivery). El intento quedó en el log.",
-            "Email to $to queued (job #$job_id); delivery failed ($delivery). The attempt was logged.")
+            "Correo a $to encolado (job #$job_id); la entrega falló. El detalle quedó en el log.",
+            "Email to $to queued (job #$job_id); delivery failed. The details were logged.")
     }
 }
 
@@ -494,7 +514,7 @@ fn demo_handle_notification(req: laravel.Request, settings: laravel.AppSettings,
         .Some(id) => id.to_i64(),
         .None => 0,
     }
-    let queue: laravel.DatabaseQueue<DemoNotificationJob> = laravel.DatabaseQueue.new(demo_discard_notification)?
+    let queue: laravel.DatabaseQueue<DemoNotificationJob> = laravel.DatabaseQueue.open()?
     queue.set_max_attempts(3)
     queue.set_backoff_ms(1_000)
     let job: DemoNotificationJob = DemoNotificationJob {
@@ -506,26 +526,20 @@ fn demo_handle_notification(req: laravel.Request, settings: laravel.AppSettings,
         level: level.clone(),
         action_url: action_url.clone(),
         action_text: action_text.clone(),
+        created_at_ms: now,
     }
     let job_id: i64 = queue.dispatch(job, now)?
     laravel.Log.info("demo notification: queued notification \"$title\" for user #$user_id (job #$job_id) on DatabaseQueue")
-    let report: laravel.WorkReport = queue.work(now)?
-    let mut_notification: laravel.Notification = laravel.Notification.new(title, body).with_level(level)
-    if action_url.len() > 0 {
-        mut_notification = mut_notification.with_action(action_url, action_text)
-    }
-    let stored_id: i64 = laravel.Notifications.push(user_id, mut_notification, now)?
-    let message: laravel.MailMessage = mut_notification.to_mail(demo_effective_from(settings), recipient)
-    let delivery: str = demo_try_mail(message)
-    laravel.Log.info("demo notification: processed job #$job_id inbox=#$stored_id mail to $recipient result=$delivery (queue processed=${report.processed} succeeded=${report.succeeded})")
-    if delivery == "sent" {
+    let report: laravel.WorkReport = queue.work_with(now, demo_process_notification_job)?
+    laravel.Log.info("demo notification: queue job #$job_id drained processed=${report.processed} succeeded=${report.succeeded} failed=${report.failed}")
+    if report.failed == 0 && report.released == 0 {
         demo_tr(spanish,
-            "Notificación \"$title\" encolada (job #$job_id), guardada en la bandeja (#$stored_id) y enviada a $recipient. Revisa el log.",
-            "Notification \"$title\" queued (job #$job_id), stored in the inbox (#$stored_id), and mailed to $recipient. Check the log.")
+            "Notificación \"$title\" encolada (job #$job_id), guardada en la bandeja y procesada. Revisa el log para el resultado del correo.",
+            "Notification \"$title\" queued (job #$job_id), stored in the inbox, and processed. Check the log for the mail result.")
     } else {
         demo_tr(spanish,
-            "Notificación \"$title\" encolada (job #$job_id) y guardada en la bandeja (#$stored_id); el correo falló ($delivery). El intento quedó en el log.",
-            "Notification \"$title\" queued (job #$job_id) and stored in the inbox (#$stored_id); mail failed ($delivery). The attempt was logged.")
+            "Notificación \"$title\" encolada (job #$job_id); el procesamiento falló. El detalle quedó en el log.",
+            "Notification \"$title\" queued (job #$job_id); processing failed. The details were logged.")
     }
 }
 

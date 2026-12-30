@@ -11,7 +11,7 @@ laravel-blood my-app
 cd my-app
 ```
 
-The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.33.0`), creates a complete application skeleton, copies the framework into `vendor/laravel_bloodline/` and the Markdown viewer into `vendor/laravel_markdown/`, and adds `workspace.blood`, `package.blood`, `package.lock`, `.env.example`, and this `docs/` directory. It refuses to overwrite a non-empty target directory.
+The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.33.1`), creates a complete application skeleton, copies the framework into `vendor/laravel_bloodline/` and the Markdown viewer into `vendor/laravel_markdown/`, and adds `workspace.blood`, `package.blood`, `package.lock`, `.env.example`, and this `docs/` directory. It refuses to overwrite a non-empty target directory.
 
 The installer automatically creates `.env` from `.env.example`:
 
@@ -27,7 +27,7 @@ Useful optional flags:
 laravel-blood -v               # print installer/framework version (same as --version)
 laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
 laravel-blood --update         # from an app root: update all app files to the latest version
-laravel-blood --update 0.33.0  # from an app root: update to a specific version
+laravel-blood --update 0.33.1  # from an app root: update to a specific version
 ```
 
 `-k`/`--generate-key` generates 32 random bytes encoded as `APP_KEY=base64:...`. On a fresh install the placeholder key in `.env.example` is replaced automatically. If an existing app's `.env` already has a real `APP_KEY`, running `laravel-blood -k <existing-app-dir>` prints a warning with the current value and asks whether to replace it (`[y/N]`); answer `y` or `yes` to replace, otherwise it keeps the existing value and does not rewrite source files.
@@ -37,7 +37,7 @@ From an existing app's root, `laravel-blood --update [version]` updates every sc
 To test a fork or a local checkout, point the installer at another repository or tag:
 
 ```sh
-LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.33.0 laravel-blood /tmp/my-app
+LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.33.1 laravel-blood /tmp/my-app
 ```
 
 ## Step 2 — Run the checks

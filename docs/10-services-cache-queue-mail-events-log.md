@@ -28,7 +28,7 @@ let expired: u64 = laravel.CacheStore.gc(now)?
 
 ## Queue and DatabaseQueue
 
-`laravel.Queue<J>` is an in-memory FIFO queue with delayed dispatch, retries, and failed-job inspection. `laravel.DatabaseQueue<J>` persists jobs as JSON rows in `queue_jobs` (migration 900003, auto-applied by `DatabaseQueue.new`). Use `DatabaseQueue` in production, or `RedisQueue`/`SqsQueue` (Chapter 15) for Redis or SQS.
+`laravel.Queue<J>` is an in-memory FIFO queue with delayed dispatch, retries, and failed-job inspection. `laravel.DatabaseQueue<J>` persists jobs as JSON rows in `queue_jobs` (migration 900003, auto-applied by `DatabaseQueue.new` and `DatabaseQueue.open`). Use `DatabaseQueue` in production, or `RedisQueue`/`SqsQueue` (Chapter 15) for Redis or SQS.
 
 ```blood
 @derive(std.Json, Eq, Show)
@@ -38,29 +38,32 @@ pub struct TaskNotification {
     pub title: str,
 }
 
-fn handle_notification(job: TaskNotification, _attempt: u64) -> laravel.JobResult {
+fn handle_notification(job: TaskNotification, _attempt: u64) -> laravel.JobResult needs { laravel.Log } {
     laravel.Log.info("notify task ${job.task_id}: ${job.title}")
     .Done
 }
 
 pub fn enqueue(task: TaskNotification, now_ms: u64) -> () needs { sql.Db } fails { sql.Error } {
-    let queue: laravel.DatabaseQueue<TaskNotification> = laravel.DatabaseQueue.new(handle_notification)?
+    let queue: laravel.DatabaseQueue<TaskNotification> = laravel.DatabaseQueue.open()?
     queue.set_max_attempts(3)
     queue.set_backoff_ms(1_000)
     let _id: i64 = queue.dispatch(task, now_ms)?
 }
 
-pub fn drain(now_ms: u64) -> laravel.WorkReport needs { sql.Db } fails { sql.Error } {
-    let queue: laravel.DatabaseQueue<TaskNotification> = laravel.DatabaseQueue.new(handle_notification)?
-    queue.work(now_ms)?
+pub fn drain(now_ms: u64) -> laravel.WorkReport needs { sql.Db, laravel.Log } fails { sql.Error } {
+    let queue: laravel.DatabaseQueue<TaskNotification> = laravel.DatabaseQueue.open()?
+    queue.work_with(now_ms, handle_notification)?
 }
 ```
 
-- Handler signature: `fn(J, u64) -> JobResult` where attempt starts at 1. Return `.Done`, `.Retry(reason)` (retried until `max_attempts`, waiting `backoff_ms * attempt` ms), or `.Fail(reason)`.
+- Handler signature: `(J, u64) -> JobResult` (or a plain `fn(J, u64) -> JobResult`) where attempt starts at 1. Return `.Done`, `.Retry(reason)` (retried until `max_attempts`, waiting `backoff_ms * attempt` ms), or `.Fail(reason)`.
+- Effect-capable handlers: a stored `fn` cannot carry ambient services, so `new(handler)` only stores pure named handlers. Use `open()` (no stored handler, applies migrations) with `work_with(now_ms, handler)` when the handler needs `Log`, `Mail`, `sql.Db`, etc. The callback is supplied at the call site, so its effects belong to the caller's `needs` (see `drain` above). Inline closures work too: `queue.work_with(now_ms, { job, attempt => ... })`.
 - `dispatch(job, now_ms)` runs immediately (available now); `later(job, delay_ms, now_ms)` schedules; `pending()`, `failed_count()`, `failed()`, `retry_failed(now_ms)`, `work(now_ms)`, `clear()`.
 - `WorkReport { processed, succeeded, released, failed }`.
-- In-memory `Queue` has the same handler/retry semantics plus `work_until_empty(q, now)` and `work_for(q, start, duration, tick)` for simulated time; tests cover both drivers.
-- A request/controller action should enqueue work and let a worker process drain it. Use `queue.work(now_ms)` in a loop or the `Queue.work_loop`/`DatabaseQueue.work_loop`/`RedisQueue.work_loop`/`SqsQueue.work_loop` daemons with `WorkerConfig` (Chapter 15); run them as a supervised process (systemd/supervisor or `blood run`).
+- In-memory `Queue` has the same handler/retry semantics plus `work_until_empty(q, now)` and `work_for(q, start, duration, tick)` for simulated time, and their `_with` variants (`work_until_empty_with`, `work_for_with`) for effect-capable handlers; tests cover both drivers.
+- A request/controller action should enqueue work and let a worker process drain it. Use `queue.work(now_ms)`/`work_with(now_ms, handler)` in a loop or the `Queue.work_loop`/`DatabaseQueue.work_loop`/`RedisQueue.work_loop`/`SqsQueue.work_loop` daemons (or their `work_loop_with(config, handler)` variants for effect-capable handlers) with `WorkerConfig` (Chapter 15); run them as a supervised process (systemd/supervisor or `blood run`).
+
+All four drivers (`Queue`, `DatabaseQueue`, `RedisQueue`, `SqsQueue`) expose the same `open()` + `work_with(now, handler)` and `work_loop_with(config, handler)`/`daemon_with(config, handler)` APIs.
 
 ## Mail
 

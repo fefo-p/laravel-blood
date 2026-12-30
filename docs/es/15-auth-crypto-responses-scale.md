@@ -137,7 +137,7 @@ let res: Response = Metrics.response(metrics)   // text/plain; version=0.0.4
 - **Jobs únicos:** `dispatch_unique(job, key, now_ms)` devuelve `None` mientras haya un job pendiente con la misma clave; la clave se libera al terminar/fallar/limpiar.
 - **Lotes:** `dispatch_batch(jobs, now_ms)` devuelve los ids.
 
-`DatabaseQueue` guarda `priority` y `unique_key` con la migración `900007`, aplicada automáticamente por `DatabaseQueue.new`.
+`DatabaseQueue` guarda `priority` y `unique_key` con la migración `900007`, aplicada automáticamente por `DatabaseQueue.new` y `DatabaseQueue.open`.
 
 ### Demonios y bucles trabajadores
 
@@ -145,12 +145,13 @@ let res: Response = Metrics.response(metrics)   // text/plain; version=0.0.4
 
 ```blood
 let worker: WorkerConfig = WorkerConfig { sleep_ms: 500 }
-let report: WorkReport = queue.work_loop(worker)          // DatabaseQueue/RedisQueue/SqsQueue/Queue
-// alias: queue.daemon(worker)
+let report: WorkReport = queue.work_loop(worker)          // manejador puro almacenado: DatabaseQueue/RedisQueue/SqsQueue/Queue
+let effect_report: WorkReport = queue.work_loop_with(worker, handle_job)  // manejador needs { Log, Mail, ... }
+// alias: queue.daemon(worker), queue.daemon_with(worker, handle_job)
 // en pruebas: WorkerConfig { sleep_ms: 0, stop_when_empty: true } o max_iterations/duration_ms
 ```
 
-`Queue.work_loop`/`Queue.daemon` (memoria), `DatabaseQueue.work_loop`/`daemon`, `RedisQueue.work_loop`/`daemon` y `SqsQueue.work_loop`/`daemon` acumulan los `WorkReport` de cada tick con `WorkReport.merge`. `std.sys.Clock` impulsa `worker_now_ms()`/`worker_sleep_ms()`; en producción usa un bucle por proceso y deja que el supervisor gestione el reinicio.
+`Queue.work_loop`/`Queue.daemon` (memoria), `DatabaseQueue.work_loop`/`daemon`, `RedisQueue.work_loop`/`daemon` y `SqsQueue.work_loop`/`daemon` acumulan los `WorkReport` de cada tick con `WorkReport.merge`; las variantes `*_with` aceptan una función nombrada o closure en línea que puede usar servicios (`Log`, `Mail`, `sql.Db`, ...) aportados por quien llama. `std.sys.Clock` impulsa `worker_now_ms()`/`worker_sleep_ms()`; en producción usa un bucle por proceso y deja que el supervisor gestione el reinicio.
 
 ## Caché avanzada
 
@@ -262,7 +263,9 @@ provide {
 ```blood
 let redis: RedisConfig = RedisConfig.from_config(config).with_password("default", "secret")
 provide { std.sys.Host, crypto.Unaudited, tls.Unaudited, CacheStore.Redis(redis.clone()), Sessions.Redis(redis.clone()) } { ... }
-let queue: RedisQueue<Job> = RedisQueue.new(redis, "jobs", handle_job)
+let queue: RedisQueue<Job> = RedisQueue.open(redis, "jobs")
+// despacha trabajos y luego drena con un manejador con efectos:
+let _: WorkReport = queue.work_with(now_ms, handle_job)?
 ```
 
 `CacheStore.Redis` implementa `SET`/`GET`/`DEL`/`INCRBY`/`DBSIZE` y conserva los métodos avanzados (`remember`, bloqueos, etiquetas) del servicio. `Sessions.Redis` guarda sesiones en `laravel_session:<id>` con TTL y cifrado opcional. `RedisQueue<J>` persiste sobres JSON en listas `<prefijo>:jobs`/`:failed` y ofrece `dispatch`, `later`, `dispatch_priority`, `dispatch_unique`, `work`, `pending`, `failed`, `retry_failed` y `clear`.

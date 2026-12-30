@@ -28,7 +28,7 @@ let expired: u64 = laravel.CacheStore.gc(now)?
 
 ## Colas y DatabaseQueue
 
-`laravel.Queue<J>` es una cola FIFO en memoria con despacho diferido, reintentos e inspección de trabajos fallidos. `laravel.DatabaseQueue<J>` persiste los trabajos como filas JSON en `queue_jobs` (migración 900003, aplicada automáticamente por `DatabaseQueue.new`). Usa `DatabaseQueue` en producción, o `RedisQueue`/`SqsQueue` (Capítulo 15) cuando quieras Redis o SQS.
+`laravel.Queue<J>` es una cola FIFO en memoria con despacho diferido, reintentos e inspección de trabajos fallidos. `laravel.DatabaseQueue<J>` persiste los trabajos como filas JSON en `queue_jobs` (migración 900003, aplicada automáticamente por `DatabaseQueue.new` y `DatabaseQueue.open`). Usa `DatabaseQueue` en producción, o `RedisQueue`/`SqsQueue` (Capítulo 15) cuando quieras Redis o SQS.
 
 ```blood
 @derive(std.Json, Eq, Show)
@@ -38,29 +38,32 @@ pub struct TaskNotification {
     pub title: str,
 }
 
-fn handle_notification(job: TaskNotification, _attempt: u64) -> laravel.JobResult {
+fn handle_notification(job: TaskNotification, _attempt: u64) -> laravel.JobResult needs { laravel.Log } {
     laravel.Log.info("notify task ${job.task_id}: ${job.title}")
     .Done
 }
 
 pub fn enqueue(task: TaskNotification, now_ms: u64) -> () needs { sql.Db } fails { sql.Error } {
-    let queue: laravel.DatabaseQueue<TaskNotification> = laravel.DatabaseQueue.new(handle_notification)?
+    let queue: laravel.DatabaseQueue<TaskNotification> = laravel.DatabaseQueue.open()?
     queue.set_max_attempts(3)
     queue.set_backoff_ms(1_000)
     let _id: i64 = queue.dispatch(task, now_ms)?
 }
 
-pub fn drain(now_ms: u64) -> laravel.WorkReport needs { sql.Db } fails { sql.Error } {
-    let queue: laravel.DatabaseQueue<TaskNotification> = laravel.DatabaseQueue.new(handle_notification)?
-    queue.work(now_ms)?
+pub fn drain(now_ms: u64) -> laravel.WorkReport needs { sql.Db, laravel.Log } fails { sql.Error } {
+    let queue: laravel.DatabaseQueue<TaskNotification> = laravel.DatabaseQueue.open()?
+    queue.work_with(now_ms, handle_notification)?
 }
 ```
 
-- Firma del manejador: `fn(J, u64) -> JobResult`, donde el intento comienza en 1. Devuelve `.Done`, `.Retry(reason)` (se reintenta hasta `max_attempts`, esperando `backoff_ms * attempt` ms) o `.Fail(reason)`.
+- Firma del manejador: `(J, u64) -> JobResult` (o un `fn(J, u64) -> JobResult` simple), donde el intento comienza en 1. Devuelve `.Done`, `.Retry(reason)` (se reintenta hasta `max_attempts`, esperando `backoff_ms * attempt` ms) o `.Fail(reason)`.
+- Manejadores con efectos: un `fn` almacenado no puede usar servicios ambientales, así que `new(handler)` solo almacena manejadores puros. Usa `open()` (sin manejador almacenado, aplica migraciones) con `work_with(now_ms, handler)` cuando el manejador necesite `Log`, `Mail`, `sql.Db`, etc. El callback se pasa en el sitio de llamada, por lo que sus efectos pertenecen a los `needs` de quien llama (ver `drain`). Las closures en línea también funcionan: `queue.work_with(now_ms, { job, attempt => ... })`.
 - `dispatch(job, now_ms)` se ejecuta de inmediato (disponible ahora); `later(job, delay_ms, now_ms)` programa la ejecución; `pending()`, `failed_count()`, `failed()`, `retry_failed(now_ms)`, `work(now_ms)`, `clear()`.
 - `WorkReport { processed, succeeded, released, failed }`.
-- La `Queue` en memoria tiene la misma semántica de manejador y reintentos, además de `work_until_empty(q, now)` y `work_for(q, start, duration, tick)` para tiempo simulado; las pruebas cubren ambos drivers.
-- Una petición o acción de controlador debería encolar trabajo y dejar que un proceso trabajador lo drene. Usa `queue.work(now_ms)` en bucle o los bucles `Queue.work_loop`/`DatabaseQueue.work_loop`/`RedisQueue.work_loop`/`SqsQueue.work_loop` con `WorkerConfig` (Capítulo 15); ejecútalos como proceso supervisado por systemd/supervisor o `blood run`.
+- La `Queue` en memoria tiene la misma semántica de manejador y reintentos, además de `work_until_empty(q, now)` y `work_for(q, start, duration, tick)` para tiempo simulado y sus variantes `_with` (`work_until_empty_with`, `work_for_with`) para manejadores con efectos; las pruebas cubren ambos drivers.
+- Una petición o acción de controlador debería encolar trabajo y dejar que un proceso trabajador lo drene. Usa `queue.work(now_ms)`/`work_with(now_ms, handler)` en bucle o los bucles `Queue.work_loop`/`DatabaseQueue.work_loop`/`RedisQueue.work_loop`/`SqsQueue.work_loop` con `WorkerConfig` (o sus variantes `work_loop_with(config, handler)` para manejadores con efectos) (Capítulo 15); ejecútalos como proceso supervisado por systemd/supervisor o `blood run`.
+
+Los cuatro drivers (`Queue`, `DatabaseQueue`, `RedisQueue`, `SqsQueue`) exponen las mismas APIs `open()` + `work_with(now, handler)` y `work_loop_with(config, handler)`/`daemon_with(config, handler)`.
 
 ## Correo
 

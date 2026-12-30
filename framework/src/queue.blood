@@ -1,6 +1,8 @@
 /// A generic in-process job queue with delayed dispatch, retries with linear backoff, and failed
-/// job inspection. The handler is a plain function `fn(job, attempt) -> JobResult`; time is
-/// supplied by the worker, so scheduling is deterministic under test.
+/// job inspection. `new(handler)` stores a pure `fn(job, attempt) -> JobResult`; use `open()`
+/// with `work_with(now, handler)` when the handler needs services such as `Log`, `Mail`, or
+/// `sql.Db` (for example `fn(J, u64) -> JobResult needs { Log }`). Time is supplied by the worker,
+/// so scheduling is deterministic under test.
 namespace laravel
 
 /// What a job handler decided after one attempt.
@@ -88,12 +90,22 @@ pub struct Queue<J: std.Storable + std.Clone + Discard> {
     priv max_attempts: u64 = 3,
     priv backoff_ms: u64 = 1000,
     priv backoff_exponential: bool = false,
-    pub handler: fn(J, u64) -> JobResult,
+    pub handler: Option<fn(J, u64) -> JobResult>,
 }
 
 /// Creates a queue that runs `handler(job, attempt)` with three attempts and 1s linear backoff.
+/// The handler must be a named pure `fn`; use [[Queue.open]] + [[Queue.work_with]] for handlers
+/// that need services.
 pub fn Queue.new<J: std.Storable + std.Clone>(handler: fn(J, u64) -> JobResult) -> Queue<J> {
-    Queue { jobs: [], failed_jobs: [], handler }
+    Queue { jobs: [], failed_jobs: [], handler: .Some(handler) }
+}
+
+/// Creates an unbound queue without a stored handler. Pass a handler inline to
+/// [[Queue.work_with]], [[Queue.work_until_empty_with]], [[Queue.work_for_with]],
+/// [[Queue.work_loop_with]], or [[Queue.daemon_with]]; inline handlers may use services (`Log`,
+/// `Mail`, `sql.Db`, ...) because they are supplied at the call site instead of being stored.
+pub fn Queue.open<J: std.Storable + std.Clone>() -> Queue<J> {
+    Queue { jobs: [], failed_jobs: [], handler: .None }
 }
 
 /// Sets the maximum number of attempts (minimum 1) before a retrying job is marked failed.
@@ -200,9 +212,13 @@ pub fn Queue.peek_due<J: std.Storable + std.Clone>(q: Queue<J>, now_ms: u64) -> 
     ids
 }
 
-/// Runs every job whose `available_at_ms <= now_ms` once. Jobs returned to the queue wait until
-/// their backoff elapses, so a single tick always terminates.
+/// Runs every due job through the queue's stored handler (see [[Queue.new]]). Queues created with
+/// [[Queue.open]] have no stored handler and process nothing here; use [[Queue.work_with]].
 pub fn Queue.work<J: std.Storable + std.Clone>(mut q: Queue<J>, now_ms: u64) -> WorkReport {
+    let handler: fn(J, u64) -> JobResult = match q.handler {
+        .Some(stored) => stored,
+        .None => return WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 },
+    }
     let all: Vec<QueuedJob<J>> = std.mem.take(mut q.jobs)
     let due: Vec<QueuedJob<J>> = []
     let waiting: Vec<QueuedJob<J>> = []
@@ -216,7 +232,62 @@ pub fn Queue.work<J: std.Storable + std.Clone>(mut q: Queue<J>, now_ms: u64) -> 
     q.jobs = waiting
     let due: Vec<QueuedJob<J>> = sort_by_priority(due)
     let report: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
-    let handler: fn(J, u64) -> JobResult = q.handler
+    for item in move due {
+        let attempt: u64 = item.attempts + 1
+        let borrowed: JobResult = handler(item.job, attempt)
+        let outcome: JobResult = borrowed.clone()
+        report.processed += 1
+        match outcome {
+            .Done => {
+                report.succeeded += 1
+            },
+            .Retry(reason) => {
+                if attempt >= q.max_attempts {
+                    report.failed += 1
+                    q.failed_jobs.push(FailedJob { id: item.id, job: item.job, attempts: attempt, error: reason })
+                } else {
+                    report.released += 1
+                    let delay: u64 = retry_delay_ms(q.backoff_ms, attempt, q.backoff_exponential)
+                    q.jobs.push(QueuedJob {
+                        id: item.id,
+                        job: item.job,
+                        attempts: attempt,
+                        available_at_ms: saturating_add(now_ms, delay),
+                        priority: item.priority,
+                        unique_key: item.unique_key,
+                    })
+                }
+            },
+            .Fail(reason) => {
+                report.failed += 1
+                q.failed_jobs.push(FailedJob { id: item.id, job: item.job, attempts: attempt, error: reason })
+            },
+        }
+    }
+    report
+}
+
+/// Runs every job whose `available_at_ms <= now_ms` once using `handler(job, attempt)`. Jobs
+/// returned to the queue wait until their backoff elapses, so a single tick always terminates.
+/// The inline handler may use services required by the caller (for example `needs { Log }`).
+pub fn Queue.work_with<J: std.Storable + std.Clone>(
+    mut q: Queue<J>,
+    now_ms: u64,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport {
+    let all: Vec<QueuedJob<J>> = std.mem.take(mut q.jobs)
+    let due: Vec<QueuedJob<J>> = []
+    let waiting: Vec<QueuedJob<J>> = []
+    for item in move all {
+        if item.available_at_ms <= now_ms {
+            due.push(move item)
+        } else {
+            waiting.push(move item)
+        }
+    }
+    q.jobs = waiting
+    let due: Vec<QueuedJob<J>> = sort_by_priority(due)
+    let report: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
     for item in move due {
         let attempt: u64 = item.attempts + 1
         let borrowed: JobResult = handler(item.job, attempt)
@@ -315,9 +386,7 @@ priv fn saturating_mul(a: u64, b: u64) -> u64 {
     if a > std.u64.MAX / b { std.u64.MAX } else { a * b }
 }
 
-/// Processes due jobs repeatedly at `now_ms` until no more jobs are due (or the queue empties).
-/// Retries scheduled in the future are left pending; combine with [[Queue.work_for]] to advance
-/// simulated time through backoff/delay windows.
+/// Processes due jobs repeatedly at `now_ms` using the stored handler (see [[Queue.work]]).
 pub fn Queue.work_until_empty<J: std.Storable + std.Clone>(mut q: Queue<J>, now_ms: u64) -> WorkReport {
     let total: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
     let running: bool = true
@@ -332,9 +401,29 @@ pub fn Queue.work_until_empty<J: std.Storable + std.Clone>(mut q: Queue<J>, now_
     total
 }
 
-/// Runs worker ticks from `start_ms` through `start_ms + duration_ms` in `tick_ms` steps
-/// (a zero tick is treated as 1ms), returning cumulative counts. Useful for deterministic
-/// tests and a simple in-process worker loop.
+/// Processes due jobs repeatedly at `now_ms` until no more jobs are due (or the queue empties)
+/// using `handler(job, attempt)`. Retries scheduled in the future are left pending; combine with
+/// [[Queue.work_for_with]] to advance simulated time through backoff/delay windows.
+pub fn Queue.work_until_empty_with<J: std.Storable + std.Clone>(
+    mut q: Queue<J>,
+    now_ms: u64,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport {
+    let total: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
+    let running: bool = true
+    while running {
+        let part: WorkReport = q.work_with(now_ms, handler)
+        total.processed += part.processed
+        total.succeeded += part.succeeded
+        total.released += part.released
+        total.failed += part.failed
+        if part.processed == 0 { running = false }
+    }
+    total
+}
+
+/// Runs worker ticks from `start_ms` through `start_ms + duration_ms` in `tick_ms` steps using the
+/// stored handler (see [[Queue.work_for_with]]).
 pub fn Queue.work_for<J: std.Storable + std.Clone>(
     mut q: Queue<J>,
     start_ms: u64,
@@ -355,9 +444,32 @@ pub fn Queue.work_for<J: std.Storable + std.Clone>(
     total
 }
 
-/// Runs [[Queue.work]] repeatedly as a background worker loop. With defaults
-/// (`sleep_ms = 500`, `max_iterations = 0`, `duration_ms = 0`, `stop_when_empty = false`) it runs
-/// until the process is terminated; cap iterations or duration for bounded workers/tests.
+/// Runs worker ticks from `start_ms` through `start_ms + duration_ms` in `tick_ms` steps
+/// (a zero tick is treated as 1ms) with `handler(job, attempt)`, returning cumulative counts.
+/// Useful for deterministic tests and a simple in-process worker loop; the handler may use
+/// services required by the caller.
+pub fn Queue.work_for_with<J: std.Storable + std.Clone>(
+    mut q: Queue<J>,
+    start_ms: u64,
+    duration_ms: u64,
+    tick_ms: u64,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport {
+    let step: u64 = if tick_ms == 0 { 1 } else { tick_ms }
+    let total: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
+    let elapsed: u64 = 0
+    while elapsed <= duration_ms {
+        let part: WorkReport = q.work_with(saturating_add(start_ms, elapsed), handler)
+        total.processed += part.processed
+        total.succeeded += part.succeeded
+        total.released += part.released
+        total.failed += part.failed
+        if duration_ms - elapsed < step { elapsed = duration_ms + 1 } else { elapsed += step }
+    }
+    total
+}
+
+/// Runs [[Queue.work]] repeatedly as a background worker loop using the stored handler.
 pub fn Queue.work_loop<J: std.Storable + std.Clone>(mut q: Queue<J>, config: WorkerConfig) -> WorkReport needs { std.sys.Clock } {
     let total: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
     let iterations: u64 = 0
@@ -375,9 +487,43 @@ pub fn Queue.work_loop<J: std.Storable + std.Clone>(mut q: Queue<J>, config: Wor
     total
 }
 
+/// Runs [[Queue.work_with]] repeatedly as a background worker loop. With defaults
+/// (`sleep_ms = 500`, `max_iterations = 0`, `duration_ms = 0`, `stop_when_empty = false`) it runs
+/// until the process is terminated; cap iterations or duration for bounded workers/tests. The
+/// inline handler may use services required by the caller (for example `needs { Log, Mail }`).
+pub fn Queue.work_loop_with<J: std.Storable + std.Clone>(
+    mut q: Queue<J>,
+    config: WorkerConfig,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport needs { std.sys.Clock } {
+    let total: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
+    let iterations: u64 = 0
+    let started: u64 = worker_now_ms()
+    loop {
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        let part: WorkReport = q.work_with(worker_now_ms(), handler)
+        total = total.merge(part)
+        iterations += 1
+        if config.stop_when_empty && part.processed == 0 { break }
+        if config.duration_ms > 0 && worker_now_ms() >= started && worker_now_ms() - started >= config.duration_ms { break }
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        if config.sleep_ms > 0 { worker_sleep_ms(config.sleep_ms) }
+    }
+    total
+}
+
 /// Alias for [[Queue.work_loop]].
 pub fn Queue.daemon<J: std.Storable + std.Clone>(mut q: Queue<J>, config: WorkerConfig) -> WorkReport needs { std.sys.Clock } {
     Queue.work_loop(mut q, config)
+}
+
+/// Alias for [[Queue.work_loop_with]].
+pub fn Queue.daemon_with<J: std.Storable + std.Clone>(
+    mut q: Queue<J>,
+    config: WorkerConfig,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport needs { std.sys.Clock } {
+    Queue.work_loop_with(mut q, config, handler)
 }
 
 /// Database job table migration (reserved version `900003`). `DatabaseQueue.new` applies it at
@@ -431,17 +577,26 @@ priv fn db_queue_repo() -> SqlRepository<DatabaseQueueJob> {
 /// SQL-backed generic job queue using the `queue_jobs` table. Jobs are JSON-encoded, so `J` must
 /// derive `std.Json`; handler, retry/backoff semantics, and `WorkReport` match [[Queue]].
 pub struct DatabaseQueue<J: std.Storable + std.Clone + Discard + std.Json> {
-    pub handler: fn(J, u64) -> JobResult,
+    pub handler: Option<fn(J, u64) -> JobResult>,
     priv max_attempts: u64 = 3,
     priv backoff_ms: u64 = 1000,
     priv backoff_exponential: bool = false,
 }
 
+/// Creates a database queue with a stored pure `fn` handler (applies `queue_migrations()`).
 pub fn DatabaseQueue.new<J: std.Storable + std.Clone + std.Json>(
     handler: fn(J, u64) -> JobResult,
 ) -> DatabaseQueue<J> needs { sql.Db } fails { sql.Error } {
     let _ = Migrator.up(queue_migrations())?
-    DatabaseQueue { handler, max_attempts: 3, backoff_ms: 1000, backoff_exponential: false }
+    DatabaseQueue { handler: .Some(handler), max_attempts: 3, backoff_ms: 1000, backoff_exponential: false }
+}
+
+/// Creates an unbound database queue (applies `queue_migrations()`) without a stored handler.
+/// Pass an effect-capable handler inline to [[DatabaseQueue.work_with]] or
+/// [[DatabaseQueue.work_loop_with]]; the handler may use `Log`, `Mail`, `sql.Db`, etc.
+pub fn DatabaseQueue.open<J: std.Storable + std.Clone + std.Json>() -> DatabaseQueue<J> needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(queue_migrations())?
+    DatabaseQueue { handler: .None, max_attempts: 3, backoff_ms: 1000, backoff_exponential: false }
 }
 
 pub fn DatabaseQueue.set_max_attempts<J: std.Storable + std.Clone + std.Json>(mut q: DatabaseQueue<J>, attempts: u64) {
@@ -569,7 +724,13 @@ pub fn DatabaseQueue.failed<J: std.Storable + std.Clone + std.Json>(_q: Database
     out
 }
 
+/// Runs due database jobs through the stored handler (see [[DatabaseQueue.new]]). Queues created
+/// with [[DatabaseQueue.open]] have no stored handler; use [[DatabaseQueue.work_with]].
 pub fn DatabaseQueue.work<J: std.Storable + std.Clone + std.Json>(q: DatabaseQueue<J>, now_ms: u64) -> WorkReport needs { sql.Db } fails { sql.Error } {
+    let handler: fn(J, u64) -> JobResult = match q.handler {
+        .Some(stored) => stored,
+        .None => return WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 },
+    }
     let rows: Vec<DatabaseQueueJob> = QueryBuilder.table("queue_jobs")
         .select(["id", "job_json", "attempts", "available_at_ms", "status", "error", "priority", "unique_key"])
         .where_eq("status", sql.text("pending"))
@@ -578,7 +739,59 @@ pub fn DatabaseQueue.work<J: std.Storable + std.Clone + std.Json>(q: DatabaseQue
         .order_by_asc("id")
         .get<DatabaseQueueJob>()?
     let report: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
-    let handler: fn(J, u64) -> JobResult = q.handler
+    for row in rows {
+        let job: J = decode_db_queue_job(row.job_json.clone())?
+        let attempt: u64 = row.attempts.to_u64() + 1
+        let outcome: JobResult = handler(job.clone(), attempt).clone()
+        report.processed += 1
+        match outcome {
+            .Done => {
+                report.succeeded += 1
+                let _ = SqlRepository.delete(db_queue_repo(), row.id)?
+            },
+            .Retry(reason) => {
+                if attempt >= q.max_attempts {
+                    report.failed += 1
+                    let _ = sql.exec(
+                        "UPDATE queue_jobs SET attempts = ?, status = ?, error = ? WHERE id = ?",
+                        [sql.int(attempt.to_i64()), sql.text("failed"), sql.text(reason), sql.int(row.id)],
+                    )?
+                } else {
+                    report.released += 1
+                    let available: u64 = saturating_add(now_ms, retry_delay_ms(q.backoff_ms, attempt, q.backoff_exponential))
+                    let _ = sql.exec(
+                        "UPDATE queue_jobs SET attempts = ?, available_at_ms = ? WHERE id = ?",
+                        [sql.int(attempt.to_i64()), sql.int(queue_sql_i64(available)), sql.int(row.id)],
+                    )?
+                }
+            },
+            .Fail(reason) => {
+                report.failed += 1
+                let _ = sql.exec(
+                    "UPDATE queue_jobs SET attempts = ?, status = ?, error = ? WHERE id = ?",
+                    [sql.int(attempt.to_i64()), sql.text("failed"), sql.text(reason), sql.int(row.id)],
+                )?
+            },
+        }
+    }
+    report
+}
+
+/// Runs due database jobs once using `handler(job, attempt)`. The inline handler may use services
+/// required by the caller (for example `needs { Log, Mail }`).
+pub fn DatabaseQueue.work_with<J: std.Storable + std.Clone + std.Json>(
+    q: DatabaseQueue<J>,
+    now_ms: u64,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport needs { sql.Db } fails { sql.Error } {
+    let rows: Vec<DatabaseQueueJob> = QueryBuilder.table("queue_jobs")
+        .select(["id", "job_json", "attempts", "available_at_ms", "status", "error", "priority", "unique_key"])
+        .where_eq("status", sql.text("pending"))
+        .where_lte("available_at_ms", sql.int(queue_sql_i64(now_ms)))
+        .order_by_desc("priority")
+        .order_by_asc("id")
+        .get<DatabaseQueueJob>()?
+    let report: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
     for row in rows {
         let job: J = decode_db_queue_job(row.job_json.clone())?
         let attempt: u64 = row.attempts.to_u64() + 1
@@ -638,12 +851,44 @@ pub fn DatabaseQueue.work_loop<J: std.Storable + std.Clone + std.Json>(
     total
 }
 
+/// Runs [[DatabaseQueue.work_with]] repeatedly as a background worker loop with an inline handler
+/// that may use services required by the caller (`Log`, `Mail`, `sql.Db`, ...).
+pub fn DatabaseQueue.work_loop_with<J: std.Storable + std.Clone + std.Json>(
+    q: DatabaseQueue<J>,
+    config: WorkerConfig,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let total: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
+    let iterations: u64 = 0
+    let started: u64 = worker_now_ms()
+    loop {
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        let part: WorkReport = q.work_with(worker_now_ms(), handler)?
+        total = total.merge(part)
+        iterations += 1
+        if config.stop_when_empty && part.processed == 0 { break }
+        if config.duration_ms > 0 && worker_now_ms() >= started && worker_now_ms() - started >= config.duration_ms { break }
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        if config.sleep_ms > 0 { worker_sleep_ms(config.sleep_ms) }
+    }
+    total
+}
+
 /// Alias for [[DatabaseQueue.work_loop]].
 pub fn DatabaseQueue.daemon<J: std.Storable + std.Clone + std.Json>(
     q: DatabaseQueue<J>,
     config: WorkerConfig,
 ) -> WorkReport needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     DatabaseQueue.work_loop(q, config)?
+}
+
+/// Alias for [[DatabaseQueue.work_loop_with]].
+pub fn DatabaseQueue.daemon_with<J: std.Storable + std.Clone + std.Json>(
+    q: DatabaseQueue<J>,
+    config: WorkerConfig,
+    handler: (J, u64) -> JobResult,
+) -> WorkReport needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    DatabaseQueue.work_loop_with(q, config, handler)?
 }
 
 pub fn DatabaseQueue.retry_failed<J: std.Storable + std.Clone + std.Json>(_q: DatabaseQueue<J>, now_ms: u64) -> u64 needs { sql.Db } fails { sql.Error } {

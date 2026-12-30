@@ -15,9 +15,9 @@ Spanish versions live under `/docs/es/demo/{mail,event,queued-mail,notification}
 
 - Routes: `/docs/demo/{kind}` and `/docs/es/demo/{kind}` (GET renders the page, POST runs the action) point at `ACTION_DEMO` in `app/Http/Actions.blood` and are registered only when `docs_enabled` is true.
 - Controller: `app/Http/Controllers/DemoController.blood` validates input with `FormRequest`, builds `DemoEventJob`, `DemoMailJob`, and `DemoNotificationJob` JSON values for `DatabaseQueue`, and logs each action with `laravel.Log.info`.
-- Queue handling: `DatabaseQueue` persists jobs in `queue_jobs` with three attempts and a 1s backoff. The demo drains due jobs inline right after dispatch so the result is immediately visible; production applications run `work_loop`/`daemon` under a supervisor instead.
+- Queue handling: `DatabaseQueue.open()` persists jobs in `queue_jobs` with three attempts and a 1s backoff. The demo drains due jobs inline with `work_with(now, handler)` so the queue job handlers themselves use `Log`, `Mail`, and `sql.Db` and the result is immediately visible; production applications run `work_loop_with`/`daemon_with` under a supervisor instead.
 - Configuration: `AppSettings` in `config/app.blood` now exposes the `MAIL_*` values read from `.env` so the demo pages can display them without exposing `MAIL_PASSWORD`.
 
-> **Production note:** `Mail.send` ignores SMTP failures by design. The demo uses `Mail.try_send` so it can report delivery errors in the flash message and log while still completing the action. Use `Mail.try_send` in your own code too when you need to react to SMTP failures.
+> **Production note:** `Mail.send` ignores SMTP failures by design. The demo handlers use `Mail.try_send` so they can log delivery errors and return `.Fail(...)` for queued mail when SMTP delivery fails. Use `Mail.try_send` in your own code too when you need to react to SMTP failures.
 
 Next: [Chapter 10 — Services, cache, queue, mail, events, and logging](10-services-cache-queue-mail-events-log.md).

@@ -19,6 +19,11 @@ priv fn qjob(label: str, succeed_on: u64) -> QueueJob {
     QueueJob { label: label.clone(), succeed_on }
 }
 
+priv fn queue_effect_handler(job: QueueJob, _attempt: u64) -> JobResult needs { Log } {
+    Log.info("effect ${job.label}")
+    .Done
+}
+
 test "queue dispatches and completes a job in one tick" {
     let q: Queue<QueueJob> = Queue.new(queue_handler)
     let id: u64 = q.dispatch(qjob("ok", 1), 0)
@@ -112,4 +117,37 @@ test "queue worker helpers drain due jobs and advance simulated time through bac
     q.later(qjob("ok", 1), 10, 0)
     assert q.work_until_empty(0).processed == 0
     q.clear()
+}
+
+
+test "queue open and work_with run handlers that use services" {
+    provide { std.sys.Clock.Fixed, Log.Memory } {
+        Log.clear()
+        let q: Queue<QueueJob> = Queue.open()
+        q.dispatch(qjob("log-me", 1), 0)
+        let report: WorkReport = q.work_with(0, queue_effect_handler)
+        assert report.processed == 1 && report.succeeded == 1
+        let entries: Vec<LogRecord> = Log.entries()
+        assert entries.len() == 1 && entries[0].level == "info" && entries[0].message == "effect log-me"
+        assert q.work(0).processed == 0
+
+        Log.clear()
+        let looped_q: Queue<QueueJob> = Queue.open()
+        looped_q.dispatch(qjob("loop", 1), 0)
+        let looped: WorkReport = looped_q.work_loop_with(WorkerConfig { sleep_ms: 0, stop_when_empty: true }, queue_effect_handler)
+        assert looped.processed == 1 && looped.succeeded == 1
+        assert Log.entries()[0].message == "effect loop"
+
+        Log.clear()
+        let inline_q: Queue<QueueJob> = Queue.open()
+        inline_q.dispatch(qjob("inline", 2), 0)
+        let first: WorkReport = inline_q.work_until_empty_with(0, { job, attempt =>
+            Log.info("closure ${job.label} attempt $attempt")
+            if attempt >= job.succeed_on { .Done } else { .Retry("later") }
+        })
+        assert first.processed == 1 && first.released == 1 && Log.entries()[0].message == "closure inline attempt 1"
+        let second: WorkReport = inline_q.work_for_with(0, 1_000, 500, queue_effect_handler)
+        assert second.processed == 1 && second.succeeded == 1
+        assert Log.entries()[1].message == "effect inline"
+    }
 }

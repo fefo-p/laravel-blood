@@ -155,7 +155,7 @@ Both `Queue` and `DatabaseQueue` now support:
 - **Unique jobs:** `dispatch_unique(job, key, now_ms)` returns `None` while a pending job with the same key exists; the key is released when the job finishes/fails/clears.
 - **Batches:** `dispatch_batch(jobs, now_ms)` returns the ids in order.
 
-`DatabaseQueue` stores `priority` and `unique_key` via migration `900007`, which is applied automatically by `DatabaseQueue.new`.
+`DatabaseQueue` stores `priority` and `unique_key` via migration `900007`, which is applied automatically by `DatabaseQueue.new` and `DatabaseQueue.open`.
 
 ### Worker loops and daemons
 
@@ -163,12 +163,13 @@ Both `Queue` and `DatabaseQueue` now support:
 
 ```blood
 let worker: WorkerConfig = WorkerConfig { sleep_ms: 500 }
-let report: WorkReport = queue.work_loop(worker)          // DatabaseQueue/RedisQueue/SqsQueue/Queue
-// alias: queue.daemon(worker)
+let report: WorkReport = queue.work_loop(worker)          // stored pure handler: DatabaseQueue/RedisQueue/SqsQueue/Queue
+let effect_report: WorkReport = queue.work_loop_with(worker, handle_job)  // handler needs { Log, Mail, ... }
+// aliases: queue.daemon(worker), queue.daemon_with(worker, handle_job)
 // tests: WorkerConfig { sleep_ms: 0, stop_when_empty: true } or max_iterations/duration_ms
 ```
 
-`Queue.work_loop`/`Queue.daemon` (memory), `DatabaseQueue.work_loop`/`daemon`, `RedisQueue.work_loop`/`daemon`, and `SqsQueue.work_loop`/`daemon` accumulate each tick's `WorkReport` with `WorkReport.merge`. `std.sys.Clock` drives `worker_now_ms()`/`worker_sleep_ms()`; in production use one process per loop and let a supervisor restart it.
+`Queue.work_loop`/`Queue.daemon` (memory), `DatabaseQueue.work_loop`/`daemon`, `RedisQueue.work_loop`/`daemon`, and `SqsQueue.work_loop`/`daemon` accumulate each tick's `WorkReport` with `WorkReport.merge`; the `*_with` variants accept a named function or inline closure that may use services (`Log`, `Mail`, `sql.Db`, ...) supplied by the caller. `std.sys.Clock` drives `worker_now_ms()`/`worker_sleep_ms()`; in production use one process per loop and let a supervisor restart it.
 
 ## Cache upgrades
 
@@ -309,7 +310,9 @@ provide {
 ```blood
 let redis: RedisConfig = RedisConfig.from_config(config).with_password("default", "secret")
 provide { std.sys.Host, crypto.Unaudited, tls.Unaudited, CacheStore.Redis(redis.clone()), Sessions.Redis(redis.clone()) } { ... }
-let queue: RedisQueue<Job> = RedisQueue.new(redis, "jobs", handle_job)
+let queue: RedisQueue<Job> = RedisQueue.open(redis, "jobs")
+// dispatch jobs, then drain with an effect-capable handler:
+let _: WorkReport = queue.work_with(now_ms, handle_job)?
 ```
 
 `CacheStore.Redis` implements `SET`/`GET`/`DEL`/`INCRBY`/`DBSIZE` and keeps the service's advanced methods (`remember`, locks, tags). `Sessions.Redis` stores sessions at `laravel_session:<id>` with a TTL and optional encryption. `RedisQueue<J>` persists JSON envelopes in `<prefix>:jobs`/`:failed` lists and provides `dispatch`, `later`, `dispatch_priority`, `dispatch_unique`, `work`, `pending`, `failed`, `retry_failed`, and `clear`.

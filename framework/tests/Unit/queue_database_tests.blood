@@ -16,6 +16,14 @@ priv fn db_job(label: str, succeed_on: u64) -> DbQueueJob {
     DbQueueJob { label: label.clone(), succeed_on }
 }
 
+priv fn db_queue_effect_handler(job: DbQueueJob, _attempt: u64) -> JobResult needs { Log, Mail } {
+    Log.info("db effect ${job.label}")
+    if job.label == "mail" {
+        Mail.send(MailMessage.new("app@example.test", "ada@example.test", "Queued job").text("body from job"))
+    }
+    .Done
+}
+
 test "database queue persists jobs, retries with backoff, and tracks failures" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let q: DatabaseQueue<DbQueueJob> = DatabaseQueue.new(db_queue_handler)?
@@ -56,5 +64,27 @@ test "database queue persists jobs, retries with backoff, and tracks failures" {
         assert retried.failed == 1
         reopened.clear()?
         assert reopened.pending()? == 0 && reopened.failed_count()? == 0
+    }
+}
+
+
+test "database queue open and work_with run handlers that use services" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Log.Memory, Mail.Memory } {
+        Log.clear()
+        Mail.clear()
+        let q: DatabaseQueue<DbQueueJob> = DatabaseQueue.open()?
+        q.dispatch(db_job("mail", 1), 0)?
+        let report: WorkReport = q.work_with(0, db_queue_effect_handler)?
+        assert report.processed == 1 && report.succeeded == 1
+        assert Log.entries()[0].message == "db effect mail"
+        assert Mail.len() == 1 && (Mail.last() ?? MailMessage.new("", "", "")).subject == "Queued job"
+        assert q.work(0)?.processed == 0
+
+        Log.clear()
+        q.dispatch(db_job("loop", 1), 0)?
+        let looped: WorkReport = q.work_loop_with(WorkerConfig { sleep_ms: 0, max_iterations: 1 }, db_queue_effect_handler)?
+        assert looped.processed == 1 && looped.succeeded == 1
+        assert Log.entries()[0].message == "db effect loop"
+        assert Mail.len() == 1
     }
 }
