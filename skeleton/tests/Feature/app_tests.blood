@@ -93,6 +93,12 @@ test "home, health, API health, and compiled CSS respond" {
         assert home.has_header_value("X-Content-Type-Options", "nosniff")
         assert home.has_header_value("Referrer-Policy", "strict-origin-when-cross-origin")
         assert home.has_header_value("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+        let csp: str = home.header("Content-Security-Policy") ?? ""
+        assert csp.contains("default-src 'self'")
+        assert csp.contains("script-src 'self' 'sha256-")
+        assert csp.contains("object-src 'none'")
+        assert csp.contains("frame-ancestors 'none'")
+        assert home.has_header_value("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         assert home.has_header_value("Cache-Control", "no-store")
         assert home.cookie("laravel_session") is .Some(_)
         assert !(home.header("set-cookie") ?? "").contains("Secure")
@@ -216,6 +222,8 @@ test "home, health, API health, and compiled CSS respond" {
         assert missing_page.has_header_value("X-Content-Type-Options", "nosniff")
         assert missing_page.has_header_value("X-Frame-Options", "DENY")
         assert missing_page.has_header_value("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+        assert missing_page.has_header_value("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        assert (missing_page.header("Content-Security-Policy") ?? "").contains("default-src 'self'")
         let wrong_method: laravel.TestResponse = client.request(
             application,
             laravel.Request.post("/api/health"),
@@ -335,7 +343,7 @@ test "starter boot encrypts database session payloads" {
             app_env: "production",
             app_key: "base64:MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY=",
         }
-        app.boot_app(settings.clone())?
+        app.boot_app(settings)?
         let now: u64 = app.now_ms()
         let session: laravel.Session = laravel.Sessions.begin(laravel.Request.get("/"), now)?
         session.put("auth.id", "1")
@@ -343,11 +351,11 @@ test "starter boot encrypts database session payloads" {
         let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
         let values: str = sql.scalar<str>(
             "SELECT values_json FROM sessions WHERE session_id = ? LIMIT 1",
-            [sql.text(cookie.value.clone())],
+            [sql.text(cookie.value)],
         )?
         let flash: str = sql.scalar<str>(
             "SELECT flash_json FROM sessions WHERE session_id = ? LIMIT 1",
-            [sql.text(cookie.value.clone())],
+            [sql.text(cookie.value)],
         )?
         assert values.starts_with("v1.")
         assert flash.starts_with("v1.")

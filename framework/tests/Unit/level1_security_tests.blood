@@ -62,6 +62,38 @@ test "rate limiter counts fixed windows, denies excess, and resets" {
     }
 }
 
+test "configured security headers add CSP hashes/nonces and HSTS" {
+    let cfg: SecurityHeadersConfig = SecurityHeadersConfig.production()
+        .with_script_hash("alert(1)")
+        .with_script_nonce("abc123")
+    let res: Response = apply_security_headers_configured(
+        Response.html(200, "<p>ok</p>").with_header("X-Frame-Options", "SAMEORIGIN"),
+        cfg,
+    )
+    let csp: str = res.header("Content-Security-Policy") ?? ""
+    assert csp.contains("default-src 'self'")
+    assert csp.contains("script-src 'self' 'sha256-")
+    assert csp.contains("'nonce-abc123'")
+    assert csp.contains("object-src 'none'")
+    assert csp.contains("frame-ancestors 'none'")
+    assert res.header("Strict-Transport-Security") == .Some("max-age=31536000; includeSubDomains")
+    assert res.header("X-Frame-Options") == .Some("SAMEORIGIN")
+    assert res.header("Cache-Control") == .Some("no-store")
+
+    let custom: SecurityHeadersConfig = SecurityHeadersConfig.production()
+        .with_csp("default-src 'none'")
+        .with_hsts("")
+    let custom_res: Response = apply_security_headers_configured(Response.text(200, "ok"), custom)
+    assert custom_res.header("Content-Security-Policy") == .Some("default-src 'none'")
+    assert custom_res.header("Strict-Transport-Security") is .None
+    let report_only: Response = apply_security_headers_configured(
+        Response.text(200, "ok"),
+        SecurityHeadersConfig { report_only: true },
+    )
+    assert report_only.header("Content-Security-Policy") is .None
+    assert report_only.header("Content-Security-Policy-Report-Only") is .Some(_)
+}
+
 test "cache-backed rate limiter shares fixed windows and resets" {
     provide { CacheStore.Memory, RateLimiter.Cache } {
         let first: RateLimitResult = RateLimiter.hit("cache-api", 2, 1_000, 100)

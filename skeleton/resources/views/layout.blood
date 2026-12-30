@@ -1,29 +1,17 @@
 namespace laravel
 
-pub fn layout_template() -> str {
-    r#"<!doctype html>
-<html lang="en" class="scroll-smooth">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ section.title }} · {{ app_name }}</title>
-  <link rel="stylesheet" href="{{ css_url }}">
-  <script>
+/// Exact inline theme bootstrap script body (including surrounding whitespace) so the starter
+/// CSP script hash matches the rendered `<script>` element.
+pub const LAYOUT_SCRIPT_THEME_INIT: str = r#"
     (function () {
       var stored = localStorage.getItem('theme');
       var dark = stored ? stored === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
       if (dark) document.documentElement.classList.add('dark');
     })();
-  </script>
-</head>
-<body class="min-h-screen bg-slate-50 text-slate-900 antialiased selection:bg-indigo-200 dark:bg-slate-950 dark:text-slate-100">
-  {{> header }}
-  <main class="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6">
-    {{#if flash}}<div class="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200">{{ flash }}</div>{{/if}}
-    {{{ content }}}
-  </main>
-  {{> footer }}
-  <script>
+  "#
+
+/// Exact inline theme-toggle script body (including surrounding whitespace) for CSP hashing.
+pub const LAYOUT_SCRIPT_THEME_TOGGLE: str = r#"
     (function () {
       var btn = document.getElementById('theme-toggle');
       if (!btn) return;
@@ -32,9 +20,35 @@ pub fn layout_template() -> str {
         localStorage.setItem('theme', dark ? 'dark' : 'light');
       });
     })();
-  </script>
+  "#
+
+/// Inline script bodies rendered by [[layout_template]], for building `script-src` hashes/nonces.
+pub fn layout_script_bodies() -> Vec<str> {
+    [LAYOUT_SCRIPT_THEME_INIT.clone(), LAYOUT_SCRIPT_THEME_TOGGLE.clone()]
+}
+
+pub fn layout_template() -> str {
+    let template: str = r#"<!doctype html>
+<html lang="en" class="scroll-smooth">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ section.title }} · {{ app_name }}</title>
+  <link rel="stylesheet" href="{{ css_url }}">
+  <script>__LAYOUT_SCRIPT_THEME_INIT__</script>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-900 antialiased selection:bg-indigo-200 dark:bg-slate-950 dark:text-slate-100">
+  {{> header }}
+  <main class="mx-auto w-full max-w-5xl px-4 py-10 sm:px-6">
+    {{#if flash}}<div class="mb-6 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-200">{{ flash }}</div>{{/if}}
+    {{{ content }}}
+  </main>
+  {{> footer }}
+  <script>__LAYOUT_SCRIPT_THEME_TOGGLE__</script>
 </body>
 </html>"#
+    template.replace("__LAYOUT_SCRIPT_THEME_INIT__", LAYOUT_SCRIPT_THEME_INIT)
+        .replace("__LAYOUT_SCRIPT_THEME_TOGGLE__", LAYOUT_SCRIPT_THEME_TOGGLE)
 }
 
 pub struct ShellPage {

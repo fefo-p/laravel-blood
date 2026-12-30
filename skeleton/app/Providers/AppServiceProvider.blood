@@ -13,4 +13,9 @@ pub fn register_middleware(mut app: laravel.Application<()>, settings: AppSettin
         secret: settings.app_key.clone(),
         session_cookie: settings.session_cookie.clone(),
     }))
+    let security: laravel.SecurityHeadersConfig = laravel.SecurityHeadersConfig.production()
+    for script in laravel.layout_script_bodies() {
+        security = security.with_script_hash(script)
+    }
+    app.middleware(laravel.Middleware.SecurityHeadersConfigured(security))
 }

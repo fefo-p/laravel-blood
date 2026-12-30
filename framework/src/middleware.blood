@@ -28,6 +28,7 @@ pub fn CorsConfig.origins(origins: Vec<str>) -> CorsConfig {
 pub enum Middleware {
     Cors(CorsConfig),
     SecurityHeaders,
+    SecurityHeadersConfigured(SecurityHeadersConfig),
     Csrf(CsrfConfig),
     Throttle(ThrottleConfig),
     Compress(CompressConfig),
@@ -41,6 +42,71 @@ pub enum Middleware {
 /// Header name used by [[Middleware.RequestId]].
 pub struct RequestIdConfig {
     pub header: str = "X-Request-Id",
+}
+
+/// Configurable Content-Security-Policy and Strict-Transport-Security headers layered on top of
+/// the baseline security headers. The defaults form a strict same-origin policy with no
+/// `unsafe-inline`; use [[SecurityHeadersConfig.with_script_hash]] or
+/// [[SecurityHeadersConfig.with_script_nonce]] for inline scripts, or
+/// [[SecurityHeadersConfig.with_csp]] to replace the full policy. HSTS is sent by default and is
+/// ignored by browsers over plain HTTP; clear `hsts` with `.with_hsts("")` if desired.
+pub struct SecurityHeadersConfig {
+    pub default_src: str = "'self'",
+    pub script_src: str = "'self'",
+    pub style_src: str = "'self'",
+    pub img_src: str = "'self' data:",
+    pub font_src: str = "'self'",
+    pub connect_src: str = "'self'",
+    pub object_src: str = "'none'",
+    pub base_uri: str = "'self'",
+    pub frame_ancestors: str = "'none'",
+    pub form_action: str = "'self'",
+    pub hsts: str = "max-age=31536000; includeSubDomains",
+    pub content_security_policy: str = "",
+    pub report_only: bool = false,
+}
+
+/// Safe production defaults: strict CSP plus one-year HSTS with subdomains.
+pub fn SecurityHeadersConfig.production() -> SecurityHeadersConfig {
+    SecurityHeadersConfig {}
+}
+
+/// Builds the effective Content-Security-Policy value (custom override when set).
+pub fn SecurityHeadersConfig.csp_policy(c: SecurityHeadersConfig) -> str {
+    if c.content_security_policy.len() > 0 {
+        return mail_header_safe(c.content_security_policy)
+    }
+    "default-src ${c.default_src}; script-src ${c.script_src}; style-src ${c.style_src}; img-src ${c.img_src}; font-src ${c.font_src}; connect-src ${c.connect_src}; object-src ${c.object_src}; base-uri ${c.base_uri}; frame-ancestors ${c.frame_ancestors}; form-action ${c.form_action}"
+}
+
+/// Replaces the full Content-Security-Policy string.
+pub fn SecurityHeadersConfig.with_csp(move c: SecurityHeadersConfig, policy: str) -> SecurityHeadersConfig {
+    c.content_security_policy = policy.clone()
+    c
+}
+
+/// Sets the HSTS header value (`""` disables it).
+pub fn SecurityHeadersConfig.with_hsts(move c: SecurityHeadersConfig, hsts: str) -> SecurityHeadersConfig {
+    c.hsts = hsts.clone()
+    c
+}
+
+/// Appends one `script-src` source, for example `'self'` or `'nonce-...'`.
+pub fn SecurityHeadersConfig.with_script_source(move c: SecurityHeadersConfig, source: str) -> SecurityHeadersConfig {
+    c.script_src = "${c.script_src} $source"
+    c
+}
+
+/// Adds a nonce source to `script-src`.
+pub fn SecurityHeadersConfig.with_script_nonce(move c: SecurityHeadersConfig, nonce: str) -> SecurityHeadersConfig {
+    c.with_script_source("'nonce-$nonce'")
+}
+
+/// Adds a `'sha256-...'` hash source for an inline script body to `script-src`.
+pub fn SecurityHeadersConfig.with_script_hash(move c: SecurityHeadersConfig, content: str) -> SecurityHeadersConfig {
+    let digest: [u8; 32] = std.crypto.sha256(std.bytes.of_str(content))
+    let encoded: str = std.enc.base64_str(digest, .Standard)
+    c.with_script_source("'sha256-$encoded'")
 }
 
 /// Maintenance-mode gate: when `enabled`, every request except `allow_paths` gets a `503` with
@@ -85,6 +151,7 @@ pub fn middleware_before(mw: Middleware, req: Request) -> Option<Response> needs
 pub fn middleware_after(mw: Middleware, req: Request, move res: Response) -> Response {
     if mw is .Cors(cfg) { return apply_cors(req, move res, cfg) }
     if mw is .SecurityHeaders { return apply_security_headers(move res) }
+    if mw is .SecurityHeadersConfigured(cfg) { return apply_security_headers_configured(move res, cfg) }
     if mw is .Compress(cfg) { return compress_response(req, move res, cfg) }
     if mw is .Etag { return res.conditional(req) }
     if mw is .RequestId(cfg) {
@@ -190,6 +257,27 @@ pub fn apply_security_headers(move res: Response) -> Response {
         "camera=(), microphone=(), geolocation=(), payment=()",
     )
     no_store_html(move out)
+}
+
+/// Applies baseline security headers plus configured CSP (or CSP report-only) and HSTS headers.
+pub fn apply_security_headers_configured(move res: Response, cfg: SecurityHeadersConfig) -> Response {
+    let out: Response = apply_security_headers(move res)
+    let policy: str = cfg.csp_policy()
+    let out: Response = if policy.len() > 0 {
+        let header: str = if cfg.report_only {
+            "Content-Security-Policy-Report-Only"
+        } else {
+            "Content-Security-Policy"
+        }
+        with_header_if_missing(move out, header, policy)
+    } else {
+        out
+    }
+    if cfg.hsts.len() > 0 {
+        with_header_if_missing(move out, "Strict-Transport-Security", mail_header_safe(cfg.hsts))
+    } else {
+        out
+    }
 }
 
 priv fn no_store_html(move res: Response) -> Response {
