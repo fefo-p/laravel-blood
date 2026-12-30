@@ -146,6 +146,19 @@ Both `Queue` and `DatabaseQueue` now support:
 
 `DatabaseQueue` stores `priority` and `unique_key` via migration `900007`, which is applied automatically by `DatabaseQueue.new`.
 
+### Worker loops and daemons
+
+`WorkerConfig { sleep_ms, max_iterations, duration_ms, stop_when_empty }` configures worker loops; with defaults (`sleep_ms = 500`, zero limits, `stop_when_empty = false`) the loop runs until the process stops, suitable for systemd/supervisor or a `blood run` command:
+
+```blood
+let worker: WorkerConfig = WorkerConfig { sleep_ms: 500 }
+let report: WorkReport = queue.work_loop(worker)          // DatabaseQueue/RedisQueue/SqsQueue/Queue
+// alias: queue.daemon(worker)
+// tests: WorkerConfig { sleep_ms: 0, stop_when_empty: true } or max_iterations/duration_ms
+```
+
+`Queue.work_loop`/`Queue.daemon` (memory), `DatabaseQueue.work_loop`/`daemon`, `RedisQueue.work_loop`/`daemon`, and `SqsQueue.work_loop`/`daemon` accumulate each tick's `WorkReport` with `WorkReport.merge`. `std.sys.Clock` drives `worker_now_ms()`/`worker_sleep_ms()`; in production use one process per loop and let a supervisor restart it.
+
 ## Cache upgrades
 
 New `CacheStore` service methods (available on `CacheStore.Memory` and `CacheStore.Database`):
@@ -173,6 +186,25 @@ let rows: Vec<User> = QueryBuilder.table("users")
 
 QueryBuilder.table("users").where_exists(QueryBuilder.table("posts").select(["posts.id"]).where_eq("user_id", sql.int(1)))
 QueryBuilder.table("users").where_not_exists(subquery)
+// Correlated column-to-column predicates inside the subquery:
+QueryBuilder.table("users").where_exists(
+    QueryBuilder.table("posts")
+        .where_column_eq("posts.user_id", "users.id")
+        .where_eq("published", sql.bool(true)),
+)
+QueryBuilder.table("users").where_exists(
+    QueryBuilder.table("posts").where_column_gt("posts.views", "users.min_views"),
+)
+let in_sub: Vec<User> = QueryBuilder.table("users")
+    .where_in_subquery(
+        "id",
+        QueryBuilder.table("posts")
+            .select(["posts.user_id"])
+            .where_column_eq("posts.user_id", "users.id"),
+    )
+    .get()?
+// Also: where_column, where_column_ne/gt/gte/lt/lte, or_where_column_eq/ne,
+// and the WhereBuilder equivalents inside where_any/where_all.
 QueryBuilder.table("users").where_not_in_subquery("id", subquery)
 
 // dialect-aware search: SQLite LIKE across columns, PostgreSQL to_tsvector/plainto_tsquery,
@@ -185,7 +217,7 @@ let matches: Vec<Post> = QueryBuilder.table("posts")
 let delivered: u64 = QueryBuilder.table("posts").order_by_asc("id").chunk<Post>(100, { batch => true })?
 ```
 
-CTEs render before `SELECT`/`count`/`exists` with their parameters first; subqueries are validated and bound in order.
+CTEs render before `SELECT`/`count`/`exists` with their parameters first; subqueries are validated and bound in order. Correlated predicates compare two quoted columns (`"posts"."user_id" = "users"."id"`); bsqlite 0.0.27 executes equality correlations in `EXISTS`/`IN`, while correlated `<`/`>`/`<=`/`>=` comparisons compile for every dialect and execute on PostgreSQL/MySQL (a known bsqlite limitation).
 
 ## Route model binding
 
@@ -301,6 +333,37 @@ provide { Broadcast.Memory } {
 
 `WebSocket` validates upgrade requests (`is_upgrade`, `handshake_response` with `101` and `Sec-WebSocket-Accept`, `upgrade_response` with `426`/`400`), encodes RFC 6455 frames (`text_frame`, `client_text_frame`, `binary_frame`, `ping_frame`, `pong_frame`, `close_frame`, `encode_frame`, `encode_client_frame`), and decodes frames (`decode_frame` -> `WebSocketDecode`). `Broadcast.handle_client` understands JSON `subscribe`, `unsubscribe`, and `publish` commands. The hub opens no sockets: use it from an `http.Exchange`/`StreamApp` upgrade route that pumps `Broadcast.drain` as frames; `WebSocket.broadcast_frames` concatenates several ready-to-write frames.
 
-## Still on the roadmap
+### External Reverb / Pusher server
 
-Subquery joins with correlated column predicates and background queue daemons remain future work; use `Queue.work_for`/`RedisQueue.work`/`SqsQueue.work` or a `blood run` worker command in the meantime.
+To scale WebSocket connections outside the app process, configure `BroadcastConfig` and use the `Broadcast.Reverb` layer (compatible with Laravel Reverb and the Pusher protocol):
+
+```blood
+let broadcast_config: BroadcastConfig = BroadcastConfig.from_config(config)
+    .with_endpoint("reverb.example.test", 443, "https")
+// with BROADCAST_CONNECTION=reverb and REVERB_APP_ID/KEY/SECRET/HOST/PORT/SCHEME in .env:
+provide {
+    std.sys.Host,
+    crypto.Unaudited,
+    tls.Unaudited,
+    http.Client.Host,
+    HttpTransport.Live,
+    Broadcast.Reverb(broadcast_config),
+} {
+    Broadcast.publish("chat", "message", "hello")
+    // or propagate errors: Broadcast.try_publish(...) -> Result<(), BroadcastError>
+}
+let browser_ws: str = BroadcastConfig.websocket_url(broadcast_config) // ws(s)://.../app/<key>?protocol=7...
+let auth: BroadcastAuth = Reverb.channel_auth(broadcast_config, socket_id, "private-chat")
+let presence: BroadcastAuth = Reverb.presence_auth(
+    broadcast_config,
+    socket_id,
+    "presence-room",
+    Reverb.presence_channel_data("42", "{\"name\":\"Ada\"}"),
+) // expose auth/channel_data from /broadcasting/auth
+```
+
+`Reverb.publish_request`/`publish_request_many` build the signed `POST /apps/<app_id>/events` request (`auth_key`, `auth_timestamp`, `auth_version=1.0`, `body_md5`, `auth_signature`), and `Reverb.publish_at` accepts a deterministic timestamp for `HttpTransport.Fake` tests. `BroadcastConfig.from_config` reads `BROADCAST_CONNECTION`, `REVERB_*` (with `PUSHER_*` aliases), `BROADCAST_PATH_PREFIX`, and `BROADCAST_TIMEOUT_MS`; `BroadcastConfig.events_url`/`base_url`/`websocket_url` generate URLs. `Broadcast.Reverb` keeps no local subscriptions: connections, channels, and authorization live in the external server.
+
+## Known limits
+
+`work_loop`/`daemon` loops do not include a process supervisor: run them under systemd/supervisor or a `blood run` command. The local hub opens no sockets itself (it needs an `http.Exchange`/`StreamApp` upgrade route), and on SQLite/bsqlite 0.0.27 `<`/`>` subquery correlations require PostgreSQL/MySQL for live execution.

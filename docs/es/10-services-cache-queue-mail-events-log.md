@@ -60,7 +60,7 @@ pub fn drain(now_ms: u64) -> laravel.WorkReport needs { sql.Db } fails { sql.Err
 - `dispatch(job, now_ms)` se ejecuta de inmediato (disponible ahora); `later(job, delay_ms, now_ms)` programa la ejecución; `pending()`, `failed_count()`, `failed()`, `retry_failed(now_ms)`, `work(now_ms)`, `clear()`.
 - `WorkReport { processed, succeeded, released, failed }`.
 - La `Queue` en memoria tiene la misma semántica de manejador y reintentos, además de `work_until_empty(q, now)` y `work_for(q, start, duration, tick)` para tiempo simulado; las pruebas cubren ambos drivers.
-- Una petición o acción de controlador debería encolar trabajo y dejar que una acción o proceso trabajador explícito lo drene (`queue.work(now_ms)`), o bien proporcionar un bucle trabajador separado. No hay un demonio en segundo plano integrado.
+- Una petición o acción de controlador debería encolar trabajo y dejar que un proceso trabajador lo drene. Usa `queue.work(now_ms)` en bucle o los bucles `Queue.work_loop`/`DatabaseQueue.work_loop`/`RedisQueue.work_loop`/`SqsQueue.work_loop` con `WorkerConfig` (Capítulo 15); ejecútalos como proceso supervisado por systemd/supervisor o `blood run`.
 
 ## Correo
 

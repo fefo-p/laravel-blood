@@ -1,0 +1,207 @@
+namespace laravel
+
+@derive(sql.Row, Eq, Show)
+priv struct ScaleUser {
+    priv id: i64,
+    priv name: str,
+    priv min_views: i64,
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct ScalePost {
+    priv id: i64,
+    priv user_id: i64,
+    priv title: str,
+    priv published: bool,
+    priv views: i64,
+}
+
+priv fn scale_job_handler(job: i64, _attempt: u64) -> JobResult {
+    if job == 0 { .Fail("zero") } else { .Done }
+}
+
+test "query builder compiles and runs correlated column predicates in subqueries" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let _ = Migrator.up([
+            Migration.new(1, "create_scale_users").create_table("users", |mut t: TableBuilder| {
+                t.id()
+                t.string("name", max: 80)
+                t.big_integer("min_views")
+            }),
+            Migration.new(2, "create_scale_posts").create_table("posts", |mut t: TableBuilder| {
+                t.id()
+                t.big_integer("user_id")
+                t.string("title", max: 120)
+                t.boolean("published", default: "false")
+                t.big_integer("views", default: "0")
+            }),
+        ])?
+        let _ = sql.exec("INSERT INTO users (name, min_views) VALUES ('Ada', 5)", [])?
+        let _ = sql.exec("INSERT INTO users (name, min_views) VALUES ('Grace', 5)", [])?
+        let _ = sql.exec("INSERT INTO users (name, min_views) VALUES ('Linus', 20)", [])?
+        let _ = sql.exec("INSERT INTO posts (user_id, title, published, views) VALUES (1, 'Published', true, 10)", [])?
+        let _ = sql.exec("INSERT INTO posts (user_id, title, published, views) VALUES (1, 'Draft', false, 1)", [])?
+        let _ = sql.exec("INSERT INTO posts (user_id, title, published, views) VALUES (2, 'Small', true, 2)", [])?
+
+        let published_by_author: QueryBuilder = QueryBuilder.table("posts")
+            .select(["posts.id"])
+            .where_column_eq("posts.user_id", "users.id")
+            .where_eq("published", sql.bool(true))
+        let correlated: QueryBuilder = QueryBuilder.table("users")
+            .where_exists(published_by_author)
+            .order_by_asc("id")
+        let (sqlite_sql, sqlite_params): (str, Vec<sql.Val>) = correlated.to_sql(.Sqlite)
+        assert sqlite_sql == "SELECT * FROM \"users\" WHERE EXISTS (SELECT \"posts\".\"id\" FROM \"posts\" WHERE \"posts\".\"user_id\" = \"users\".\"id\" AND \"published\" = ?) ORDER BY \"id\" ASC"
+        assert sqlite_params == [sql.bool(true)]
+        let (mysql_sql, _): (str, Vec<sql.Val>) = correlated.to_sql(.Mysql)
+        assert mysql_sql.contains("`posts`.`user_id` = `users`.`id`")
+        let authors: Vec<ScaleUser> = correlated.get<ScaleUser>()?
+        assert authors.len() == 2 && authors[0].name == "Ada" && authors[1].name == "Grace"
+
+        let high_views: QueryBuilder = QueryBuilder.table("users")
+            .where_exists(
+                QueryBuilder.table("posts")
+                    .select(["posts.id"])
+                    .where_column_eq("posts.user_id", "users.id")
+                    .where_column_gt("posts.views", "users.min_views"),
+            )
+            .order_by_asc("id")
+        let (gt_sql, _): (str, Vec<sql.Val>) = high_views.to_sql(.Sqlite)
+        assert gt_sql.contains("\"posts\".\"views\" > \"users\".\"min_views\"")
+        let (gt_mysql, _): (str, Vec<sql.Val>) = high_views.to_sql(.Mysql)
+        assert gt_mysql.contains("`posts`.`views` > `users`.`min_views`")
+        let (gt_pg, _): (str, Vec<sql.Val>) = high_views.to_sql(.Postgres)
+        assert gt_pg.contains("\"posts\".\"views\" > \"users\".\"min_views\"")
+
+        let in_sub: QueryBuilder = QueryBuilder.table("users")
+            .where_in_subquery(
+                "id",
+                QueryBuilder.table("posts")
+                    .select(["posts.user_id"])
+                    .where_column_eq("posts.user_id", "users.id")
+                    .where_eq("published", sql.bool(true)),
+            )
+            .order_by_asc("id")
+        assert in_sub.count()? == 2
+        let in_users: Vec<ScaleUser> = in_sub.get<ScaleUser>()?
+        assert in_users.len() == 2 && in_users[0].name == "Ada" && in_users[1].name == "Grace"
+        let (ne_sql, _): (str, Vec<sql.Val>) = QueryBuilder.table("posts").where_column_ne("views", "user_id").to_sql(.Sqlite)
+        assert ne_sql.contains("\"views\" <> \"user_id\"")
+        let (lte_sql, _): (str, Vec<sql.Val>) = QueryBuilder.table("posts").where_column_lte("views", "user_id").to_sql(.Sqlite)
+        assert lte_sql.contains("\"views\" <= \"user_id\"")
+        let grouped: QueryBuilder = QueryBuilder.table("posts").where_any(|mut w: WhereBuilder| {
+            w.where_column("views", "user_id")
+            w.where_column_lt("views", "user_id")
+        })
+        let (group_sql, _): (str, Vec<sql.Val>) = grouped.to_sql(.Sqlite)
+        assert group_sql.contains("WHERE (\"views\" = \"user_id\" OR \"views\" < \"user_id\")")
+        let or_col: QueryBuilder = QueryBuilder.table("posts").where_eq("id", sql.int(1)).or_where_column_eq("views", "user_id")
+        let (or_sql, _): (str, Vec<sql.Val>) = or_col.to_sql(.Sqlite)
+        assert or_sql.contains("\"id\" = ? OR \"views\" = \"user_id\"")
+        let or_ne: QueryBuilder = QueryBuilder.table("posts").where_eq("id", sql.int(1)).or_where_column_ne("views", "user_id")
+        assert or_ne.to_sql(.Sqlite).0.contains("OR \"views\" <> \"user_id\"")
+        let empty_compare: QueryBuilder = QueryBuilder.table("posts").where_column_eq("", "user_id")
+        assert empty_compare.where_count() == 0
+    }
+}
+
+test "queue and database queue worker loops drain jobs with bounded daemon settings" {
+    provide { std.sys.Clock.Fixed } {
+        let q: Queue<i64> = Queue.new(scale_job_handler)
+        let _ = q.dispatch(1, 0)
+        let _ = q.dispatch(2, 0)
+        let report: WorkReport = q.work_loop(WorkerConfig { sleep_ms: 0, max_iterations: 2 })
+        assert report.processed == 2 && report.succeeded == 2
+        assert q.pending() == 0
+        let q2: Queue<i64> = Queue.new(scale_job_handler)
+        let _ = q2.dispatch(5, 0)
+        let stopped: WorkReport = q2.daemon(WorkerConfig { sleep_ms: 0, stop_when_empty: true })
+        assert stopped.processed == 1 && stopped.succeeded == 1
+        let merged: WorkReport = WorkReport.merge(report, stopped)
+        assert merged.processed == 3 && merged.succeeded == 3
+    }
+    assert WorkerConfig.new(25).sleep_ms == 25
+
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let q: DatabaseQueue<i64> = DatabaseQueue.new(scale_job_handler)?
+        let _ = q.dispatch(1, 0)?
+        let _ = q.dispatch(0, 0)?
+        let report: WorkReport = q.work_loop(WorkerConfig { sleep_ms: 0, max_iterations: 1 })?
+        assert report.processed == 2 && report.succeeded == 1 && report.failed == 1
+        assert q.pending()? == 0
+        let empty: WorkReport = q.daemon(WorkerConfig { sleep_ms: 0, stop_when_empty: true })?
+        assert empty.processed == 0
+    }
+}
+
+test "Reverb external broadcasting signs events, configures URLs, and authorizes channels" {
+    let config: BroadcastConfig = BroadcastConfig.reverb("app-1", "key-1", "secret-1")
+        .with_endpoint("reverb.test", 8080, "http")
+    assert BroadcastConfig.base_url(config) == "http://reverb.test:8080"
+    assert BroadcastConfig.events_url(config) == "http://reverb.test:8080/apps/app-1/events"
+    assert BroadcastConfig.websocket_url(config) == "ws://reverb.test:8080/app/key-1?protocol=7&client=laravel-blood&version=0.31.0&flash=false"
+    let prefixed: BroadcastConfig = config.clone().with_endpoint("reverb.test", 443, "https").with_path_prefix("/reverb/")
+    assert BroadcastConfig.base_url(prefixed) == "https://reverb.test"
+    assert BroadcastConfig.events_url(prefixed) == "https://reverb.test/reverb/apps/app-1/events"
+    assert BroadcastConfig.websocket_url(prefixed).starts_with("wss://reverb.test/reverb/app/key-1?")
+
+    let from_conf: BroadcastConfig = BroadcastConfig.from_config(Config.from_pairs([
+        ("BROADCAST_CONNECTION", "reverb"),
+        ("REVERB_APP_ID", "42"),
+        ("REVERB_APP_KEY", "key"),
+        ("REVERB_APP_SECRET", "secret"),
+        ("REVERB_HOST", "localhost"),
+        ("REVERB_PORT", "8081"),
+        ("REVERB_SCHEME", "https"),
+    ]))
+    assert from_conf.driver == "reverb" && from_conf.app_id == "42" && from_conf.port == 8081 && from_conf.scheme == "https"
+    let memory_conf: BroadcastConfig = BroadcastConfig.from_config(Config.from_pairs([]))
+    assert memory_conf.driver == "memory"
+
+    let request: HttpRequest = Reverb.publish_request(config, "private-chat", "message", "{\"text\":\"hi\"}", 1_700_000_000)
+    assert request.method is .Post
+    assert request.url.starts_with("http://reverb.test:8080/apps/app-1/events?")
+    assert request.url.contains("auth_key=key-1")
+    assert request.url.contains("auth_version=1.0")
+    assert request.url.contains("body_md5=")
+    assert request.url.contains("auth_signature=")
+    assert request.header_value("Content-Type") == .Some("application/json")
+    let body: str = request.body ?? ""
+    assert body.contains("\"name\":\"message\"")
+    assert body.contains("\"channels\":[\"private-chat\"]")
+    assert body.contains("\"data\":\"{\\\"text\\\":\\\"hi\\\"}\"")
+    let expected_md5: str = std.enc.hex_str(std.crypto.md5(std.bytes.of_str(body).view_of()))
+    assert request.url.contains("body_md5=$expected_md5")
+
+    let private_auth: BroadcastAuth = Reverb.channel_auth(config, "1234.5678", "private-chat")
+    let expected_sig: str = std.enc.hex_str(std.crypto.hmac_sha256(std.bytes.of_str("secret-1").view_of(), std.bytes.of_str("1234.5678:private-chat").view_of()))
+    assert private_auth.auth == "key-1:$expected_sig"
+    assert private_auth.channel_data == ""
+    let channel_data: str = Reverb.presence_channel_data("42", "{\"name\":\"Ada\"}")
+    assert channel_data == "{\"user_id\":\"42\",\"user_info\":{\"name\":\"Ada\"}}"
+    let presence_auth: BroadcastAuth = Reverb.presence_auth(config, "1234.5678", "presence-room", channel_data)
+    let presence_sig: str = std.enc.hex_str(std.crypto.hmac_sha256(std.bytes.of_str("secret-1").view_of(), std.bytes.of_str("1234.5678:presence-room:$channel_data").view_of()))
+    assert presence_auth.auth == "key-1:$presence_sig"
+    assert presence_auth.channel_data == channel_data
+    assert BroadcastError.Status { status: 500, message: "boom" }.describe().contains("500")
+
+    provide { std.sys.Clock.Fixed, HttpTransport.Fake, Broadcast.Reverb(config) } {
+        HttpTransport.clear()
+        HttpTransport.fake([Http.response(200, "{}"), Http.response(200, "{}")])
+        Reverb.publish_at(config, "chat", "message", "hello", 1_700_000_000)?
+        let sent: u64 = Broadcast.publish("chat", "message", "hello")
+        assert sent == 1
+        let recorded: Vec<HttpRequest> = HttpTransport.recorded()
+        assert recorded.len() == 2
+        assert recorded[0].url.contains("/apps/app-1/events")
+        Broadcast.try_publish("chat", "message", "hello")?
+        HttpTransport.fake([Http.response(500, "down"), Http.response(500, "down")])
+        let failed: Result<(), BroadcastError> = Broadcast.try_publish("chat", "message", "hello")
+        assert failed is .Err { .. }
+        assert Broadcast.publish("chat", "message", "hello") == 0
+        assert !Broadcast.subscribe("chat", "conn")
+        assert Broadcast.pending("conn").len() == 0
+        Broadcast.clear()
+        HttpTransport.clear()
+    }
+}

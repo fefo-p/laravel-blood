@@ -1,0 +1,132 @@
+namespace laravel.console
+
+/// Application console entrypoint used by `laravel-blood <command>` (`blood run console.blood -- ...`).
+/// Supports migrations (`migrate`, `migrate:status`, `migrate:rollback [steps]`), `make:*`
+/// generators, and `help`/`list`.
+fn print_console_help() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Laravel Bloodline console")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("Usage: laravel-blood <command> [arguments]")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("Commands:")
+    std.sys.Stdio.eprintln("  migrate                     Apply pending migrations")
+    std.sys.Stdio.eprintln("  migrate:status              Show applied and pending migrations")
+    std.sys.Stdio.eprintln("  migrate:rollback [steps]    Roll back the latest batch or N migrations")
+    std.sys.Stdio.eprintln("  make:controller NAME        Generate an HTTP controller")
+    std.sys.Stdio.eprintln("  make:model NAME             Generate a model row struct")
+    std.sys.Stdio.eprintln("  make:migration NAME [VER]   Generate a migration")
+    std.sys.Stdio.eprintln("  make:seeder NAME            Generate a seeder")
+    std.sys.Stdio.eprintln("  make:factory NAME           Generate a factory")
+    std.sys.Stdio.eprintln("  make:middleware NAME        Generate middleware")
+    std.sys.Stdio.eprintln("  make:request NAME           Generate a form request helper")
+    std.sys.Stdio.eprintln("  help, list                  Show this help")
+}
+
+fn run_migration_command(command: str, args: Vec<str>) -> u8 needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+    let migrations: Vec<laravel.Migration> = app.migrations()
+    if command == "migrate" {
+        let applied: u64 = laravel.Migrator.up(migrations)?
+        if applied == 0 {
+            std.sys.Stdio.eprintln("Nothing to migrate.")
+        } else {
+            std.sys.Stdio.eprintln("Applied $applied migration(s).")
+        }
+        return 0
+    }
+    if command == "migrate:status" {
+        let statuses: Vec<laravel.MigrationStatus> = laravel.Migrator.status(migrations)?
+        if statuses.len() == 0 {
+            std.sys.Stdio.eprintln("No migrations defined.")
+            return 0
+        }
+        for item in statuses {
+            let state: str = match item.state {
+                .Pending => "Pending",
+                .Applied { .. } => "Applied",
+                .Modified { .. } => "Modified",
+            }
+            std.sys.Stdio.eprintln("$state\t${item.version}\t${item.name}")
+        }
+        return 0
+    }
+    if command == "migrate:rollback" {
+        let steps: u64 = if args.len() > 1 {
+            std.num.parse_u64(args[1].trim()) catch {
+                std.Malformed { .. } => 0,
+                std.Overflow { .. } => 0,
+            }
+        } else {
+            0
+        }
+        let rolled: u64 = laravel.Migrator.rollback(migrations, steps)?
+        std.sys.Stdio.eprintln("Rolled back $rolled migration(s).")
+        return 0
+    }
+    std.sys.Stdio.eprintln("unknown command `$command`; run `laravel-blood help` for usage")
+    1
+}
+
+pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, laravel.ConfigError, std.os.Errno } {
+    provide { std.sys.Host, crypto.Unaudited, tls.Unaudited } {
+        let raw_args: Vec<str> = std.os.args()
+        let args: Vec<str> = if raw_args.len() > 0 && raw_args[0].ends_with(".blood") {
+            raw_args[1..].to_vec()
+        } else {
+            raw_args
+        }
+        if args.len() == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" || args[0] == "list" {
+            print_console_help()
+            return 0
+        }
+        let command: str = args[0].clone()
+        let rest: Vec<str> = if args.len() > 1 { args[1..].to_vec() } else { [] }
+        if command.starts_with("make:") {
+            let result: laravel.ConsoleResult = laravel.Console.dispatch(".", args, laravel.worker_now_ms())?
+            for line in result.output {
+                std.sys.Stdio.eprintln(line)
+            }
+            return result.code
+        }
+        if command != "migrate" && command != "migrate:status" && command != "migrate:rollback" {
+            std.sys.Stdio.eprintln("unknown command `$command`; run `laravel-blood list` for usage")
+            return 1
+        }
+        let config: laravel.Config = laravel.Config.load(".env", laravel.config_keys())?
+        let connection: str = laravel.db_connection(config)
+        if connection == "mysql" {
+            let mysql_config: laravel.MysqlConfig = laravel.MysqlConfig {
+                host: laravel.db_host(config),
+                port: laravel.db_port(config, connection),
+                user: laravel.db_username(config, connection),
+                password: laravel.db_password(config),
+                database: laravel.db_database(config, connection),
+            }
+            provide { laravel.Mysql(mysql_config) } {
+                return run_migration_command(command, rest)?
+            }
+        } else if connection == "pgsql" || connection == "postgres" {
+            let pg_config: pg.Config = pg.Config {
+                host: laravel.db_host(config),
+                port: laravel.db_port(config, "pgsql"),
+                user: laravel.db_username(config, "pgsql"),
+                password: laravel.db_password(config),
+                database: laravel.db_database(config, "pgsql"),
+            }
+            let pool: sql.pg.Pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(pg_config))?
+            defer sql.pg.Pool.close(pool)
+            provide { sql.pg.Pooled(pool) } {
+                return run_migration_command(command, rest)?
+            }
+        } else if connection == "sqlite" {
+            let db_path: str = laravel.db_database(config, connection)
+            laravel.harden_sqlite_database(db_path)?
+            provide { sql.sqlite.Open(db_path, .{}) } {
+                return run_migration_command(command, rest)?
+            }
+        } else {
+            let message: str = "Unsupported DB_CONNECTION `$connection`; use sqlite, mysql, or pgsql"
+            fail laravel.ConfigError { message }
+        }
+    }
+    0
+}

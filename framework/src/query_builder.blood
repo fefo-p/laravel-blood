@@ -53,6 +53,7 @@ priv enum WhereEntry {
     Group { connector: Connector, any: bool, entries: Vec<WhereEntry> },
     Exists { connector: Connector, query: std.Box<QueryBuilder>, negated: bool },
     InSubquery { connector: Connector, column: str, query: std.Box<QueryBuilder>, negated: bool },
+    ColumnCompare { connector: Connector, left: str, op: WhereKind, right: str },
     FullText { connector: Connector, columns: Vec<str>, query: str },
 }
 
@@ -99,6 +100,27 @@ pub fn WhereBuilder.where_null(mut w: WhereBuilder, column: str) {
 }
 pub fn WhereBuilder.where_not_null(mut w: WhereBuilder, column: str) {
     w.q = w.q.where_not_null(column)
+}
+pub fn WhereBuilder.where_column(mut w: WhereBuilder, left: str, right: str) {
+    w.q = w.q.where_column(left, right)
+}
+pub fn WhereBuilder.where_column_eq(mut w: WhereBuilder, left: str, right: str) {
+    w.q = w.q.where_column_eq(left, right)
+}
+pub fn WhereBuilder.where_column_ne(mut w: WhereBuilder, left: str, right: str) {
+    w.q = w.q.where_column_ne(left, right)
+}
+pub fn WhereBuilder.where_column_gt(mut w: WhereBuilder, left: str, right: str) {
+    w.q = w.q.where_column_gt(left, right)
+}
+pub fn WhereBuilder.where_column_gte(mut w: WhereBuilder, left: str, right: str) {
+    w.q = w.q.where_column_gte(left, right)
+}
+pub fn WhereBuilder.where_column_lt(mut w: WhereBuilder, left: str, right: str) {
+    w.q = w.q.where_column_lt(left, right)
+}
+pub fn WhereBuilder.where_column_lte(mut w: WhereBuilder, left: str, right: str) {
+    w.q = w.q.where_column_lte(left, right)
 }
 
 priv struct JoinClause {
@@ -196,6 +218,61 @@ pub fn QueryBuilder.where_in_subquery(move q: QueryBuilder, column: str, sub: Qu
 pub fn QueryBuilder.where_not_in_subquery(move q: QueryBuilder, column: str, sub: QueryBuilder) -> QueryBuilder {
     if column.len() == 0 { return q }
     q.wheres.push(WhereEntry.InSubquery { connector: Connector.And, column: column.clone(), query: std.Box.new(sub.clone()), negated: true })
+    q
+}
+
+/// Adds a column-to-column equality predicate `left = right`. Useful in correlated subqueries
+/// such as `where_exists(QueryBuilder.table("posts").where_column_eq("posts.user_id", "users.id"))`.
+pub fn QueryBuilder.where_column(move q: QueryBuilder, left: str, right: str) -> QueryBuilder {
+    push_column_compare(mut q, Connector.And, WhereKind.Eq, left, right)
+    q
+}
+
+/// Adds `left = right` comparing two quoted columns (including outer-table references).
+pub fn QueryBuilder.where_column_eq(move q: QueryBuilder, left: str, right: str) -> QueryBuilder {
+    push_column_compare(mut q, Connector.And, WhereKind.Eq, left, right)
+    q
+}
+
+/// Adds `left <> right`.
+pub fn QueryBuilder.where_column_ne(move q: QueryBuilder, left: str, right: str) -> QueryBuilder {
+    push_column_compare(mut q, Connector.And, WhereKind.Ne, left, right)
+    q
+}
+
+/// Adds `left > right`.
+pub fn QueryBuilder.where_column_gt(move q: QueryBuilder, left: str, right: str) -> QueryBuilder {
+    push_column_compare(mut q, Connector.And, WhereKind.Gt, left, right)
+    q
+}
+
+/// Adds `left >= right`.
+pub fn QueryBuilder.where_column_gte(move q: QueryBuilder, left: str, right: str) -> QueryBuilder {
+    push_column_compare(mut q, Connector.And, WhereKind.Gte, left, right)
+    q
+}
+
+/// Adds `left < right`.
+pub fn QueryBuilder.where_column_lt(move q: QueryBuilder, left: str, right: str) -> QueryBuilder {
+    push_column_compare(mut q, Connector.And, WhereKind.Lt, left, right)
+    q
+}
+
+/// Adds `left <= right`.
+pub fn QueryBuilder.where_column_lte(move q: QueryBuilder, left: str, right: str) -> QueryBuilder {
+    push_column_compare(mut q, Connector.And, WhereKind.Lte, left, right)
+    q
+}
+
+/// Adds `OR left = right`.
+pub fn QueryBuilder.or_where_column_eq(move q: QueryBuilder, left: str, right: str) -> QueryBuilder {
+    push_column_compare(mut q, Connector.Or, WhereKind.Eq, left, right)
+    q
+}
+
+/// Adds `OR left <> right`.
+pub fn QueryBuilder.or_where_column_ne(move q: QueryBuilder, left: str, right: str) -> QueryBuilder {
+    push_column_compare(mut q, Connector.Or, WhereKind.Ne, left, right)
     q
 }
 
@@ -357,6 +434,7 @@ priv fn count_entries(entries: Vec<WhereEntry>) -> u64 {
             .Group { entries: children, .. } => total += count_entries(children),
             .Exists { .. } => total += 1,
             .InSubquery { .. } => total += 1,
+            .ColumnCompare { .. } => total += 1,
             .FullText { .. } => total += 1,
         }
     }
@@ -704,6 +782,11 @@ priv fn push_group(
     q.wheres.push(WhereEntry.Group { connector, any, entries: builder.q.wheres.clone() })
 }
 
+priv fn push_column_compare(mut q: QueryBuilder, connector: Connector, op: WhereKind, left: str, right: str) {
+    if left.len() == 0 || right.len() == 0 { return }
+    q.wheres.push(WhereEntry.ColumnCompare { connector, left: left.clone(), op, right: right.clone() })
+}
+
 priv fn validate_filters(q: QueryBuilder) -> () fails { sql.Error } {
     if q.table.len() == 0 { fail sql.Error.Usage }
     for join in q.joins {
@@ -730,6 +813,10 @@ priv fn validate_entries(entries: Vec<WhereEntry>, top: bool) -> () fails { sql.
             .InSubquery { column, query, .. } => {
                 if column.len() == 0 { fail sql.Error.Usage }
                 validate_select(std.Box.view(query).to_owned())?
+            },
+            .ColumnCompare { left, op, right, .. } => {
+                if left.len() == 0 || right.len() == 0 { fail sql.Error.Usage }
+                if !(op is .Eq | .Ne | .Gt | .Gte | .Lt | .Lte) { fail sql.Error.Usage }
             },
             .FullText { columns, query, .. } => {
                 if columns.len() == 0 || query.len() == 0 { fail sql.Error.Usage }
@@ -864,6 +951,7 @@ priv fn compile_entries(
                     .Group { connector, .. } => connector is .Or,
                     .Exists { connector, .. } => connector is .Or,
                     .InSubquery { connector, .. } => connector is .Or,
+                    .ColumnCompare { connector, .. } => connector is .Or,
                     .FullText { connector, .. } => connector is .Or,
                 }
             } else {
@@ -894,6 +982,19 @@ priv fn compile_entries(
                 out.push(sub_sql)
                 out.push(")")
                 for value in sub_params { params.push(value.clone()) }
+            },
+            .ColumnCompare { left, op, right, .. } => {
+                out.push(quote_path_for(dialect, left))
+                out.push(match op {
+                    .Eq => " = ",
+                    .Ne => " <> ",
+                    .Gt => " > ",
+                    .Gte => " >= ",
+                    .Lt => " < ",
+                    .Lte => " <= ",
+                    _ => " = ",
+                })
+                out.push(quote_path_for(dialect, right))
             },
             .FullText { columns, query, .. } => {
                 out.push(compile_full_text(columns, query, dialect, mut params))

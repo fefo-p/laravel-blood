@@ -87,7 +87,7 @@ Consulta el [Capítulo 13 — Despliegue](13-deploy.md) para ver las configuraci
 | Correo | `Mail.Smtp` (o `Mail.Log`) | `Mail.Memory` |
 | Cola | `DatabaseQueue`, `RedisQueue` o `SqsQueue` | `Queue` en memoria o `DatabaseQueue` |
 | Almacenamiento | `LocalDisk` o `S3Disk` | `Storage` en memoria o `LocalDisk` |
-| Broadcasting | `Broadcast.Memory` + `WebSocket` | `BroadcastHub` / `Broadcast.Memory` |
+| Broadcasting | `Broadcast.Memory` o `Broadcast.Reverb` + `WebSocket` | `BroadcastHub` / `Broadcast.Memory` |
 | Registro | `Log.File("storage/logs/laravel.log")` (archivo de líneas JSON + stderr) | `Log.Memory` |
 | Servidor web | `app.Http` (`http.App`) + `serve_app` | `TestClient` / `http.call` |
 
@@ -112,7 +112,7 @@ Lista de verificación antes de compartir o alojar:
 - Se admiten SQLite/PostgreSQL/MySQL; el adaptador de MySQL es solo TCP en claro con `mysql_native_password` (sin TLS, compresión, caching_sha2, sentencias preparadas ni paquetes de más de 16 MiB). PostgreSQL usa `crypto.Crypto`/`tls.Tls` de Blood; el inicio proporciona las capas no auditadas `crypto.Unaudited`/`tls.Unaudited` en `main`, y los operadores pueden cambiar a capas auditadas (o `tls.Disabled` para fallar cerrado) sin cambiar el código de la aplicación.
 - El constructor de consultas soporta grupos/agregados/upsert, CTE, subconsultas EXISTS/IN, búsqueda full-text por dialecto e iteración por chunks; los predicados correlacionados columna-columna aún se escriben con SQL directo.
 - Las relaciones cubren claves numéricas/de cadena, pivotes con payloads de cadena, morph-many y morph-to tipado; no hay clases de modelo dinámicas, por lo que los destinos de MorphTo se pasan explícitamente.
-- Sin demonio en segundo plano para colas: ejecuta el trabajo explícitamente en un bucle/comando (`Queue.work_for`, `RedisQueue.work`, `SqsQueue.work`). SMTP, drivers Redis/S3/SQS y broadcasting WebSocket están disponibles (Capítulo 15); todavía no hay rotación de archivos de registro ni configuración en caché, la cascada `.env.{APP_ENV}` y la validación de configuración ya están disponibles (Capítulo 14), y las sesiones SQL cifradas y los tokens API personales también (Capítulo 15).
+- Los bucles trabajadores (`Queue.work_loop`, `DatabaseQueue.work_loop`, `RedisQueue.work_loop`, `SqsQueue.work_loop`) no incluyen supervisor: ejecútalos bajo systemd/supervisor o un comando `blood run`. SMTP, drivers Redis/S3/SQS, broadcasting WebSocket local o externo tipo Reverb y predicados correlacionados están disponibles (Capítulo 15); todavía no hay rotación de archivos de registro ni configuración en caché, mientras la cascada `.env.{APP_ENV}` y la validación de configuración sí están disponibles (Capítulo 14), igual que las sesiones SQL cifradas y los tokens API personales (Capítulo 15).
 - La emisión de OpenAPI es mínima basada en la tabla de rutas; los esquemas/cuerpos de petición viven en `openapi.yaml`. Inertia es un helper de JSON/cabeceras sin adaptador JS.
 - Tailwind CSS se compila en tiempo de desarrollo con la CLI y se incrusta en `compiled.blood`; servir no requiere Node, pero reconstruir CSS requiere Node/npm.
 

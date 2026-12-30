@@ -1,7 +1,7 @@
 namespace cli
 
 /// Installer and framework version reported by `laravel-blood -v` / `--version`.
-pub const VERSION: str = "0.30.0"
+pub const VERSION: str = "0.31.0"
 
 /// Default public GitHub repository containing the framework source.
 pub const DEFAULT_REPO_URL: str = "https://github.com/fefo-p/laravel-blood.git"
@@ -15,11 +15,29 @@ pub struct InstallerError {
 /// Parsed command-line options for the installer.
 pub struct CliOptions {
     pub directory: Option<str>,
+    pub command: Option<str>,
+    pub command_args: Vec<str> = [],
     pub version: bool,
     pub generate_key: bool,
     pub update: bool,
     pub help: bool,
     pub error: Option<str>,
+}
+
+/// Application commands accepted by the `laravel-blood` proxy in an app root.
+pub fn is_app_command(name: str) -> bool {
+    name == "migrate"
+        || name == "migrate:status"
+        || name == "migrate:rollback"
+        || name == "make:controller"
+        || name == "make:model"
+        || name == "make:migration"
+        || name == "make:seeder"
+        || name == "make:factory"
+        || name == "make:middleware"
+        || name == "make:request"
+        || name == "list"
+        || name == "help"
 }
 
 /// Resolved release tag and display version for `--update`.
@@ -46,6 +64,8 @@ pub fn version_line() -> str {
 
 pub fn parse_args(args: Vec<str>) -> CliOptions {
     let directory: Option<str> = .None
+    let command: Option<str> = .None
+    let command_args: Vec<str> = []
     let version: bool = false
     let generate_key: bool = false
     let update: bool = false
@@ -71,17 +91,21 @@ pub fn parse_args(args: Vec<str>) -> CliOptions {
             }
         } else if token == "-h" || token == "--help" {
             help = true
-        } else if token.starts_with("-") {
+        } else if token.starts_with("-") && command is .None {
             error = .Some("unknown option `$token`")
         } else if token.len() == 0 {
             error = .Some("directory path cannot be empty")
+        } else if command is .Some(_) {
+            command_args.push(token)
+        } else if directory is .None && command is .None && is_app_command(token) {
+            command = .Some(token)
         } else if directory is .Some(_) {
             error = .Some("unexpected extra argument `$token`")
         } else {
             directory = .Some(token)
         }
     }
-    CliOptions { directory, version, generate_key, update, help, error }
+    CliOptions { directory, command, command_args, version, generate_key, update, help, error }
 }
 
 /// Validates a `X.Y.Z` (or `vX.Y.Z`) version and returns it normalized without a leading `v`.
@@ -201,6 +225,7 @@ pub fn latest_version_from_ls_remote(output: str) -> Option<str> {
 
 fn print_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("usage: laravel-blood <directory> [options]")
+    std.sys.Stdio.eprintln("       laravel-blood <command> [arguments]   (from an app root)")
     std.sys.Stdio.eprintln("Creates a new Laravel Bloodline application in <directory>.")
     std.sys.Stdio.eprintln("Downloads the framework source for this version from GitHub.")
     std.sys.Stdio.eprintln("")
@@ -210,9 +235,51 @@ fn print_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("      --update [ver]  Update the app in the current directory to the latest or given version")
     std.sys.Stdio.eprintln("  -h, --help          Show this help")
     std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("App commands (run from an app root):")
+    std.sys.Stdio.eprintln("  migrate                     Apply pending migrations")
+    std.sys.Stdio.eprintln("  migrate:status              Show applied and pending migrations")
+    std.sys.Stdio.eprintln("  migrate:rollback [steps]    Roll back the latest batch or N migrations")
+    std.sys.Stdio.eprintln("  make:controller NAME        Create app/Http/Controllers/<Name>Controller.blood")
+    std.sys.Stdio.eprintln("  make:model NAME             Create app/Models/<Name>.blood")
+    std.sys.Stdio.eprintln("  make:migration NAME [VER]   Create database/migrations/<ver>_<name>.blood")
+    std.sys.Stdio.eprintln("  make:seeder NAME            Create database/seeders/<Name>Seeder.blood")
+    std.sys.Stdio.eprintln("  make:factory NAME           Create database/factories/<Name>Factory.blood")
+    std.sys.Stdio.eprintln("  make:middleware NAME        Create app/Http/Middleware/<Name>Middleware.blood")
+    std.sys.Stdio.eprintln("  make:request NAME           Create app/Http/Requests/<Name>Request.blood")
+    std.sys.Stdio.eprintln("  list, help                  List app commands")
+    std.sys.Stdio.eprintln("")
     std.sys.Stdio.eprintln("Environment overrides:")
     std.sys.Stdio.eprintln("  LARAVEL_BLOOD_REPO  Git repository URL (default: $DEFAULT_REPO_URL)")
     std.sys.Stdio.eprintln("  LARAVEL_BLOOD_TAG   Git tag/branch to fetch (default: v$VERSION)")
+}
+
+/// Runs an app console command in the current directory through `blood run console.blood -- ...`.
+pub fn run_app_command(command: str, args: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let cmd: std.sys.Command = std.sys.command("blood")
+    std.sys.arg(mut cmd, "run")
+    std.sys.arg(mut cmd, "laravel.console.main")
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, command)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    let output: std.sys.Output = std.sys.Process.run_status(cmd) catch {
+        err => {
+            let _ = err
+            std.sys.Stdio.eprintln("laravel-blood: could not run `blood run laravel.console.main`; make sure `blood` is on PATH")
+            return 1
+        },
+    }
+    if output.stdout.len() > 0 {
+        std.sys.Stdio.eprintln(output.stdout.trim().clone())
+    }
+    if output.stderr.len() > 0 {
+        std.sys.Stdio.eprintln(output.stderr.trim().clone())
+    }
+    match output.status {
+        .Code { code } => if code == 0 { 0 } else { 1 },
+        _ => 1,
+    }
 }
 
 /// Resolves the framework source repository URL (env override or default GitHub repo).
@@ -616,6 +683,7 @@ fn validate_source(source_root: str) -> () needs { std.sys.Fs } fails { Installe
         "skeleton/package.blood",
         "skeleton/workspace.blood",
         "skeleton/.env.example",
+        "skeleton/console.blood",
         "framework/package.blood",
         "framework/src/http.blood",
         "markdown/package.blood",
@@ -858,6 +926,17 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, std.Malformed } {
         if options.help {
             print_usage()
             return 0
+        }
+        if options.command is .Some(command) {
+            if command == "list" || command == "help" {
+                print_usage()
+                return 0
+            }
+            if !is_app_root(".")? {
+                std.sys.Stdio.eprintln("laravel-blood: run `laravel-blood $command` from the root of a Laravel Bloodline app")
+                return 1
+            }
+            return run_app_command(command, options.command_args)
         }
         if options.update {
             if options.generate_key {

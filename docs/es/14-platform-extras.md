@@ -205,7 +205,7 @@ assert Seeder.reset(["roles"])? == 1
 | `Make.middleware(root, "auth")` | `app/Http/Middleware/AuthMiddleware.blood` |
 | `Make.request(root, "store-post")` | `app/Http/Requests/StorePostRequest.blood` |
 
-`Console.dispatch(root, args, now_ms)` interpreta `make:controller NAME`, `make:model NAME`, `make:migration NAME [VERSION]`, `make:seeder NAME`, `make:factory NAME`, `make:middleware NAME`, `make:request NAME` y `help`, devolviendo `ConsoleResult { code, output }`. Los nombres se normalizan con `studly_case` / `snake_case`.
+`Console.dispatch(root, args, now_ms)` interpreta `make:controller NAME`, `make:model NAME`, `make:migration NAME [VERSION]`, `make:seeder NAME`, `make:factory NAME`, `make:middleware NAME`, `make:request NAME` y `help`, devolviendo `ConsoleResult { code, output }`. Los nombres se normalizan con `studly_case` / `snake_case`. El esqueleto incluye `console.blood` (entry `laravel.console.main`) y `laravel-blood <command>` ejecuta los comandos de la app desde su raíz: `migrate`, `migrate:status`, `migrate:rollback [steps]`, `make:*`, `list`/`help`; `laravel-blood --help` lista todos ellos.
 
 ## Cascada y validación de configuración
 

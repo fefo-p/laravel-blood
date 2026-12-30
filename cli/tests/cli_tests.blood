@@ -12,6 +12,7 @@ test "install_from_source projects skeleton, vendored framework, markdown, and d
         assert std.sys.Fs.exists(std.path.join(target, "package.lock"))?
         assert std.sys.Fs.exists(std.path.join(target, ".env.example"))?
         assert std.sys.Fs.exists(std.path.join(target, "app/Http/Kernel.blood"))?
+        assert std.sys.Fs.exists(std.path.join(target, "console.blood"))?
         assert std.sys.Fs.exists(std.path.join(target, "resources/css/compiled.blood"))?
         assert std.sys.Fs.exists(std.path.join(target, "tests/Feature/app_tests.blood"))?
         assert std.sys.Fs.exists(std.path.join(target, "vendor/laravel_bloodline/package.blood"))?
@@ -62,6 +63,13 @@ test "cli options parse version, generate-key, update, help, and errors" {
     assert parse_args(["--update="]).error is .Some(_)
     assert parse_args(["-h"]).help
     assert parse_args(["--help"]).help
+    let migrate: CliOptions = parse_args(["migrate"])
+    assert migrate.command == .Some("migrate") && migrate.command_args.len() == 0 && migrate.directory is .None
+    let rollback: CliOptions = parse_args(["migrate:rollback", "2"])
+    assert rollback.command == .Some("migrate:rollback") && rollback.command_args == ["2"]
+    let make_model: CliOptions = parse_args(["make:model", "Post"])
+    assert make_model.command == .Some("make:model") && make_model.command_args == ["Post"]
+    assert is_app_command("migrate") && is_app_command("make:controller") && !is_app_command("my-app")
     assert parse_args(["--nope"]).error is .Some(_)
     assert parse_args(["one", "two"]).error is .Some(_)
     assert normalize_version("0.21.0") == .Some("0.21.0")
@@ -80,6 +88,19 @@ test "cli options parse version, generate-key, update, help, and errors" {
     assert latest_version_from_ls_remote("abc\trefs/heads/main\n") is .None
     let line: str = version_line()
     assert line.contains("laravel-blood") && line.contains(VERSION) && line.contains("Laravel Bloodline")
+}
+
+test "help lists installer options and app commands such as migrate" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.clear_stderr()
+        print_usage()
+        let out: str = std.sys.Stdio.Capture.stderr_text()?
+        assert out.contains("--update")
+        assert out.contains("migrate")
+        assert out.contains("migrate:status")
+        assert out.contains("make:controller")
+        assert out.contains("App commands")
+    }
 }
 
 test "update_from_source lists changed files, asks before overwriting, and updates everything" {

@@ -1,0 +1,303 @@
+/// External WebSocket broadcasting through a Pusher-protocol server such as Laravel Reverb.
+/// [[BroadcastConfig]] describes the external app/endpoint, [[Reverb]] signs publish requests and
+/// private/presence channel auth responses, and [[Broadcast.Reverb]] plugs the external server into
+/// the framework's [[Broadcast]] service. Requests use [[HttpTransport]], so tests can inspect
+/// signed requests with `HttpTransport.Fake` and production uses `HttpTransport.Live`.
+namespace laravel
+
+/// Configuration for an external Pusher/Reverb-compatible broadcast server.
+@derive(Eq, Show)
+pub struct BroadcastConfig {
+    pub driver: str = "memory",
+    pub app_id: str = "",
+    pub app_key: str = "",
+    pub app_secret: str = "",
+    pub host: str = "127.0.0.1",
+    pub port: u16 = 8080,
+    pub scheme: str = "http",
+    pub path_prefix: str = "",
+    pub timeout_ms: u64 = 5_000,
+}
+
+/// Creates a Reverb-compatible configuration in HTTP mode on `127.0.0.1:8080`.
+pub fn BroadcastConfig.reverb(app_id: str, app_key: str, app_secret: str) -> BroadcastConfig {
+    BroadcastConfig {
+        driver: "reverb",
+        app_id: app_id.clone(),
+        app_key: app_key.clone(),
+        app_secret: app_secret.clone(),
+    }
+}
+
+/// Sets the public host, port, and scheme (`http`/`https`) used by publish and WebSocket URLs.
+pub fn BroadcastConfig.with_endpoint(move c: BroadcastConfig, host: str, port: u16, scheme: str) -> BroadcastConfig {
+    c.host = host.clone()
+    c.port = port
+    c.scheme = scheme.clone()
+    c
+}
+
+/// Sets an optional reverse-proxy path prefix (for example `/reverb`).
+pub fn BroadcastConfig.with_path_prefix(move c: BroadcastConfig, prefix: str) -> BroadcastConfig {
+    c.path_prefix = normalize_broadcast_prefix(prefix)
+    c
+}
+
+/// Builds broadcast settings from `BROADCAST_CONNECTION`/`BROADCAST_DRIVER` and the
+/// `REVERB_*` variables (falling back to `PUSHER_*` names when those are used).
+pub fn BroadcastConfig.from_config(config: Config) -> BroadcastConfig {
+    let raw_driver: str = config.get("BROADCAST_CONNECTION", config.get("BROADCAST_DRIVER", "")).trim().lower()
+    let reverb_id: str = config.get("REVERB_APP_ID", config.get("PUSHER_APP_ID", ""))
+    let driver: str = if raw_driver.len() > 0 {
+        raw_driver
+    } else if reverb_id.len() > 0 {
+        "reverb"
+    } else {
+        "memory"
+    }
+    let use_pusher: bool = driver == "pusher"
+    let app_id: str = if use_pusher { config.get("PUSHER_APP_ID", config.get("REVERB_APP_ID", "")) } else { config.get("REVERB_APP_ID", config.get("PUSHER_APP_ID", "")) }
+    let app_key: str = if use_pusher { config.get("PUSHER_APP_KEY", config.get("REVERB_APP_KEY", "")) } else { config.get("REVERB_APP_KEY", config.get("PUSHER_APP_KEY", "")) }
+    let app_secret: str = if use_pusher { config.get("PUSHER_APP_SECRET", config.get("REVERB_APP_SECRET", "")) } else { config.get("REVERB_APP_SECRET", config.get("PUSHER_APP_SECRET", "")) }
+    let host: str = if use_pusher { config.get("PUSHER_HOST", config.get("REVERB_HOST", "127.0.0.1")) } else { config.get("REVERB_HOST", config.get("PUSHER_HOST", "127.0.0.1")) }
+    let default_port: u16 = if use_pusher { 443 } else { 8080 }
+    let port: u16 = if use_pusher { config.u16("PUSHER_PORT", config.u16("REVERB_PORT", default_port)) } else { config.u16("REVERB_PORT", config.u16("PUSHER_PORT", default_port)) }
+    let scheme: str = if use_pusher { config.get("PUSHER_SCHEME", config.get("REVERB_SCHEME", "https")) } else { config.get("REVERB_SCHEME", config.get("PUSHER_SCHEME", "http")) }
+    BroadcastConfig {
+        driver,
+        app_id,
+        app_key,
+        app_secret,
+        host,
+        port,
+        scheme,
+        path_prefix: normalize_broadcast_prefix(config.get("BROADCAST_PATH_PREFIX", config.get("REVERB_PATH_PREFIX", ""))),
+        timeout_ms: config.u64("BROADCAST_TIMEOUT_MS", 5_000),
+    }
+}
+
+priv fn normalize_broadcast_prefix(raw: str) -> str {
+    let trimmed: str = raw.trim().clone()
+    if trimmed.len() == 0 || trimmed == "/" { return "" }
+    let out: str = ""
+    if !trimmed.starts_with("/") { out.push("/") }
+    out.push(trimmed)
+    while out.len() > 1 && out.ends_with("/") {
+        out = out[..out.len() - 1].clone()
+    }
+    out
+}
+
+/// Base HTTP(S) URL of the broadcast server without a trailing slash.
+pub fn BroadcastConfig.base_url(config: BroadcastConfig) -> str {
+    let scheme: str = std.text.ascii_lower_str(config.scheme.trim().clone())
+    let out: str = "$scheme://${config.host.trim()}"
+    let is_default: bool = (scheme == "http" && config.port == 80) || (scheme == "https" && config.port == 443)
+    if !is_default {
+        out.push(":")
+        out.push_u64(config.port.to_u64())
+    }
+    out
+}
+
+/// Pusher HTTP API endpoint (`POST /apps/<app_id>/events`) including an optional path prefix.
+pub fn BroadcastConfig.events_url(config: BroadcastConfig) -> str {
+    "${BroadcastConfig.base_url(config)}${normalize_broadcast_prefix(config.path_prefix)}/apps/${config.app_id.trim()}/events"
+}
+
+/// Browser WebSocket URL for the external server (`ws://`/`wss://.../app/<app_key>`).
+pub fn BroadcastConfig.websocket_url(config: BroadcastConfig) -> str {
+    let scheme: str = std.text.ascii_lower_str(config.scheme.trim().clone())
+    let ws_scheme: str = if scheme == "https" { "wss" } else { "ws" }
+    let out: str = "$ws_scheme://${config.host.trim()}"
+    let is_default: bool = (scheme == "http" && config.port == 80) || (scheme == "https" && config.port == 443)
+    if !is_default {
+        out.push(":")
+        out.push_u64(config.port.to_u64())
+    }
+    out.push(normalize_broadcast_prefix(config.path_prefix))
+    out.push("/app/")
+    out.push(config.app_key.trim())
+    out.push("?protocol=7&client=laravel-blood&version=0.31.0&flash=false")
+    out
+}
+
+/// `{"auth":"<key>:<signature>"}` returned by a private/presence channel auth endpoint.
+@derive(std.Json, Eq, Show)
+pub struct BroadcastAuth {
+    pub auth: str,
+    @std.Json(omit_empty: true) pub channel_data: str = "",
+}
+
+/// Event payload for the Pusher events endpoint (`data` is a string as required by Pusher).
+@derive(std.Json, Eq, Show)
+pub struct PusherEvent {
+    pub name: str,
+    pub channels: Vec<str>,
+    pub data: str,
+}
+
+/// Pure Pusher/Reverb protocol helpers and HTTP publishing.
+@derive(Copy)
+pub struct Reverb {}
+
+/// Builds the JSON body for one Pusher `events` request.
+pub fn Reverb.event_body(channels: Vec<str>, event: str, data: str) -> str {
+    std.json.encode(PusherEvent {
+        name: event.clone(),
+        channels: channels.clone(),
+        data: data.clone(),
+    })
+}
+
+priv fn reverb_now_secs() -> i64 needs { std.sys.Clock } {
+    let ts: std.time.Timestamp = std.sys.Clock.wall()
+    let secs: i64 = ts.ns / 1_000_000_000
+    if secs < 0 { 0 } else { secs }
+}
+
+priv fn reverb_signature_query(config: BroadcastConfig, body_md5: str, now_epoch_secs: i64) -> str {
+    let timestamp: str = ""
+    timestamp.push_i64(if now_epoch_secs < 0 { 0 } else { now_epoch_secs })
+    let raw: str = "auth_key=${config.app_key.trim()}&auth_timestamp=$timestamp&auth_version=1.0&body_md5=$body_md5"
+    aws_canonical_query(raw)
+}
+
+priv fn reverb_sign(config: BroadcastConfig, string_to_sign: str) -> str {
+    let mac: [u8; 32] = std.crypto.hmac_sha256(std.bytes.of_str(config.app_secret.trim()).view_of(), std.bytes.of_str(string_to_sign).view_of())
+    std.enc.hex_str(mac)
+}
+
+/// Builds a signed `POST /apps/<app_id>/events` request for one or more channels. Deterministic
+/// given `now_epoch_secs`, so callers/tests can inspect the exact signature and body.
+pub fn Reverb.publish_request_many(
+    config: BroadcastConfig,
+    channels: Vec<str>,
+    event: str,
+    data: str,
+    now_epoch_secs: i64,
+) -> HttpRequest {
+    let body: str = Reverb.event_body(channels, event, data)
+    let body_md5: str = std.enc.hex_str(std.crypto.md5(std.bytes.of_str(body).view_of()))
+    let canonical: str = reverb_signature_query(config, body_md5, now_epoch_secs)
+    let url: str = BroadcastConfig.events_url(config)
+    let path: str = aws_url_parts(url).path
+    let string_to_sign: str = "POST\n$path\n$canonical"
+    let signature: str = reverb_sign(config, string_to_sign)
+    let signed_url: str = "$url?$canonical&auth_signature=$signature"
+    Http.post(signed_url)
+        .header("Content-Type", "application/json")
+        .body(body)
+        .timeout_ms(config.timeout_ms)
+}
+
+/// Builds a signed `POST /apps/<app_id>/events` request for one channel.
+pub fn Reverb.publish_request(config: BroadcastConfig, channel: str, event: str, data: str, now_epoch_secs: i64) -> HttpRequest {
+    Reverb.publish_request_many(config, [channel.clone()], event, data, now_epoch_secs)
+}
+
+/// Publishes an event at `now_epoch_secs` (deterministic; useful in tests).
+pub fn Reverb.publish_at(
+    config: BroadcastConfig,
+    channel: str,
+    event: str,
+    data: str,
+    now_epoch_secs: i64,
+) -> () needs { HttpTransport } fails { BroadcastError } {
+    if config.driver == "memory" || config.driver == "null" {
+        return
+    }
+    if config.app_id.trim().len() == 0 || config.app_key.trim().len() == 0 || config.app_secret.trim().len() == 0 {
+        fail BroadcastError.Protocol { message: "broadcast app_id/app_key/app_secret are required" }
+    }
+    let request: HttpRequest = Reverb.publish_request(config, channel, event, data, now_epoch_secs)
+    let response: HttpResponse = request.send() catch {
+        err => fail BroadcastError.Http { message: std.text.show(err) },
+    }
+    if !response.is_ok() {
+        fail BroadcastError.Status { status: response.status, message: response.body.clone() }
+    }
+    ()
+}
+
+/// Publishes `event`/`data` to the external Reverb/Pusher server on `channel`.
+pub fn Reverb.publish(config: BroadcastConfig, channel: str, event: str, data: str) -> () needs { HttpTransport, std.sys.Clock } fails { BroadcastError } {
+    Reverb.publish_at(config, channel, event, data, reverb_now_secs())?
+}
+
+/// Publishes `event`/`data` to several channels in one request.
+pub fn Reverb.publish_many(config: BroadcastConfig, channels: Vec<str>, event: str, data: str) -> () needs { HttpTransport, std.sys.Clock } fails { BroadcastError } {
+    if config.driver == "memory" || config.driver == "null" { return }
+    if config.app_id.trim().len() == 0 || config.app_key.trim().len() == 0 || config.app_secret.trim().len() == 0 {
+        fail BroadcastError.Protocol { message: "broadcast app_id/app_key/app_secret are required" }
+    }
+    let request: HttpRequest = Reverb.publish_request_many(config, channels, event, data, reverb_now_secs())
+    let response: HttpResponse = request.send() catch {
+        err => fail BroadcastError.Http { message: std.text.show(err) },
+    }
+    if !response.is_ok() {
+        fail BroadcastError.Status { status: response.status, message: response.body.clone() }
+    }
+    ()
+}
+
+/// Private-channel authorization response for `socket_id`: `auth = key:HMAC(secret, "socket:channel")`.
+pub fn Reverb.channel_auth(config: BroadcastConfig, socket_id: str, channel: str) -> BroadcastAuth {
+    let message: str = "$socket_id:$channel"
+    let signature: str = reverb_sign(config, message)
+    BroadcastAuth { auth: "${config.app_key.trim()}:$signature", channel_data: "" }
+}
+
+/// Presence-channel authorization response: signs `socket_id:channel:channel_data` and returns the
+/// `channel_data` JSON string alongside `auth`.
+pub fn Reverb.presence_auth(config: BroadcastConfig, socket_id: str, channel: str, channel_data: str) -> BroadcastAuth {
+    let message: str = "$socket_id:$channel:$channel_data"
+    let signature: str = reverb_sign(config, message)
+    BroadcastAuth { auth: "${config.app_key.trim()}:$signature", channel_data: channel_data.clone() }
+}
+
+/// Builds the `channel_data` JSON for presence auth from a user id and a raw JSON `user_info`
+/// object (empty `user_info_json` becomes `{}`).
+pub fn Reverb.presence_channel_data(user_id: str, user_info_json: str) -> str {
+    let info: str = if user_info_json.trim().len() == 0 { "{}" } else { user_info_json.trim().clone() }
+    let out: str = "{\"user_id\":"
+    out.push(std.json.encode(user_id))
+    out.push(",\"user_info\":")
+    out.push(info)
+    out.push("}")
+    out
+}
+
+/// Broadcast service layer that publishes through an external Reverb/Pusher server. Local
+/// subscription methods are no-ops because the external server owns client connections.
+pub layer Broadcast.Reverb(config: BroadcastConfig): Broadcast needs { HttpTransport, std.sys.Clock } {
+    fn publish(channel: str, event: str, payload: str) -> u64 {
+        let outcome: Result<(), BroadcastError> = try {
+            Reverb.publish(config, channel, event, payload)?
+            .Ok(())
+        } catch { err => .Err(err) }
+        match outcome {
+            .Ok(_) => 1,
+            .Err(_) => 0,
+        }
+    }
+
+    fn try_publish(channel: str, event: str, payload: str) -> Result<(), BroadcastError> {
+        let outcome: Result<(), BroadcastError> = try {
+            Reverb.publish(config, channel, event, payload)?
+            .Ok(())
+        } catch { err => .Err(err) }
+        outcome
+    }
+
+    fn subscribe(_channel: str, _connection_id: str) -> bool { false }
+    fn unsubscribe(_channel: str, _connection_id: str) -> bool { false }
+    fn unsubscribe_all(_connection_id: str) -> u64 { 0 }
+    fn pending(_connection_id: str) -> Vec<BroadcastMessage> { [] }
+    fn drain(_connection_id: str) -> Vec<BroadcastMessage> { [] }
+    fn subscribers(_channel: str) -> Vec<str> { [] }
+    fn history(_channel: str) -> Vec<BroadcastMessage> { [] }
+    fn subscriber_count(_channel: str) -> u64 { 0 }
+    fn clear() {}
+    fn handle_client(_connection_id: str, _text: str) -> bool { false }
+}

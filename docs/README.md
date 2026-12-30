@@ -30,13 +30,16 @@ What installation creates:
 Installer options:
 
 ```sh
-laravel-blood -v                  # or --version: laravel-blood 0.30.0 (Laravel Bloodline 0.30.0)
+laravel-blood -v                  # or --version: laravel-blood 0.31.0 (Laravel Bloodline 0.31.0)
 laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
 laravel-blood --update            # from an app root: update all app files to the latest release
-laravel-blood --update 0.30.0     # from an app root: update to a specific version (v0.30.0 also accepted)
-laravel-blood --help              # usage and options
+laravel-blood --update 0.31.0     # from an app root: update to a specific version (v0.31.0 also accepted)
+laravel-blood --help              # usage and options, including app commands
+laravel-blood migrate             # from an app root: apply pending migrations
+laravel-blood migrate:status      # from an app root: show migration status
+laravel-blood make:model Post     # from an app root: scaffold app/Models/Post.blood
 ```
 
 From the root of an existing app, `laravel-blood --update` updates every scaffolded file (application skeleton files, `vendor/laravel_bloodline/`, `vendor/laravel_markdown/`, `docs/`, `.env.example`, and `package.lock`) to the latest release or to the version passed as the argument (`X.Y.Z`). Changed files are listed before anything is written and the command asks `Overwrite these files and update? [y/N]`; answer `y`/`yes` to apply the update, or anything else to cancel without changing files. `.env` is left untouched.

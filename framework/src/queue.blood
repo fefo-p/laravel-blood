@@ -41,6 +41,45 @@ pub struct WorkReport {
     pub failed: u64,
 }
 
+/// Loop settings for [[Queue.work_loop]] and the database/Redis/SQS worker loops. A zero
+/// `max_iterations` and `duration_ms` with `stop_when_empty = false` runs until the process is
+/// stopped (suitable for a systemd worker or `laravel-blood queue:work`).
+@derive(Copy, Eq, Show)
+pub struct WorkerConfig {
+    pub sleep_ms: u64 = 500,
+    pub max_iterations: u64 = 0,
+    pub duration_ms: u64 = 0,
+    pub stop_when_empty: bool = false,
+}
+
+/// Creates a worker-loop configuration with `sleep_ms` between polling ticks.
+pub fn WorkerConfig.new(sleep_ms: u64) -> WorkerConfig {
+    WorkerConfig { sleep_ms }
+}
+
+/// Current wall-clock milliseconds used by worker loops.
+pub fn worker_now_ms() -> u64 needs { std.sys.Clock } {
+    let ts: std.time.Timestamp = std.sys.Clock.wall()
+    if ts.ns <= 0 { 0 } else { (ts.ns / 1_000_000).to_u64() }
+}
+
+/// Sleeps for `ms` milliseconds through the active clock (no-op for `0`).
+pub fn worker_sleep_ms(ms: u64) needs { std.sys.Clock } {
+    if ms == 0 { return }
+    let capped: i64 = if ms > std.i64.MAX.to_u64() { std.i64.MAX } else { ms.to_i64() }
+    std.time.sleep(std.time.millis(capped))
+}
+
+/// Sums two work reports (used by daemon loops).
+pub fn WorkReport.merge(a: WorkReport, b: WorkReport) -> WorkReport {
+    WorkReport {
+        processed: a.processed + b.processed,
+        succeeded: a.succeeded + b.succeeded,
+        released: a.released + b.released,
+        failed: a.failed + b.failed,
+    }
+}
+
 /// A FIFO job queue. Wrap it in `Shared<Mutex<...>>` to dispatch and work across handlers.
 pub struct Queue<J: std.Storable + std.Clone + Discard> {
     priv jobs: Vec<QueuedJob<J>>,
@@ -316,6 +355,31 @@ pub fn Queue.work_for<J: std.Storable + std.Clone>(
     total
 }
 
+/// Runs [[Queue.work]] repeatedly as a background worker loop. With defaults
+/// (`sleep_ms = 500`, `max_iterations = 0`, `duration_ms = 0`, `stop_when_empty = false`) it runs
+/// until the process is terminated; cap iterations or duration for bounded workers/tests.
+pub fn Queue.work_loop<J: std.Storable + std.Clone>(mut q: Queue<J>, config: WorkerConfig) -> WorkReport needs { std.sys.Clock } {
+    let total: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
+    let iterations: u64 = 0
+    let started: u64 = worker_now_ms()
+    loop {
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        let part: WorkReport = q.work(worker_now_ms())
+        total = total.merge(part)
+        iterations += 1
+        if config.stop_when_empty && part.processed == 0 { break }
+        if config.duration_ms > 0 && worker_now_ms() >= started && worker_now_ms() - started >= config.duration_ms { break }
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        if config.sleep_ms > 0 { worker_sleep_ms(config.sleep_ms) }
+    }
+    total
+}
+
+/// Alias for [[Queue.work_loop]].
+pub fn Queue.daemon<J: std.Storable + std.Clone>(mut q: Queue<J>, config: WorkerConfig) -> WorkReport needs { std.sys.Clock } {
+    Queue.work_loop(mut q, config)
+}
+
 /// Database job table migration (reserved version `900003`). `DatabaseQueue.new` applies it at
 /// construction, or apps can pass `queue_migrations()` to their own `Migrator.up`.
 pub fn queue_migrations() -> Vec<Migration> {
@@ -551,6 +615,35 @@ pub fn DatabaseQueue.work<J: std.Storable + std.Clone + std.Json>(q: DatabaseQue
         }
     }
     report
+}
+
+/// Runs [[DatabaseQueue.work]] repeatedly as a background worker loop.
+pub fn DatabaseQueue.work_loop<J: std.Storable + std.Clone + std.Json>(
+    q: DatabaseQueue<J>,
+    config: WorkerConfig,
+) -> WorkReport needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let total: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
+    let iterations: u64 = 0
+    let started: u64 = worker_now_ms()
+    loop {
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        let part: WorkReport = q.work(worker_now_ms())?
+        total = total.merge(part)
+        iterations += 1
+        if config.stop_when_empty && part.processed == 0 { break }
+        if config.duration_ms > 0 && worker_now_ms() >= started && worker_now_ms() - started >= config.duration_ms { break }
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        if config.sleep_ms > 0 { worker_sleep_ms(config.sleep_ms) }
+    }
+    total
+}
+
+/// Alias for [[DatabaseQueue.work_loop]].
+pub fn DatabaseQueue.daemon<J: std.Storable + std.Clone + std.Json>(
+    q: DatabaseQueue<J>,
+    config: WorkerConfig,
+) -> WorkReport needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    DatabaseQueue.work_loop(q, config)?
 }
 
 pub fn DatabaseQueue.retry_failed<J: std.Storable + std.Clone + std.Json>(_q: DatabaseQueue<J>, now_ms: u64) -> u64 needs { sql.Db } fails { sql.Error } {

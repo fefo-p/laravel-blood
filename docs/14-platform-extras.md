@@ -222,7 +222,7 @@ assert Seeder.reset(["roles"])? == 1
 | `Make.middleware(root, "auth")` | `app/Http/Middleware/AuthMiddleware.blood` |
 | `Make.request(root, "store-post")` | `app/Http/Requests/StorePostRequest.blood` |
 
-`Console.dispatch(root, args, now_ms)` parses `make:controller NAME`, `make:model NAME`, `make:migration NAME [VERSION]`, `make:seeder NAME`, `make:factory NAME`, `make:middleware NAME`, `make:request NAME`, and `help`, returning a `ConsoleResult { code, output }`. Names are normalized to `PascalCase` / `snake_case` (`studly_case` / `snake_case`).
+`Console.dispatch(root, args, now_ms)` parses `make:controller NAME`, `make:model NAME`, `make:migration NAME [VERSION]`, `make:seeder NAME`, `make:factory NAME`, `make:middleware NAME`, `make:request NAME`, and `help`, returning a `ConsoleResult { code, output }`. Names are normalized to `PascalCase` / `snake_case` (`studly_case` / `snake_case`). The skeleton ships `console.blood` (entry `laravel.console.main`) and `laravel-blood <command>` runs app commands from the app root: `migrate`, `migrate:status`, `migrate:rollback [steps]`, `make:*`, `list`/`help`; `laravel-blood --help` lists them all.
 
 ## Configuration cascade and validation
 

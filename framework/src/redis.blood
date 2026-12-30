@@ -1121,6 +1121,39 @@ pub fn RedisQueue.work<J: std.Storable + std.Clone + std.Json>(q: RedisQueue<J>,
     report
 }
 
+/// Runs [[RedisQueue.work]] repeatedly as a background worker loop.
+pub fn RedisQueue.work_loop<J: std.Storable + std.Clone + std.Json>(
+    q: RedisQueue<J>,
+    config: WorkerConfig,
+) -> WorkReport needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let total: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
+    let iterations: u64 = 0
+    let started: u64 = worker_now_ms()
+    loop {
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        let part: WorkReport = q.work(worker_now_ms())?
+        total = total.merge(part)
+        iterations += 1
+        if config.stop_when_empty && part.processed == 0 { break }
+        if config.duration_ms > 0 && worker_now_ms() >= started && worker_now_ms() - started >= config.duration_ms { break }
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        if config.sleep_ms > 0 { worker_sleep_ms(config.sleep_ms) }
+    }
+    total
+}
+
+/// Alias for [[RedisQueue.work_loop]].
+pub fn RedisQueue.daemon<J: std.Storable + std.Clone + std.Json>(
+    q: RedisQueue<J>,
+    config: WorkerConfig,
+) -> WorkReport needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    RedisQueue.work_loop(q, config)?
+}
+
 pub fn RedisQueue.retry_failed<J: std.Storable + std.Clone + std.Json>(q: RedisQueue<J>, now_ms: u64) -> u64 needs {
     std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
 } fails { sql.Error } {

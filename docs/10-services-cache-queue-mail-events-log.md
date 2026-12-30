@@ -60,7 +60,7 @@ pub fn drain(now_ms: u64) -> laravel.WorkReport needs { sql.Db } fails { sql.Err
 - `dispatch(job, now_ms)` runs immediately (available now); `later(job, delay_ms, now_ms)` schedules; `pending()`, `failed_count()`, `failed()`, `retry_failed(now_ms)`, `work(now_ms)`, `clear()`.
 - `WorkReport { processed, succeeded, released, failed }`.
 - In-memory `Queue` has the same handler/retry semantics plus `work_until_empty(q, now)` and `work_for(q, start, duration, tick)` for simulated time; tests cover both drivers.
-- A request/controller action should enqueue work and let an explicit worker action/process drain it (`queue.work(now_ms)`), or provide a separate worker loop. There is no background daemon built in.
+- A request/controller action should enqueue work and let a worker process drain it. Use `queue.work(now_ms)` in a loop or the `Queue.work_loop`/`DatabaseQueue.work_loop`/`RedisQueue.work_loop`/`SqsQueue.work_loop` daemons with `WorkerConfig` (Chapter 15); run them as a supervised process (systemd/supervisor or `blood run`).
 
 ## Mail
 

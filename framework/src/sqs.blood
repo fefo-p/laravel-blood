@@ -433,6 +433,35 @@ pub fn SqsQueue.work<J: std.Storable + std.Clone + std.Json>(
     report
 }
 
+/// Runs [[SqsQueue.work]] repeatedly as a background worker loop.
+pub fn SqsQueue.work_loop<J: std.Storable + std.Clone + std.Json>(
+    q: SqsQueue<J>,
+    config: WorkerConfig,
+) -> WorkReport needs { HttpTransport, std.sys.Clock } fails { sql.Error } {
+    let total: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
+    let iterations: u64 = 0
+    let started: u64 = worker_now_ms()
+    loop {
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        let part: WorkReport = q.work(worker_now_ms())?
+        total = total.merge(part)
+        iterations += 1
+        if config.stop_when_empty && part.processed == 0 { break }
+        if config.duration_ms > 0 && worker_now_ms() >= started && worker_now_ms() - started >= config.duration_ms { break }
+        if config.max_iterations > 0 && iterations >= config.max_iterations { break }
+        if config.sleep_ms > 0 { worker_sleep_ms(config.sleep_ms) }
+    }
+    total
+}
+
+/// Alias for [[SqsQueue.work_loop]].
+pub fn SqsQueue.daemon<J: std.Storable + std.Clone + std.Json>(
+    q: SqsQueue<J>,
+    config: WorkerConfig,
+) -> WorkReport needs { HttpTransport, std.sys.Clock } fails { sql.Error } {
+    SqsQueue.work_loop(q, config)?
+}
+
 /// Approximate number of pending messages in the SQS queue.
 pub fn SqsQueue.pending<J: std.Storable + std.Clone + std.Json>(q: SqsQueue<J>) -> u64 needs { HttpTransport, std.sys.Clock } fails { sql.Error } {
     Sqs.approximate_count(q.config) catch {

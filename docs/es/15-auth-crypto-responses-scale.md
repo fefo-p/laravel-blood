@@ -126,6 +126,19 @@ let res: Response = Metrics.response(metrics)   // text/plain; version=0.0.4
 
 `DatabaseQueue` guarda `priority` y `unique_key` con la migración `900007`, aplicada automáticamente por `DatabaseQueue.new`.
 
+### Demonios y bucles trabajadores
+
+`WorkerConfig { sleep_ms, max_iterations, duration_ms, stop_when_empty }` controla los bucles trabajadores; con los valores por defecto (`sleep_ms = 500`, límites en `0`, `stop_when_empty = false`) el bucle corre hasta que se detiene el proceso, apto para systemd/supervisor o un comando `blood run`:
+
+```blood
+let worker: WorkerConfig = WorkerConfig { sleep_ms: 500 }
+let report: WorkReport = queue.work_loop(worker)          // DatabaseQueue/RedisQueue/SqsQueue/Queue
+// alias: queue.daemon(worker)
+// en pruebas: WorkerConfig { sleep_ms: 0, stop_when_empty: true } o max_iterations/duration_ms
+```
+
+`Queue.work_loop`/`Queue.daemon` (memoria), `DatabaseQueue.work_loop`/`daemon`, `RedisQueue.work_loop`/`daemon` y `SqsQueue.work_loop`/`daemon` acumulan los `WorkReport` de cada tick con `WorkReport.merge`. `std.sys.Clock` impulsa `worker_now_ms()`/`worker_sleep_ms()`; en producción usa un bucle por proceso y deja que el supervisor gestione el reinicio.
+
 ## Caché avanzada
 
 Nuevos métodos de `CacheStore` (en `CacheStore.Memory` y `CacheStore.Database`):
@@ -152,11 +165,30 @@ let rows: Vec<User> = QueryBuilder.table("users")
 QueryBuilder.table("users").where_exists(subconsulta)
 QueryBuilder.table("users").where_not_exists(subconsulta)
 QueryBuilder.table("users").where_not_in_subquery("id", subconsulta)
+// Predicados correlacionados columna-columna dentro de la subconsulta:
+QueryBuilder.table("users").where_exists(
+    QueryBuilder.table("posts")
+        .where_column_eq("posts.user_id", "users.id")
+        .where_eq("published", sql.bool(true)),
+)
+QueryBuilder.table("users").where_exists(
+    QueryBuilder.table("posts").where_column_gt("posts.views", "users.min_views"),
+)
+let in_sub: Vec<User> = QueryBuilder.table("users")
+    .where_in_subquery(
+        "id",
+        QueryBuilder.table("posts")
+            .select(["posts.user_id"])
+            .where_column_eq("posts.user_id", "users.id"),
+    )
+    .get()?
+// También: where_column, where_column_ne/gt/gte/lt/lte, or_where_column_eq/ne,
+// y los equivalentes en WhereBuilder dentro de where_any/where_all.
 let matches: Vec<Post> = QueryBuilder.table("posts").where_full_text(["title", "body"], "blood").get()?
 let delivered: u64 = QueryBuilder.table("posts").order_by_asc("id").chunk<Post>(100, { batch => true })?
 ```
 
-La búsqueda full-text usa `LIKE` en SQLite, `to_tsvector`/`plainto_tsquery` en PostgreSQL y `MATCH ... AGAINST` en MySQL. `chunk` pagina sin cargar todo y se detiene si el cuerpo devuelve `false`.
+La búsqueda full-text usa `LIKE` en SQLite, `to_tsvector`/`plainto_tsquery` en PostgreSQL y `MATCH ... AGAINST` en MySQL. `chunk` pagina sin cargar todo y se detiene si el cuerpo devuelve `false`. Los predicados correlacionados comparan dos columnas citando cada segmento (`"posts"."user_id" = "users"."id"`); `bsqlite` 0.0.27 ejecuta correlaciones de igualdad en `EXISTS`/`IN`, mientras que las comparaciones correlacionadas con `<`/`>`/`<=`/`>=` se compilan para todos los dialectos y se ejecutan en PostgreSQL/MySQL (limitación conocida de `bsqlite`).
 
 ## Route model binding
 
@@ -252,6 +284,37 @@ provide { Broadcast.Memory } {
 
 `WebSocket` valida peticiones de upgrade (`is_upgrade`, `handshake_response` con `101` y `Sec-WebSocket-Accept`, `upgrade_response` con `426`/`400`), codifica frames RFC 6455 (`text_frame`, `client_text_frame`, `binary_frame`, `ping_frame`, `pong_frame`, `close_frame`, `encode_frame`, `encode_client_frame`) y decodifica frames (`decode_frame` -> `WebSocketDecode`). `Broadcast.handle_client` entiende comandos JSON `subscribe`, `unsubscribe` y `publish`. El hub no abre sockets: úsalo desde una ruta `http.Exchange`/`StreamApp` que haga el upgrade y bombee `Broadcast.drain` como frames; `WebSocket.broadcast_frames` concatena varios frames listos para escribir.
 
-## Pendiente en la hoja de ruta
+### Servidor externo tipo Reverb / Pusher
 
-Los predicados correlacionados en subconsultas y los demonios de colas en segundo plano siguen pendientes; usa `Queue.work_for`/`RedisQueue.work`/`SqsQueue.work` o un comando worker con `blood run` mientras tanto.
+Si se requiere escalar conexiones WebSocket fuera del proceso de la app, configura `BroadcastConfig` y usa la capa `Broadcast.Reverb` (compatible con Laravel Reverb y el protocolo Pusher):
+
+```blood
+let broadcast_config: BroadcastConfig = BroadcastConfig.from_config(config)
+    .with_endpoint("reverb.example.test", 443, "https")
+// con BROADCAST_CONNECTION=reverb y REVERB_APP_ID/KEY/SECRET/HOST/PORT/SCHEME en .env:
+provide {
+    std.sys.Host,
+    crypto.Unaudited,
+    tls.Unaudited,
+    http.Client.Host,
+    HttpTransport.Live,
+    Broadcast.Reverb(broadcast_config),
+} {
+    Broadcast.publish("chat", "message", "hola")
+    // o para propagar el error: Broadcast.try_publish(...) -> Result<(), BroadcastError>
+}
+let browser_ws: str = BroadcastConfig.websocket_url(broadcast_config) // ws(s)://.../app/<key>?protocol=7...
+let auth: BroadcastAuth = Reverb.channel_auth(broadcast_config, socket_id, "private-chat")
+let presence: BroadcastAuth = Reverb.presence_auth(
+    broadcast_config,
+    socket_id,
+    "presence-room",
+    Reverb.presence_channel_data("42", "{\"name\":\"Ada\"}"),
+) // expón auth/channel_data desde /broadcasting/auth
+```
+
+`Reverb.publish_request`/`publish_request_many` construyen la petición `POST /apps/<app_id>/events` firmada (`auth_key`, `auth_timestamp`, `auth_version=1.0`, `body_md5`, `auth_signature`), y `Reverb.publish_at` permite un timestamp determinista en pruebas con `HttpTransport.Fake`. `BroadcastConfig.from_config` lee `BROADCAST_CONNECTION`, `REVERB_*` (y admite `PUSHER_*` como alias), `BROADCAST_PATH_PREFIX` y `BROADCAST_TIMEOUT_MS`; `BroadcastConfig.events_url`/`base_url`/`websocket_url` generan las URLs. `Broadcast.Reverb` no mantiene suscripciones locales: las conexiones, canales y autorizaciones viven en el servidor externo.
+
+## Límites conocidos
+
+Los bucles `work_loop`/`daemon` no incluyen un supervisor de procesos: ejecútalos bajo systemd/supervisor o un comando `blood run`. El hub local no abre sockets por sí solo (necesita una ruta `http.Exchange`/`StreamApp` con upgrade) y en SQLite/bsqlite 0.0.27 las correlaciones con `<`/`>` en subconsultas requieren PostgreSQL/MySQL para ejecutarse en vivo.

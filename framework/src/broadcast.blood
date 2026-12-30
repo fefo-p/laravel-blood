@@ -149,10 +149,31 @@ pub fn BroadcastHub.clear(mut hub: BroadcastHub) {
     hub.history.clear()
 }
 
+/// Failure while publishing to an external broadcast server.
+@derive(Eq, Show)
+pub enum BroadcastError {
+    Http { message: str },
+    Status { status: u16, message: str },
+    Protocol { message: str },
+}
+
+/// Describes `err` for logs and HTTP error pages.
+pub fn BroadcastError.describe(err: BroadcastError) -> str {
+    match err {
+        .Http { message } => "broadcast transport failed: $message",
+        .Status { status, message } => "broadcast server answered $status: $message",
+        .Protocol { message } => "broadcast protocol error: $message",
+    }
+}
+
 /// Broadcast service shared across requests. The default [[Broadcast.Memory]] layer keeps
 /// subscriptions and queues in process memory.
 pub service Broadcast default Broadcast.Memory {
     fn publish(channel: str, event: str, payload: str) -> u64
+    fn try_publish(channel: str, event: str, payload: str) -> Result<(), BroadcastError> {
+        let _ = Broadcast.publish(channel, event, payload)
+        .Ok(())
+    }
     fn send(channel: str, event: str, payload: str) -> u64 {
         Broadcast.publish(channel, event, payload)
     }
