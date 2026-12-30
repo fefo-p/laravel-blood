@@ -270,3 +270,48 @@ test "make generators and console dispatch scaffold app files without overwritin
         assert mig_auto.code == 0 && mig_auto.output == ["Created database/migrations/12345_create_notes.blood"]
     }
 }
+
+test "make:migration registers generated migrations in the starter AppService" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-blood-register")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir).clone()
+        let service_path: str = std.path.join(root, "app/Services/AppService.blood")
+        std.sys.Fs.make_dir_all(std.path.join(root, "app/Services"))?
+        std.sys.write_text(service_path, "namespace app\n\npub fn migrations() -> Vec<laravel.Migration> {\n    let all: Vec<laravel.Migration> = app.user_migrations()\n    // laravel-blood:register-migrations\n    all\n}\n")?
+
+        let first: MakeResult = Make.migration(root, "fefo", 1798673191)?
+        assert first.files == ["database/migrations/1798673191_fefo.blood"]
+        assert first.updated == ["app/Services/AppService.blood"]
+        let after_first: str = std.sys.Fs.read_text(service_path)?
+        assert after_first.contains("    for migration in laravel.fefo_migrations() { all.push(migration.clone()) }\n    // laravel-blood:register-migrations\n")
+        assert after_first.contains("    let all: Vec<laravel.Migration> = app.user_migrations()\n")
+
+        let second: MakeResult = Make.migration(root, "create_posts", 1798673192)?
+        assert second.updated == ["app/Services/AppService.blood"]
+        let after_second: str = std.sys.Fs.read_text(service_path)?
+        assert after_second.contains("laravel.fefo_migrations()")
+        assert after_second.contains("laravel.create_posts_migrations()")
+        assert (after_second.find("laravel.fefo_migrations()") ?? 0) < (after_second.find("laravel.create_posts_migrations()") ?? 0)
+
+        let duplicate: MakeResult = Make.migration(root, "create_posts", 1798673192)?
+        assert duplicate.files.len() == 0 && duplicate.skipped.len() == 1 && duplicate.updated.len() == 0
+        let after_duplicate: str = std.sys.Fs.read_text(service_path)?
+        assert after_duplicate.split("laravel.create_posts_migrations()").len() == 2
+
+        let legacy_root: str = std.path.join(root, "legacy")
+        let legacy_service: str = std.path.join(legacy_root, "app/Services/AppService.blood")
+        std.sys.Fs.make_dir_all(std.path.join(legacy_root, "app/Services"))?
+        std.sys.write_text(legacy_service, "namespace app\n\npub fn migrations() -> Vec<laravel.Migration> {\n    app.user_migrations()\n}\n")?
+        let legacy: MakeResult = Make.migration(legacy_root, "add_flag", 77)?
+        assert legacy.files == ["database/migrations/77_add_flag.blood"]
+        assert legacy.updated == ["app/Services/AppService.blood"]
+        let upgraded: str = std.sys.Fs.read_text(legacy_service)?
+        assert upgraded.contains("    let all: Vec<laravel.Migration> = app.user_migrations()\n")
+        assert upgraded.contains("    for migration in laravel.add_flag_migrations() { all.push(migration.clone()) }\n    // laravel-blood:register-migrations\n    all\n}\n")
+
+        let dispatched: ConsoleResult = Console.dispatch(root, ["make:migration", "create_tags", "88"], 1_000)?
+        assert dispatched.code == 0
+        assert dispatched.output == ["Created database/migrations/88_create_tags.blood", "Updated app/Services/AppService.blood"]
+    }
+}

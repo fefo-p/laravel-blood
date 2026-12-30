@@ -1,9 +1,12 @@
 namespace app
 
-/// Application migrations. Add files under `database/migrations/` and return them from here
-/// (see `docs/08-sql-and-migrations.md` for the migration DSL).
+/// Application migrations. `laravel-blood make:migration NAME` writes the file and registers
+/// its `<name>_migrations()` function below; add manual migrations to `all` as well
+/// (see `docs/08-database-migrations-repositories.md` for the migration DSL).
 pub fn migrations() -> Vec<laravel.Migration> {
-    app.user_migrations()
+    let all: Vec<laravel.Migration> = app.user_migrations()
+    // laravel-blood:register-migrations
+    all
 }
 
 /// Boot step run when the `AppActions` layer is constructed: validate the application key, apply

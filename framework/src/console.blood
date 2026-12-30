@@ -5,11 +5,12 @@
 /// and an exit code, so an app can expose a tiny `blood run app.console` entrypoint.
 namespace laravel
 
-/// Generated (or skipped) relative paths for one [[Make]] call.
+/// Generated, updated, or skipped relative paths for one [[Make]] call.
 @derive(Eq, Show)
 pub struct MakeResult {
     pub files: Vec<str> = [],
     pub skipped: Vec<str> = [],
+    pub updated: Vec<str> = [],
 }
 
 /// Exit code and output lines from [[Console.dispatch]].
@@ -151,8 +152,72 @@ pub fn Make.model(root: str, raw_name: str) -> MakeResult needs { std.sys.Fs } f
     out
 }
 
+priv fn migration_registration_line(snake: str) -> str {
+    let line: str = "    for migration in laravel."
+    line.push(snake)
+    line.push("_migrations() { all.push(migration.clone()) }\n")
+    line
+}
+
+priv fn register_migration(root: str, snake: str, mut result: MakeResult) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let rel_path: str = "app/Services/AppService.blood"
+    let full: str = std.path.join(root, rel_path)
+    if !(std.sys.Fs.exists(full)?) { return }
+    let text_opt: Option<str> = try {
+        .Some(std.sys.Fs.read_text(full)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        _ => ?,
+    }
+    let .Some(text) = text_opt else { return }
+    let call: str = "laravel.${snake}_migrations()"
+    if text.contains(call) { return }
+    let marker: str = "    // laravel-blood:register-migrations"
+    let line: str = migration_registration_line(snake)
+    if text.contains(marker) {
+        let updated: str = text.replace(marker, "${line}${marker}")
+        std.sys.write_text(full, updated)?
+        result.updated.push(rel_path.clone())
+        return
+    }
+    let header: str = "pub fn migrations() -> Vec<laravel.Migration> {"
+    let start_index: u64 = text.find(header) ?? return
+    let body_start: u64 = start_index + header.len()
+    let n: u64 = text.len()
+    let bytes: [u8] = text
+    let depth: i64 = 1
+    let i: u64 = body_start
+    let close: Option<u64> = .None
+    while i < n {
+        let b: u8 = bytes[i]
+        if b == 123 {
+            depth += 1
+        } else if b == 125 {
+            depth -= 1
+            if depth == 0 {
+                close = .Some(i)
+                break
+            }
+        }
+        i += 1
+    }
+    let .Some(close_index) = close else { return }
+    let body: str = text[body_start..close_index].trim().clone()
+    if body.len() == 0 || body.contains("\n") || body.contains("let ") || body.contains(";") {
+        return
+    }
+    let before: str = text[..start_index].clone()
+    let after: str = text[close_index + 1..].clone()
+    let replacement: str = "\n    let all: Vec<laravel.Migration> = $body\n$line$marker\n    all\n}"
+    let updated: str = "$before$header$replacement$after"
+    std.sys.write_text(full, updated)?
+    result.updated.push(rel_path.clone())
+}
+
 /// Generates `database/migrations/<version>_<snake>.blood` with a starter migration returning
 /// `Vec<laravel.Migration>`. The table name is derived from the migration name after `create_`.
+/// The generated `<snake>_migrations()` function is also registered in
+/// `app/Services/AppService.blood` so `laravel-blood migrate` picks it up.
 pub fn Make.migration(root: str, raw_name: str, version: i64) -> MakeResult needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: MakeResult = MakeResult {}
     let snake: str = snake_case(raw_name)
@@ -182,7 +247,13 @@ pub fn Make.migration(root: str, raw_name: str, version: i64) -> MakeResult need
     content.push("        t.timestamps()\n")
     content.push("    })]\n")
     content.push("}\n")
-    record_write(root, path, content, mut out)?
+    let written: Option<bool> = write_generated(root, path, content)?
+    if written == .Some(true) {
+        out.files.push(path.clone())
+        register_migration(root, snake, mut out)?
+    } else if written == .Some(false) {
+        out.skipped.push(path.clone())
+    }
     out
 }
 
@@ -311,6 +382,9 @@ pub fn Console.dispatch(root: str, args: Vec<str>, now_ms: u64) -> ConsoleResult
     }
     for file in result.files {
         output.push("Created $file".clone())
+    }
+    for file in result.updated {
+        output.push("Updated $file".clone())
     }
     for file in result.skipped {
         output.push("Skipped $file (already exists)".clone())

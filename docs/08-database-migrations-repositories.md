@@ -34,7 +34,7 @@ Transactions: wrap work in `sql.tx_write(|mut tx: sql.Tx| -> () { provide { sql.
 
 ## Migrations
 
-Migrations are pure values built with `laravel.Migration` and applied through `laravel.Migrator`. They live under `database/migrations/` and are returned from `migrations()` in `app/Services/AppService.blood`.
+Migrations are pure values built with `laravel.Migration` and applied through `laravel.Migrator`. They live under `database/migrations/` and are returned from `migrations()` in `app/Services/AppService.blood`. `laravel-blood make:migration NAME [VERSION]` writes the file and registers its `<NAME>_migrations()` function in `AppService.blood` automatically; add hand-written migrations to the `all` list yourself.
 
 ```blood
 // database/migrations/0001_create_notes.blood
@@ -59,7 +59,11 @@ pub fn notes_migrations() -> Vec<laravel.Migration> {
 namespace app
 
 pub fn migrations() -> Vec<laravel.Migration> {
-    laravel.notes_migrations()
+    let all: Vec<laravel.Migration> = app.user_migrations()
+    for migration in laravel.notes_migrations() {
+        all.push(migration.clone())
+    }
+    all
 }
 
 pub fn boot_app(settings: laravel.AppSettings) -> () needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error, laravel.ConfigError } {
@@ -183,8 +187,8 @@ let has_title: bool = laravel.Schema.has_column("notes", "title")?
 
 ## Step-by-step: wire the Notes migration and repository
 
-1. Add `database/migrations/0001_create_notes.blood` with the `notes_migrations()` function above.
-2. Return `laravel.notes_migrations()` from `app/Services/AppService.blood:migrations()`.
+1. Add `database/migrations/0001_create_notes.blood` with the `notes_migrations()` function above (or run `laravel-blood make:migration create_notes 1`, which also registers it).
+2. If you created the file manually, add its `laravel.notes_migrations()` call to `app/Services/AppService.blood:migrations()`. `make:migration` skips this step by inserting the call into the `// laravel-blood:register-migrations` block automatically.
 3. Run `blood run` (boot applies migration v1) or `blood test` (boot applies it to the in-memory DB). Check the table with `curl` if you add a `/api/schema` route later.
 4. Add `app/Models/Note.blood` (or put the model + repository functions in `app/Services/AppService.blood` while learning) and create actions/controllers for list/create/delete using `note_repository()`.
 5. Add tests with `provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, ... AppActions }`; insert/find/delete through the repository or through HTTP endpoints.

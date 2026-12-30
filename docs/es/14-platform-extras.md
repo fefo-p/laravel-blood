@@ -216,13 +216,13 @@ assert Seeder.reset(["roles"])? == 1
 |---|---|
 | `Make.controller(root, "blog-post")` | `app/Http/Controllers/BlogPostController.blood` |
 | `Make.model(root, "blog-post")` | `app/Models/BlogPost.blood` |
-| `Make.migration(root, "create_posts", 42)` | `database/migrations/42_create_posts.blood` |
+| `Make.migration(root, "create_posts", 42)` | `database/migrations/42_create_posts.blood` y su registro en `app/Services/AppService.blood` |
 | `Make.seeder(root, "posts")` | `database/seeders/PostsSeeder.blood` |
 | `Make.factory(root, "posts")` | `database/factories/PostsFactory.blood` |
 | `Make.middleware(root, "auth")` | `app/Http/Middleware/AuthMiddleware.blood` |
 | `Make.request(root, "store-post")` | `app/Http/Requests/StorePostRequest.blood` |
 
-`Console.dispatch(root, args, now_ms)` interpreta `make:controller NAME`, `make:model NAME`, `make:migration NAME [VERSION]`, `make:seeder NAME`, `make:factory NAME`, `make:middleware NAME`, `make:request NAME` y `help`, devolviendo `ConsoleResult { code, output }`. Los nombres se normalizan con `studly_case` / `snake_case`. El esqueleto incluye `console.blood` (entry `laravel.console.main`) y `laravel-blood <command>` ejecuta los comandos de la app desde su raíz: `migrate`, `migrate:status`, `migrate:rollback [steps]`, `make:*`, `list`/`help`; `laravel-blood --help` lista todos ellos.
+`Console.dispatch(root, args, now_ms)` interpreta `make:controller NAME`, `make:model NAME`, `make:migration NAME [VERSION]`, `make:seeder NAME`, `make:factory NAME`, `make:middleware NAME`, `make:request NAME` y `help`, devolviendo `ConsoleResult { code, output }`. Los nombres se normalizan con `studly_case` / `snake_case`. `make:migration` también registra la llamada `<NAME>_migrations()` generada en `app/Services/AppService.blood` (actualizando el formato antiguo de `migrations()` de una sola expresión si hace falta) para que el siguiente `laravel-blood migrate` la detecte. El esqueleto incluye `console.blood` (entry `laravel.console.main`) y `laravel-blood <command>` ejecuta los comandos de la app desde su raíz: `migrate`, `migrate:status`, `migrate:rollback [steps]`, `make:*`, `list`/`help`; `laravel-blood --help` lista todos ellos.
 
 ## Cascada y validación de configuración
 

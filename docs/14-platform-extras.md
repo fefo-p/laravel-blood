@@ -231,13 +231,13 @@ assert Seeder.reset(["roles"])? == 1
 |---|---|
 | `Make.controller(root, "blog-post")` | `app/Http/Controllers/BlogPostController.blood` |
 | `Make.model(root, "blog-post")` | `app/Models/BlogPost.blood` |
-| `Make.migration(root, "create_posts", 42)` | `database/migrations/42_create_posts.blood` |
+| `Make.migration(root, "create_posts", 42)` | `database/migrations/42_create_posts.blood` plus registration in `app/Services/AppService.blood` |
 | `Make.seeder(root, "posts")` | `database/seeders/PostsSeeder.blood` |
 | `Make.factory(root, "posts")` | `database/factories/PostsFactory.blood` |
 | `Make.middleware(root, "auth")` | `app/Http/Middleware/AuthMiddleware.blood` |
 | `Make.request(root, "store-post")` | `app/Http/Requests/StorePostRequest.blood` |
 
-`Console.dispatch(root, args, now_ms)` parses `make:controller NAME`, `make:model NAME`, `make:migration NAME [VERSION]`, `make:seeder NAME`, `make:factory NAME`, `make:middleware NAME`, `make:request NAME`, and `help`, returning a `ConsoleResult { code, output }`. Names are normalized to `PascalCase` / `snake_case` (`studly_case` / `snake_case`). The skeleton ships `console.blood` (entry `laravel.console.main`) and `laravel-blood <command>` runs app commands from the app root: `migrate`, `migrate:status`, `migrate:rollback [steps]`, `make:*`, `list`/`help`; `laravel-blood --help` lists them all.
+`Console.dispatch(root, args, now_ms)` parses `make:controller NAME`, `make:model NAME`, `make:migration NAME [VERSION]`, `make:seeder NAME`, `make:factory NAME`, `make:middleware NAME`, `make:request NAME`, and `help`, returning a `ConsoleResult { code, output }`. Names are normalized to `PascalCase` / `snake_case` (`studly_case` / `snake_case`). `make:migration` also registers the generated `<NAME>_migrations()` call in `app/Services/AppService.blood` (upgrading the legacy single-expression `migrations()` shape when needed) so the next `laravel-blood migrate` sees it. The skeleton ships `console.blood` (entry `laravel.console.main`) and `laravel-blood <command>` runs app commands from the app root: `migrate`, `migrate:status`, `migrate:rollback [steps]`, `make:*`, `list`/`help`; `laravel-blood --help` lists them all.
 
 ## Configuration cascade and validation
 

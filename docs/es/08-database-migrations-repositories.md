@@ -34,7 +34,7 @@ Transacciones: envuelve el trabajo en `sql.tx_write(|mut tx: sql.Tx| -> () { pro
 
 ## Migraciones
 
-Las migraciones son valores puros construidos con `laravel.Migration` y aplicados mediante `laravel.Migrator`. Viven en `database/migrations/` y se devuelven desde `migrations()` en `app/Services/AppService.blood`.
+Las migraciones son valores puros construidos con `laravel.Migration` y aplicados mediante `laravel.Migrator`. Viven en `database/migrations/` y se devuelven desde `migrations()` en `app/Services/AppService.blood`. `laravel-blood make:migration NOMBRE [VERSION]` escribe el archivo y registra automáticamente su función `<NOMBRE>_migrations()` en `AppService.blood`; las migraciones escritas a mano se añaden a la lista `all`.
 
 ```blood
 // database/migrations/0001_create_notes.blood
@@ -59,7 +59,11 @@ pub fn notes_migrations() -> Vec<laravel.Migration> {
 namespace app
 
 pub fn migrations() -> Vec<laravel.Migration> {
-    laravel.notes_migrations()
+    let all: Vec<laravel.Migration> = app.user_migrations()
+    for migration in laravel.notes_migrations() {
+        all.push(migration.clone())
+    }
+    all
 }
 
 pub fn boot_app(settings: laravel.AppSettings) -> () needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error, laravel.ConfigError } {
@@ -183,8 +187,8 @@ let has_title: bool = laravel.Schema.has_column("notes", "title")?
 
 ## Paso a paso: conectar la migración y el repositorio de Notes
 
-1. Añade `database/migrations/0001_create_notes.blood` con la función `notes_migrations()` de arriba.
-2. Devuelve `laravel.notes_migrations()` desde `app/Services/AppService.blood:migrations()`.
+1. Añade `database/migrations/0001_create_notes.blood` con la función `notes_migrations()` de arriba (o ejecuta `laravel-blood make:migration create_notes 1`, que también la registra).
+2. Si creaste el archivo a mano, añade la llamada `laravel.notes_migrations()` en `app/Services/AppService.blood:migrations()`. `make:migration` se ahorra ese paso insertando la llamada en el bloque `// laravel-blood:register-migrations` automáticamente.
 3. Ejecuta `blood run` (el arranque aplica la migración v1) o `blood test` (el arranque la aplica a la BD en memoria). Comprueba la tabla con `curl` si añades más adelante una ruta `/api/schema`.
 4. Añade `app/Models/Note.blood` (o pon el modelo y las funciones de repositorio en `app/Services/AppService.blood` mientras aprendes) y crea acciones/controladores para listar/crear/eliminar usando `note_repository()`.
 5. Añade pruebas con `provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, ... AppActions }`; inserta/encuentra/elimina a través del repositorio o de los endpoints HTTP.
