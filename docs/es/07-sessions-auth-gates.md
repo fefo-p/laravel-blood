@@ -23,11 +23,13 @@ laravel.Sessions.configure(
 
 `boot_app(settings)` en `app/Services/AppService.blood` llama a esto cuando se construye la capa `AppActions` y ejecuta `Sessions.gc(now_ms())` una vez. El helper `start_session` del starter (usado por `begin_web` y los demás helpers de entrada de sesión) también ejecuta `Sessions.gc(now)` antes de `Sessions.begin`, de modo que las sesiones expiradas se recuperan de forma perezosa en las peticiones con sesión sin necesidad de un planificador independiente. `Sessions.Database` aplica su propia migración de esquema automáticamente; `Sessions.Memory` es para pruebas/desarrollo local al proceso.
 
+`now_ms()` en `app/Http/Controllers/WebHelpers.blood` devuelve milisegundos Unix epoch del reloj de pared (`std.sys.Clock.wall()`, acotado a `0` antes de la época), coherente con URLs firmadas, tokens de acción, caducidad de tokens API, TTL de caché y marcas de sesión. Usa `std.perf.now_ns()` solo para duraciones monótonas como ventanas de límite de peticiones o medición de tiempo transcurrido, nunca para expiraciones persistidas.
+
 ### Iniciar, usar y confirmar una sesión
 
 ```blood
-pub fn visit(req: laravel.Request) -> laravel.Response needs { laravel.Sessions } fails { sql.Error } {
-    let now: u64 = std.perf.now_ns() / 1_000_000
+pub fn visit(req: laravel.Request) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let now: u64 = now_ms()
     let session: laravel.Session = laravel.Sessions.begin(req, now)?
 
     let visits: str = session.get("visits") ?? "0"
@@ -93,7 +95,7 @@ laravel.Auth.logout(mut session)                  // invalidates and rotates the
 Llama a estas funciones después de `Sessions.begin` y antes de `Sessions.commit`. Al cerrar sesión, lanza un mensaje flash **después** de `Auth.logout` (invalidate limpia las bolsas flash):
 
 ```blood
-pub fn logout_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions } fails { sql.Error } {
+pub fn logout_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let now: u64 = now_ms()
     let session: laravel.Session = laravel.Sessions.begin(req, now)?
     laravel.Auth.logout(mut session)

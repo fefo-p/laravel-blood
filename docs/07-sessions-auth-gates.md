@@ -23,11 +23,13 @@ laravel.Sessions.configure(
 
 `boot_app(settings)` in `app/Services/AppService.blood` calls this when the `AppActions` layer is constructed and runs `Sessions.gc(now_ms())` once. The starter's `start_session` helper (used by `begin_web` and the other session-entry helpers) also runs `Sessions.gc(now)` before `Sessions.begin`, so expired sessions are reclaimed lazily on session-bearing requests without a separate scheduler. `Sessions.Database` applies its own schema migration automatically; `Sessions.Memory` is for tests/process-local development.
 
+`now_ms()` in `app/Http/Controllers/WebHelpers.blood` returns Unix epoch milliseconds from the wall clock (`std.sys.Clock.wall()`, clamped to `0` before the epoch), matching signed URLs, action tokens, API token expiry, cache TTLs, and session timestamps. Use `std.perf.now_ns()` only for monotonic durations such as rate-limit windows or elapsed-time measurements, never for persisted expiry timestamps.
+
 ### Begin, use, and commit a session
 
 ```blood
-pub fn visit(req: laravel.Request) -> laravel.Response needs { laravel.Sessions } fails { sql.Error } {
-    let now: u64 = std.perf.now_ns() / 1_000_000
+pub fn visit(req: laravel.Request) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let now: u64 = now_ms()
     let session: laravel.Session = laravel.Sessions.begin(req, now)?
 
     let visits: str = session.get("visits") ?? "0"
@@ -93,7 +95,7 @@ laravel.Auth.logout(mut session)                  // invalidates and rotates the
 Call these after `Sessions.begin` and before `Sessions.commit`. On logout, flash a message **after** `Auth.logout` (invalidate clears flash bags):
 
 ```blood
-pub fn logout_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions } fails { sql.Error } {
+pub fn logout_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let now: u64 = now_ms()
     let session: laravel.Session = laravel.Sessions.begin(req, now)?
     laravel.Auth.logout(mut session)

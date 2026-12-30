@@ -7,7 +7,7 @@ Este capítulo cubre los servicios auxiliares disponibles para controladores y h
 El servicio `laravel.CacheStore` almacena valores de tipo cadena con un TTL opcional. El tiempo siempre es explícito (`now_ms`) para que las pruebas sean deterministas.
 
 ```blood
-let now: u64 = std.perf.now_ns() / 1_000_000
+let now: u64 = now_ms()   // milisegundos Unix epoch del reloj de pared
 
 laravel.CacheStore.put("stats:projects", "12", .Some(15_000), now)?  // 15s TTL
 laravel.CacheStore.forever("site:tagline", "Plan work. Ship with clarity.")?

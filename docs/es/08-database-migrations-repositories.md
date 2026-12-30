@@ -62,7 +62,7 @@ pub fn migrations() -> Vec<laravel.Migration> {
     laravel.notes_migrations()
 }
 
-pub fn boot_app(settings: laravel.AppSettings) -> () needs { sql.Db, laravel.Sessions } fails { sql.Error, laravel.ConfigError } {
+pub fn boot_app(settings: laravel.AppSettings) -> () needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error, laravel.ConfigError } {
     laravel.validate_app_key(settings)?
     let _applied: u64 = laravel.Migrator.up(migrations())?
     laravel.Sessions.configure(settings.session_cookie, settings.session_lifetime_ms, settings.session_secure, "Lax")?

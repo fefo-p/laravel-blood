@@ -113,7 +113,7 @@ pub fn contact_form(req: laravel.Request, settings: laravel.AppSettings) -> lara
     laravel.Response.html(200, page).with_cookie(ctx.cookie)
 }
 
-pub fn contact_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions } fails { sql.Error } {
+pub fn contact_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
         ("name", "required|string|min:2|max:80"),
         ("email", "required|email|max:180"),
@@ -125,7 +125,7 @@ pub fn contact_submit(req: laravel.Request, settings: laravel.AppSettings) -> la
     flash_redirect(req, settings, "/contact", "Thanks! Your message was received.")?
 }
 
-pub fn flash_redirect(req: laravel.Request, settings: laravel.AppSettings, location: str, message: str) -> laravel.Response needs { laravel.Sessions } fails { sql.Error } {
+pub fn flash_redirect(req: laravel.Request, settings: laravel.AppSettings, location: str, message: str) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let now: u64 = now_ms()
     let session: laravel.Session = laravel.Sessions.begin(req, now)?
     session.flash("flash", message)

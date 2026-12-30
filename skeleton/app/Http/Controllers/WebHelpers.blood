@@ -1,7 +1,10 @@
 namespace app
 
-pub fn now_ms() -> u64 {
-    std.perf.now_ns() / 1_000_000
+/// Current Unix epoch time in milliseconds from the wall clock (clamped to 0 before the epoch).
+/// Use `std.perf.now_ns()` only for monotonic durations, never for persisted expiry timestamps.
+pub fn now_ms() -> u64 needs { std.sys.Clock } {
+    let ts: std.time.Timestamp = std.sys.Clock.wall()
+    if ts.ns <= 0 { 0 } else { (ts.ns / 1_000_000).to_u64() }
 }
 
 pub struct WebContext {
@@ -19,7 +22,7 @@ pub fn start_session(req: laravel.Request, now: u64) -> laravel.Session needs { 
 
 /// Begins/resumes the session, reads the current flash message, commits the cookie, and derives
 /// the CSRF token for forms.
-pub fn begin_web(req: laravel.Request, _settings: laravel.AppSettings) -> WebContext needs { laravel.Sessions } fails { sql.Error } {
+pub fn begin_web(req: laravel.Request, _settings: laravel.AppSettings) -> WebContext needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let now: u64 = now_ms()
     let session: laravel.Session = start_session(req, now)?
     let flash: str = session.get("flash") ?? ""

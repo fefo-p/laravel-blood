@@ -1,5 +1,12 @@
 namespace laravel
 
+priv layer WallClock(fixed_ns: i64): std.sys.Clock {
+    fn now() -> u64 { 42u64 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: fixed_ns } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
 priv fn skeleton_key_rejected(settings: AppSettings) -> bool {
     let outcome: Result<(), laravel.ConfigError> = try {
         let _: () = validate_app_key(settings)?
@@ -13,7 +20,7 @@ priv fn skeleton_key_rejected(settings: AppSettings) -> bool {
 
 test "home, health, API health, and compiled CSS respond" {
     provide {
-        std.sys.Clock.Fixed,
+        WallClock(1_798_649_897_123_456_789),
         std.sys.Random.Fixed,
         std.sys.SystemFs,
         sql.sqlite.Memory,
@@ -287,6 +294,33 @@ test "home, health, API health, and compiled CSS respond" {
         let refreshed: laravel.TestResponse = client.get(application, "/")
         assert refreshed.status_is(200)
         assert !laravel.Sessions.has(stale_cookie.value)?
+    }
+}
+
+test "now_ms uses Unix epoch wall-clock milliseconds" {
+    provide { WallClock(1_798_649_897_123_456_789) } {
+        let now: u64 = app.now_ms()
+        assert now == 1_798_649_897_123
+        let url: str = SignedUrl.temporary("/lab/verify", "secret", 1_000, now)
+        assert url.contains("expires=1798649898123")
+        assert SignedUrl.verify(Request.new(.Get, url), "secret", now + 999)
+        assert !SignedUrl.verify(Request.new(.Get, url), "secret", now + 1_000)
+    }
+    provide { WallClock(-5_000_000) } {
+        assert app.now_ms() == 0
+    }
+    provide { WallClock(0) } {
+        assert app.now_ms() == 0
+    }
+    provide { WallClock(1_798_649_897_123_456_789), std.sys.Random.Fixed, sql.sqlite.Memory, Sessions.Database } {
+        Sessions.configure("epoch_session", 60_000, false, "Lax")?
+        let now: u64 = app.now_ms()
+        let req: Request = Request.get("/")
+        let session: Session = Sessions.begin(req, now)?
+        let cookie: Cookie = Sessions.commit(session, now)?
+        assert Sessions.has(cookie.value)?
+        let stored: i64 = sql.scalar<i64>("SELECT last_seen_ms FROM sessions LIMIT 1", [])?
+        assert stored == 1_798_649_897_123
     }
 }
 

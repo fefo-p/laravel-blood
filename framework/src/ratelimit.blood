@@ -388,7 +388,8 @@ priv fn client_identity(req: Request, cfg: ThrottleConfig) -> str {
 
 /// Checks `req` against the active [[RateLimiter]] using `cfg`. Returns `None` when allowed, or a
 /// `429` response (JSON when the request wants JSON) carrying `Retry-After`, `X-RateLimit-Limit`,
-/// and `X-RateLimit-Remaining: 0` when denied. Uses the wall clock (`std.perf.now_ns`).
+/// and `X-RateLimit-Remaining: 0` when denied. Uses the monotonic clock (`std.perf.now_ns`) for
+/// relative window durations.
 pub fn throttle_check(req: Request, cfg: ThrottleConfig) -> Option<Response> needs { RateLimiter } {
     let now_ms: u64 = std.perf.now_ns() / 1_000_000
     let key: str = throttle_key(req, cfg)

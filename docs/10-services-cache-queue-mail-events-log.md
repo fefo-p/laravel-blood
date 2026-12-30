@@ -7,7 +7,7 @@ This chapter covers the supporting services available to controllers and helpers
 The `laravel.CacheStore` service stores string values with optional TTL. Time is always explicit (`now_ms`) so tests are deterministic.
 
 ```blood
-let now: u64 = std.perf.now_ns() / 1_000_000
+let now: u64 = now_ms()   // Unix epoch milliseconds from the wall clock
 
 laravel.CacheStore.put("stats:projects", "12", .Some(15_000), now)?  // 15s TTL
 laravel.CacheStore.forever("site:tagline", "Plan work. Ship with clarity.")?
