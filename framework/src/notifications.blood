@@ -1,10 +1,18 @@
 /// Multi-channel notifications: a [[Notification]] value renders to mail ([[Notification.to_mail]])
 /// or persists to the `notifications` table for the in-app database channel
-/// ([[Notifications.push]], [[Notifications.for_user]], [[Notifications.mark_read]]). Migration uses
-/// reserved version `900006`.
+/// ([[Notifications.push]], [[Notifications.for_user]], [[Notifications.mark_read]]).
+/// Migration uses reserved version `900006`.
 namespace laravel
 
-/// A user-facing notification with an optional call-to-action link.
+/// Canonical notification channel names.
+pub const NOTIFICATION_CHANNEL_MAIL: str = "mail"
+pub const NOTIFICATION_CHANNEL_DATABASE: str = "database"
+pub const NOTIFICATION_CHANNEL_SMS: str = "sms"
+pub const NOTIFICATION_CHANNEL_BROADCAST: str = "broadcast"
+pub const NOTIFICATION_CHANNEL_LOG: str = "log"
+
+/// A user-facing notification with an optional call-to-action link and a `via` channel list.
+/// When `channels` is empty, dispatch uses [[NotificationConfig.channels]].
 @derive(std.Json, Eq, Show)
 pub struct Notification {
     pub title: str,
@@ -12,11 +20,34 @@ pub struct Notification {
     pub level: str = "info",
     pub action_url: str = "",
     pub action_text: str = "",
+    pub channels: Vec<str> = [],
 }
 
 /// Creates an informational notification.
 pub fn Notification.new(title: str, body: str) -> Notification {
-    Notification { title: title.clone(), body: body.clone(), level: "info", action_url: "", action_text: "" }
+    Notification { title: title.clone(), body: body.clone(), level: "info", action_url: "", action_text: "", channels: [] }
+}
+
+/// Sets the Laravel-style `via` channel list (`email`/`db` aliases are normalized and duplicates
+/// removed). An empty list falls back to [[NotificationConfig.channels]].
+pub fn Notification.via(move n: Notification, channels: Vec<str>) -> Notification {
+    n.channels = normalize_notification_channels(channels)
+    n
+}
+
+/// Alias for [[Notification.via]].
+pub fn Notification.with_channels(move n: Notification, channels: Vec<str>) -> Notification {
+    n.channels = normalize_notification_channels(channels)
+    n
+}
+
+/// Appends one channel to the notification's `via` list if not already present.
+pub fn Notification.with_channel(move n: Notification, channel: str) -> Notification {
+    let name: str = notification_channel_name(channel)
+    if name.len() > 0 && !n.channels.contains(name.clone()) {
+        n.channels.push(name)
+    }
+    n
 }
 
 /// Sets severity level (`info`, `success`, `warning`, `error`).
@@ -30,6 +61,153 @@ pub fn Notification.with_action(move n: Notification, url: str, label: str) -> N
     n.action_url = url.clone()
     n.action_text = label.clone()
     n
+}
+
+/// Normalizes one channel name: trims, lowercases, and maps `email`/`e-mail` to `mail` and `db`
+/// to `database`. Unknown names are returned lowercased so dispatch can report them.
+pub fn notification_channel_name(raw: str) -> str {
+    let name: str = std.text.ascii_lower_str(raw.trim().clone())
+    if name == "email" || name == "e-mail" { return NOTIFICATION_CHANNEL_MAIL.clone() }
+    if name == "db" { return NOTIFICATION_CHANNEL_DATABASE.clone() }
+    name
+}
+
+/// Whether `channel` names a built-in notification channel (`mail`, `database`, `sms`,
+/// `broadcast`, or `log`; aliases accepted).
+pub fn is_supported_notification_channel(channel: str) -> bool {
+    let name: str = notification_channel_name(channel)
+    name == NOTIFICATION_CHANNEL_MAIL
+        || name == NOTIFICATION_CHANNEL_DATABASE
+        || name == NOTIFICATION_CHANNEL_SMS
+        || name == NOTIFICATION_CHANNEL_BROADCAST
+        || name == NOTIFICATION_CHANNEL_LOG
+}
+
+/// Normalizes a list of channel names, dropping blanks and duplicates while preserving order.
+pub fn normalize_notification_channels(channels: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for raw in channels {
+        let name: str = notification_channel_name(raw)
+        if name.len() > 0 && !out.contains(name.clone()) {
+            out.push(name)
+        }
+    }
+    out
+}
+
+/// Parses a comma-separated channel list such as `NOTIFICATION_CHANNELS=email,db,sms`.
+pub fn parse_notification_channels(raw: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for part in raw.split(",") {
+        let name: str = part.trim().clone()
+        if name.len() > 0 { parts.push(name) }
+    }
+    normalize_notification_channels(parts)
+}
+
+/// Formats normalized channels back into a comma-separated string.
+pub fn format_notification_channels(channels: Vec<str>) -> str {
+    std.text.join(normalize_notification_channels(channels), ",")
+}
+
+/// Application-level notification transport defaults. `channels` selects one or more drivers
+/// (`mail`/`email`, `database`/`db`, `sms`, `broadcast`, `log`); `from` is the mail sender.
+@derive(Eq, Show)
+pub struct NotificationConfig {
+    pub channels: Vec<str> = ["mail", "database"],
+    pub from: str = "app@example.test",
+}
+
+/// Default configuration: mail + database inbox, sender `app@example.test`.
+pub fn NotificationConfig.default() -> NotificationConfig {
+    NotificationConfig {}
+}
+
+/// Reads `NOTIFICATION_CHANNELS` (comma-separated, default `mail,database`) and `MAIL_FROM_ADDRESS`
+/// from `cfg`.
+pub fn NotificationConfig.from_config(cfg: Config) -> NotificationConfig {
+    let raw_channels: str = cfg.get("NOTIFICATION_CHANNELS", "mail,database")
+    let parsed: Vec<str> = parse_notification_channels(raw_channels)
+    let channels: Vec<str> = if parsed.len() > 0 { parsed } else { parse_notification_channels("mail,database") }
+    let from: str = cfg.get("MAIL_FROM_ADDRESS", "app@example.test")
+    NotificationConfig { channels, from }
+}
+
+/// Per-channel recipient routing data, mirroring Laravel's `routeNotificationFor` helpers.
+@derive(std.Json, Eq, Show)
+pub struct NotificationRecipient {
+    pub user_id: i64 = 0,
+    pub email: str = "",
+    pub phone: str = "",
+    pub broadcast_channel: str = "",
+}
+
+/// Creates a recipient for `user_id` (use `0` for guests); add channel addresses with the
+/// builder methods below.
+pub fn NotificationRecipient.new(user_id: i64) -> NotificationRecipient {
+    NotificationRecipient { user_id }
+}
+
+/// Creates a guest recipient (`user_id = 0`).
+pub fn NotificationRecipient.guest() -> NotificationRecipient {
+    NotificationRecipient {}
+}
+
+/// Sets the email address used by the `mail` channel.
+pub fn NotificationRecipient.with_email(move r: NotificationRecipient, email: str) -> NotificationRecipient {
+    r.email = email.clone()
+    r
+}
+
+/// Sets the phone number used by the `sms` channel.
+pub fn NotificationRecipient.with_phone(move r: NotificationRecipient, phone: str) -> NotificationRecipient {
+    r.phone = phone.clone()
+    r
+}
+
+/// Sets the broadcast channel used by the `broadcast` channel.
+pub fn NotificationRecipient.with_broadcast_channel(move r: NotificationRecipient, channel: str) -> NotificationRecipient {
+    r.broadcast_channel = channel.clone()
+    r
+}
+
+/// Outcome for one notification channel attempt.
+@derive(std.Json, Eq, Show)
+pub struct NotificationChannelResult {
+    pub channel: str,
+    pub delivered: bool,
+    pub detail: str,
+}
+
+/// Outcome of [[Notifications.send]] across every selected channel.
+@derive(std.Json, Eq, Show)
+pub struct NotificationReport {
+    pub channels: Vec<str>,
+    pub results: Vec<NotificationChannelResult>,
+    pub database_id: Option<i64> = .None,
+}
+
+/// Channels that delivered successfully, in dispatch order.
+pub fn NotificationReport.delivered_channels(r: NotificationReport) -> Vec<str> {
+    let out: Vec<str> = []
+    for result in r.results {
+        if result.delivered { out.push(result.channel.clone()) }
+    }
+    out
+}
+
+/// Channels that were skipped or failed, in dispatch order.
+pub fn NotificationReport.failed_channels(r: NotificationReport) -> Vec<str> {
+    let out: Vec<str> = []
+    for result in r.results {
+        if !result.delivered { out.push(result.channel.clone()) }
+    }
+    out
+}
+
+/// Whether every selected channel delivered.
+pub fn NotificationReport.all_delivered(r: NotificationReport) -> bool {
+    r.results.len() > 0 && r.failed_channels().len() == 0
 }
 
 /// Renders the notification as a plain-text [[MailMessage]].
@@ -77,8 +255,17 @@ pub fn StoredNotification.notification(s: StoredNotification) -> Notification {
     }
 }
 
-/// Database notification inbox helpers.
+/// Database notification inbox helpers and multi-channel dispatch.
 pub struct Notifications {}
+
+/// Resolves the channel list for `n`: the notification's non-empty `via` list wins, otherwise
+/// `config.channels`; if both are empty, defaults to `mail`.
+pub fn Notifications.resolve_channels(n: Notification, config: NotificationConfig) -> Vec<str> {
+    let selected: Vec<str> = normalize_notification_channels(n.channels)
+    if selected.len() > 0 { return selected }
+    let configured: Vec<str> = normalize_notification_channels(config.channels)
+    if configured.len() > 0 { configured } else { [NOTIFICATION_CHANNEL_MAIL.clone()] }
+}
 
 /// Table migration for `notifications` (reserved version `900006`).
 pub fn notification_migrations() -> Vec<Migration> {

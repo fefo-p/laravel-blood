@@ -1,0 +1,82 @@
+namespace laravel
+
+test "notification channels normalize aliases, parse comma lists, and dedupe" {
+    assert notification_channel_name(" Email ") == "mail"
+    assert notification_channel_name("e-mail") == "mail"
+    assert notification_channel_name("DB") == "database"
+    assert notification_channel_name(" SMS ") == "sms"
+    assert notification_channel_name("Broadcast") == "broadcast"
+    assert notification_channel_name("LOG") == "log"
+    assert notification_channel_name("custom") == "custom"
+    assert is_supported_notification_channel("email")
+    assert is_supported_notification_channel("db")
+    assert is_supported_notification_channel("database")
+    assert is_supported_notification_channel("sms")
+    assert is_supported_notification_channel("broadcast")
+    assert is_supported_notification_channel("log")
+    assert !is_supported_notification_channel("custom")
+
+    assert parse_notification_channels("email, db, sms, EMAIL, , log") == ["mail", "database", "sms", "log"]
+    assert parse_notification_channels("  ") == []
+    assert normalize_notification_channels(["mail", "email", "", "db"]) == ["mail", "database"]
+    assert format_notification_channels(["email", "DB", "mail"]) == "mail,database"
+
+    let n: Notification = Notification.new("Hi", "Body")
+        .via(["email", "db", "email", "sms"])
+    assert n.channels == ["mail", "database", "sms"]
+    let with_one: Notification = Notification.new("Hi", "Body").with_channel("log").with_channel("LOG")
+    assert with_one.channels == ["log"]
+    let aliased: Notification = Notification.new("Hi", "Body").with_channels(["DB"])
+    assert aliased.channels == ["database"]
+}
+
+test "NotificationConfig reads channels and sender from .env" {
+    let defaults: NotificationConfig = NotificationConfig.default()
+    assert defaults.channels == ["mail", "database"]
+    assert defaults.from == "app@example.test"
+
+    let cfg: Config = Config.from_pairs([
+        ("NOTIFICATION_CHANNELS", "email, db, sms"),
+        ("MAIL_FROM_ADDRESS", "notify@example.test"),
+    ])
+    let parsed: NotificationConfig = NotificationConfig.from_config(cfg)
+    assert parsed.channels == ["mail", "database", "sms"]
+    assert parsed.from == "notify@example.test"
+
+    let empty: Config = Config.from_pairs([("NOTIFICATION_CHANNELS", "")])
+    assert NotificationConfig.from_config(empty).channels == ["mail", "database"]
+}
+
+test "notification recipients and channel resolution support defaults and overrides" {
+    let recipient: NotificationRecipient = NotificationRecipient.new(7)
+        .with_email("ada@example.test")
+        .with_phone("+5491100000000")
+        .with_broadcast_channel("users.7")
+    assert recipient.user_id == 7
+    assert recipient.email == "ada@example.test"
+    assert recipient.phone == "+5491100000000"
+    assert recipient.broadcast_channel == "users.7"
+    let guest: NotificationRecipient = NotificationRecipient.guest().with_email("guest@example.test")
+    assert guest.user_id == 0 && guest.email == "guest@example.test"
+
+    let config: NotificationConfig = NotificationConfig { channels: ["db", "sms"], from: "app@example.test" }
+    let defaulted: Notification = Notification.new("Alert", "Disk full")
+    assert Notifications.resolve_channels(defaulted, config) == ["database", "sms"]
+    let overridden: Notification = Notification.new("Alert", "Disk full").via(["email", "log"])
+    assert Notifications.resolve_channels(overridden, config) == ["mail", "log"]
+    let fallback: NotificationConfig = NotificationConfig { channels: [], from: "app@example.test" }
+    assert Notifications.resolve_channels(defaulted, fallback) == ["mail"]
+
+    let report: NotificationReport = NotificationReport {
+        channels: ["mail", "database", "sms"],
+        results: [
+            NotificationChannelResult { channel: "mail", delivered: true, detail: "ada@example.test" },
+            NotificationChannelResult { channel: "database", delivered: true, detail: "id=1" },
+            NotificationChannelResult { channel: "sms", delivered: false, detail: "missing phone recipient" },
+        ],
+        database_id: .Some(1),
+    }
+    assert report.delivered_channels() == ["mail", "database"]
+    assert report.failed_channels() == ["sms"]
+    assert !report.all_delivered()
+}
