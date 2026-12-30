@@ -1,0 +1,100 @@
+/// SMS delivery behind the `Sms` service, mirroring `Mail`: `Sms.Memory` records messages for
+/// tests, `Sms.Log` writes each message through `Log.info`, and `Sms.Null` discards them.
+/// Applications can provide a custom `Sms` layer for a real provider without changing notification
+/// dispatch code.
+namespace laravel
+
+/// One outbound SMS message.
+@derive(std.Json, Eq, Show)
+pub struct SmsMessage {
+    pub to: str,
+    pub body: str,
+    pub from: str = "",
+}
+
+/// Creates an SMS message to `to` with `body`.
+pub fn SmsMessage.new(to: str, body: str) -> SmsMessage {
+    SmsMessage { to: to.clone(), body: body.clone(), from: "" }
+}
+
+/// Sets the optional sender id / originating number.
+pub fn SmsMessage.with_from(move m: SmsMessage, from: str) -> SmsMessage {
+    m.from = from.clone()
+    m
+}
+
+/// SMS transport service shared across requests.
+pub service Sms default Sms.Memory {
+    fn send(message: SmsMessage)
+    fn len() -> u64
+    fn is_empty() -> bool
+    fn messages() -> Vec<SmsMessage>
+    fn last() -> Option<SmsMessage>
+    fn clear()
+}
+
+/// In-memory SMS transport layer behind `Sms`; useful for local development and tests.
+pub layer Sms.Memory: Sms {
+    let messages: std.sync.Shared<std.sync.Mutex<Vec<SmsMessage>>> = std.sync.Shared.new_mutex<Vec<SmsMessage>>([])
+
+    fn send(message: SmsMessage) {
+        std.sync.Shared.with_mutex<Vec<SmsMessage>, ()>(messages, |mut items: Vec<SmsMessage>| -> () {
+            items.push(message.clone())
+        })
+    }
+
+    fn len() -> u64 {
+        std.sync.Shared.with_mutex<Vec<SmsMessage>, u64>(messages, |mut items: Vec<SmsMessage>| -> u64 {
+            items.len()
+        })
+    }
+
+    fn is_empty() -> bool {
+        std.sync.Shared.with_mutex<Vec<SmsMessage>, bool>(messages, |mut items: Vec<SmsMessage>| -> bool {
+            items.is_empty()
+        })
+    }
+
+    fn messages() -> Vec<SmsMessage> {
+        std.sync.Shared.with_mutex<Vec<SmsMessage>, Vec<SmsMessage>>(messages, |mut items: Vec<SmsMessage>| -> Vec<SmsMessage> {
+            items.clone()
+        })
+    }
+
+    fn last() -> Option<SmsMessage> {
+        std.sync.Shared.with_mutex<Vec<SmsMessage>, Option<SmsMessage>>(messages, |mut items: Vec<SmsMessage>| -> Option<SmsMessage> {
+            let count: u64 = items.len()
+            if count == 0 { .None } else { .Some(items[count - 1].clone()) }
+        })
+    }
+
+    fn clear() {
+        std.sync.Shared.with_mutex<Vec<SmsMessage>, ()>(messages, |mut items: Vec<SmsMessage>| -> () {
+            items.clear()
+        })
+    }
+}
+
+/// Log-backed SMS transport: writes each message through `Log.info` and keeps no outbox.
+pub layer Sms.Log: Sms needs { Log } {
+    fn send(message: SmsMessage) {
+        let sender: str = if message.from.len() > 0 { " from ${message.from}" } else { "" }
+        Log.info("sms to ${message.to}$sender: ${message.body}")
+    }
+
+    fn len() -> u64 { 0 }
+    fn is_empty() -> bool { true }
+    fn messages() -> Vec<SmsMessage> { [] }
+    fn last() -> Option<SmsMessage> { .None }
+    fn clear() {}
+}
+
+/// Discards every SMS message.
+pub layer Sms.Null: Sms {
+    fn send(_message: SmsMessage) {}
+    fn len() -> u64 { 0 }
+    fn is_empty() -> bool { true }
+    fn messages() -> Vec<SmsMessage> { [] }
+    fn last() -> Option<SmsMessage> { .None }
+    fn clear() {}
+}

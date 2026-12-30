@@ -1,0 +1,37 @@
+namespace laravel
+
+test "sms memory layer records, returns, and clears messages" {
+    provide { Sms.Memory } {
+        Sms.clear()
+        assert Sms.is_empty() && Sms.len() == 0
+        assert Sms.last() is .None
+        Sms.send(SmsMessage.new("+100", "One").with_from("APP"))
+        Sms.send(SmsMessage.new("+200", "Two"))
+        assert Sms.len() == 2 && !Sms.is_empty()
+        let all: Vec<SmsMessage> = Sms.messages()
+        assert all[0].to == "+100" && all[0].from == "APP" && all[0].body == "One"
+        assert all[1].to == "+200" && all[1].from == ""
+        let .Some(last) = Sms.last() else { assert false; return }
+        assert last.body == "Two"
+        Sms.clear()
+        assert Sms.is_empty() && Sms.messages().len() == 0
+    }
+}
+
+test "sms log layer writes messages through Log" {
+    provide { Log.Memory, Sms.Log } {
+        Log.clear()
+        Sms.send(SmsMessage.new("+5491100000000", "Hello").with_from("Blood"))
+        assert Sms.len() == 0 && Sms.is_empty() && Sms.messages().len() == 0
+        assert Sms.last() is .None
+        Sms.clear()
+        let records: Vec<LogRecord> = Log.entries()
+        assert records.len() == 1
+        assert records[0].level == "info"
+        assert records[0].message == "sms to +5491100000000 from Blood: Hello"
+    }
+    provide { Sms.Null } {
+        Sms.send(SmsMessage.new("+1", "ignored"))
+        assert Sms.is_empty() && Sms.len() == 0
+    }
+}

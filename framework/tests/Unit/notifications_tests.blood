@@ -82,7 +82,7 @@ test "notification recipients and channel resolution support defaults and overri
 }
 
 test "notification mail channel sends through Mail and reports missing recipients" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory, Sms.Memory } {
         Mail.clear()
         let config: NotificationConfig = NotificationConfig { channels: ["email"], from: "notify@example.test" }
         let recipient: NotificationRecipient = NotificationRecipient.new(0).with_email("ada@example.test")
@@ -113,7 +113,7 @@ test "notification mail channel sends through Mail and reports missing recipient
 }
 
 test "notification database channel stores inbox rows alongside other selected channels" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory, Sms.Memory } {
         Mail.clear()
         let config: NotificationConfig = NotificationConfig { channels: ["db", "email"], from: "notify@example.test" }
         let recipient: NotificationRecipient = NotificationRecipient.new(9).with_email("ada@example.test")
@@ -143,5 +143,33 @@ test "notification database channel stores inbox rows alongside other selected c
         assert second.all_delivered()
         assert second.database_id is .Some(_)
         assert Notifications.unread_count(9)? == 2
+    }
+}
+
+test "notification sms channel sends through Sms and reports missing phones" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory, Sms.Memory } {
+        Sms.clear()
+        let config: NotificationConfig = NotificationConfig { channels: ["sms"], from: "notify@example.test" }
+        let recipient: NotificationRecipient = NotificationRecipient.new(0).with_phone("+5491100000000")
+        let n: Notification = Notification.new("Code", "Your code is 1234")
+            .with_action("https://example.test/verify", "Verify")
+        let report: NotificationReport = Notifications.send(n, recipient, config, 1_000)?
+        assert report.channels == ["sms"]
+        assert report.all_delivered()
+        assert report.results[0].detail == "+5491100000000"
+        assert Sms.len() == 1
+        let .Some(sent) = Sms.last() else { assert false; return }
+        assert sent.to == "+5491100000000"
+        assert sent.body == "Code: Your code is 1234 https://example.test/verify"
+
+        let missing: NotificationReport = Notifications.send(
+            Notification.new("No phone", "Body"),
+            NotificationRecipient.guest(),
+            config,
+            2_000,
+        )?
+        assert missing.failed_channels() == ["sms"]
+        assert missing.results[0].detail == "missing phone recipient"
+        assert Sms.len() == 1
     }
 }

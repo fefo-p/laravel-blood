@@ -1,6 +1,8 @@
 /// Multi-channel notifications: a [[Notification]] value renders to mail ([[Notification.to_mail]])
 /// or persists to the `notifications` table for the in-app database channel
 /// ([[Notifications.push]], [[Notifications.for_user]], [[Notifications.mark_read]]).
+/// [[Notifications.send]] dispatches to the notification's `via` channels (or the configured
+/// defaults) supporting `mail`/`email`, `database`/`db`, `sms`, `broadcast`, and `log`.
 /// Migration uses reserved version `900006`.
 namespace laravel
 
@@ -210,6 +212,23 @@ pub fn NotificationReport.all_delivered(r: NotificationReport) -> bool {
     r.results.len() > 0 && r.failed_channels().len() == 0
 }
 
+/// Renders the notification as compact SMS text: title, body, and optional action link.
+pub fn Notification.to_sms_text(n: Notification) -> str {
+    let text: str = n.title.clone()
+    text.push(": ")
+    text.push(n.body)
+    if n.action_url.len() > 0 {
+        text.push(" ")
+        text.push(n.action_url)
+    }
+    text
+}
+
+/// Builds an [[SmsMessage]] for `to` from the notification.
+pub fn Notification.to_sms(n: Notification, to: str) -> SmsMessage {
+    SmsMessage.new(to, n.to_sms_text())
+}
+
 /// Renders the notification as a plain-text [[MailMessage]].
 pub fn Notification.to_mail(n: Notification, from: str, to: str) -> MailMessage {
     let text: str = n.title.clone()
@@ -276,7 +295,7 @@ pub fn Notifications.send(
     recipient: NotificationRecipient,
     config: NotificationConfig,
     now_ms: u64,
-) -> NotificationReport needs { Mail, sql.Db } fails { sql.Error } {
+) -> NotificationReport needs { Mail, Sms, sql.Db } fails { sql.Error } {
     let channels: Vec<str> = Notifications.resolve_channels(n, config)
     let results: Vec<NotificationChannelResult> = []
     let database_id: Option<i64> = .None
@@ -306,6 +325,23 @@ pub fn Notifications.send(
                 delivered: true,
                 detail: "id=$id",
             })
+            continue
+        }
+        if channel == NOTIFICATION_CHANNEL_SMS {
+            if recipient.phone.trim().len() == 0 {
+                results.push(NotificationChannelResult {
+                    channel: channel.clone(),
+                    delivered: false,
+                    detail: "missing phone recipient",
+                })
+            } else {
+                Sms.send(n.to_sms(recipient.phone))
+                results.push(NotificationChannelResult {
+                    channel: channel.clone(),
+                    delivered: true,
+                    detail: recipient.phone.clone(),
+                })
+            }
             continue
         }
         results.push(NotificationChannelResult {
