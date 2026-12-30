@@ -61,7 +61,7 @@ priv fn db_repo_migrations() -> Vec<Migration> {
 }
 
 test "SQL repository inserts, finds, updates, deletes, and counts rows on SQLite" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         assert Migrator.up(db_repo_migrations())? == 1
         let repo: SqlRepository<DbPost> = db_repo()
         assert SqlRepository.count(repo)? == 0
@@ -105,7 +105,7 @@ test "SQL repository inserts, finds, updates, deletes, and counts rows on SQLite
 }
 
 test "SQL repository binds hostile text and enforces migrated constraints" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let _ = Migrator.up(db_repo_migrations())?
         let repo: SqlRepository<DbPost> = db_repo()
         let evil: str = "'; DROP TABLE posts; --"
@@ -123,7 +123,7 @@ test "SQL repository binds hostile text and enforces migrated constraints" {
 }
 
 test "SQL repository filters by bound column values and deletes with delete_where" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let _ = Migrator.up(db_repo_migrations())?
         let repo: SqlRepository<DbPost> = db_repo()
         let _ = SqlRepository.insert(repo, dbpost("A", "body a"))?
@@ -151,7 +151,7 @@ test "SQL repository filters by bound column values and deletes with delete_wher
 }
 
 test "SQL repository paginates with metadata and clamps out-of-range pages" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let _ = Migrator.up(db_repo_migrations())?
         let repo: SqlRepository<DbPost> = db_repo()
         for i in 1..=5 {
@@ -175,7 +175,7 @@ test "SQL repository paginates with metadata and clamps out-of-range pages" {
 }
 
 test "SQL repository reports misconfigured repositories as Usage errors" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let _ = Migrator.up(db_repo_migrations())?
         let broken: SqlRepository<DbPost> = SqlRepository.new<DbPost>(
             "posts",
@@ -193,7 +193,7 @@ test "SQL repository reports misconfigured repositories as Usage errors" {
 }
 
 test "SQL repository participates in a sql.tx_write transaction through sql.InTx" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let _ = Migrator.up(db_repo_migrations())?
         let repo: SqlRepository<DbPost> = db_repo()
         let tx_id: i64 = sql.tx_write(|mut tx: sql.Tx| -> i64 {
@@ -277,7 +277,7 @@ test "SQL repository emits parameterized dialect-neutral SQL for a PostgreSQL re
 }
 
 test "SQL repository save upserts by id and insert_with_id restores explicit ids" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let _ = Migrator.up(db_repo_migrations())?
         let repo: SqlRepository<DbPost> = db_repo()
 

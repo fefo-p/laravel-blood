@@ -51,7 +51,7 @@ A generated project has the following layout:
 my-app/
   workspace.blood          # workspace root: members [".", "vendor/*"], toolchain, grants
   package.blood            # your application package (entry: laravel.main)
-  package.lock             # locked Blood dependencies (http, sql, sql.sqlite, sql.pg, pg, config, ...)
+  package.lock             # locked Blood dependencies (http, sql, sql.sqlite, sql.pg, pg, crypto, tls, config, ...)
   .env.example             # every config key with defaults; copy to .env
   herd.yml                 # Herd app-server manifest (name = directory name; runs blood run)
   app/                     # your application code (namespace app)

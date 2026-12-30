@@ -316,7 +316,7 @@ test "production settings hide docs and require a real APP_KEY" {
 }
 
 test "SQLite hardening restricts the database and sidecar permissions to owner-only" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let dir = std.r#test.TempDir.with_prefix("laravel-bloodline-db")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root: str = std.r#test.TempDir.path(dir)

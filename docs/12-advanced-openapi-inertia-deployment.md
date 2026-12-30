@@ -108,7 +108,7 @@ Checklist before sharing/hosting:
 
 - Blood is pre-alpha; cryptography/TLS are unaudited. PBKDF2 password hashing uses 600,000 iterations by default (matching OWASP guidance) but cookie signing and crypto are not production-hardened; there is no bcrypt/argon2/rehash yet.
 - No dynamic imports/reflection or proc-macros: routes use explicit action ids and one layer; `Actions`/services are explicit Blood `needs`.
-- SQLite/PostgreSQL/MySQL supported; MySQL adapter is plain TCP `mysql_native_password` only (no TLS, compression, caching_sha2, prepared statements, >16 MiB packets). PostgreSQL uses Blood's TLS/crypto.
+- SQLite/PostgreSQL/MySQL supported; MySQL adapter is plain TCP `mysql_native_password` only (no TLS, compression, caching_sha2, prepared statements, >16 MiB packets). PostgreSQL uses Blood's `crypto.Crypto`/`tls.Tls`; the starter provides the unaudited `crypto.Unaudited`/`tls.Unaudited` layers at `main`, and operators can swap in audited layers (or `tls.Disabled` to fail closed) without changing app code.
 - Query builder has groups/aggregates/upsert but no subqueries/CTEs yet.
 - Relationships cover numeric/string keys, pivots with string payloads, morph-many and typed morph-to; no dynamic model classes, so MorphTo targets are passed explicitly.
 - No background daemon for queues: run work explicitly in a loop/command. No SMTP transport (Mail.Memory/Mail.Log only). No Redis/S3/SQS drivers, no file log rotation, no `.env.{APP_ENV}` cascade, no cached config.

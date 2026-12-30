@@ -27,7 +27,7 @@ Useful optional flags:
 laravel-blood -v               # print installer/framework version (same as --version)
 laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
 laravel-blood --update         # from an app root: update all app files to the latest version
-laravel-blood --update 0.24.0  # from an app root: update to a specific version
+laravel-blood --update 0.25.0  # from an app root: update to a specific version
 ```
 
 `-k`/`--generate-key` generates 32 random bytes encoded as `APP_KEY=base64:...`. On a fresh install the placeholder key in `.env.example` is replaced automatically. If an existing app's `.env` already has a real `APP_KEY`, running `laravel-blood -k <existing-app-dir>` prints a warning with the current value and asks whether to replace it (`[y/N]`); answer `y` or `yes` to replace, otherwise it keeps the existing value and does not rewrite source files.

@@ -110,7 +110,7 @@ pub fn record_activity(event: str, payload: str) -> str needs { laravel.Log } {
 }
 ```
 
-Están disponibles `forget(event)`, `has_listeners`, `listener_count`, `event_names` y `clear`. Como las listas de oyentes con punteros a función no se pueden almacenar en un servicio `Shared<Mutex<...>>` en Blood 0.0.26, construye un `EventDispatcher` donde se use (o mantenlo como un valor puro que se pasa a través de los helpers).
+Están disponibles `forget(event)`, `has_listeners`, `listener_count`, `event_names` y `clear`. Como las listas de oyentes con punteros a función no se pueden almacenar en un servicio `Shared<Mutex<...>>` en Blood 0.0.28, construye un `EventDispatcher` donde se use (o mantenlo como un valor puro que se pasa a través de los helpers).
 
 ## Registro (logging)
 

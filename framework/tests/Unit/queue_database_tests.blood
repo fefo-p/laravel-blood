@@ -17,7 +17,7 @@ priv fn db_job(label: str, succeed_on: u64) -> DbQueueJob {
 }
 
 test "database queue persists jobs, retries with backoff, and tracks failures" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let q: DatabaseQueue<DbQueueJob> = DatabaseQueue.new(db_queue_handler)?
         q.set_max_attempts(3)
         q.set_backoff_ms(100)

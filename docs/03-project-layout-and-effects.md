@@ -10,19 +10,18 @@ A generated app contains a workspace root:
 // workspace.blood
 Workspace {
     members: [".", "vendor/*"]
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
-        Grant { via: ["sql.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+        Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
 }
 ```
 
 - `members: [".", "vendor/*"]` treats the project root as your app package and every immediate directory inside `vendor/` that has a `package.blood` as another workspace package.
-- `toolchain` pins the Blood compiler (`0.0.26`).
-- `grants` approve capability pass-through for transitive dependencies (`http` → `schedule`/`tls`, `sql.sqlite` → `bsqlite`). Grants belong in the workspace root (or a standalone non-workspace package manifest), not in a member `package.blood`. A package that is declared as a direct `Dep` in any manifest (for example `pg`, which `public/index.blood` uses directly) carries its capabilities on that `Dep` edge and must not also appear in a root `Grant`.
+- `toolchain` pins the Blood compiler (`0.0.28`).
+- `grants` approve capability pass-through for transitive dependencies (`http` → `schedule`/`tls.io`, `sql.sqlite` → `bsqlite`) and must name a `source` (`.Blood` for the package store or `.Git { url, path? }` for a git source). Grants belong in the workspace root (or a standalone non-workspace package manifest), not in a member `package.blood`. A package that is declared as a direct `Dep` in any manifest (for example `pg`, `crypto`, or `tls`, which `public/index.blood` uses directly) carries its capabilities on that `Dep` edge and must not also appear in a root `Grant`.
 
 The application package manifest at the project root:
 
@@ -47,18 +46,21 @@ Package {
         }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
-        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Dep { name: "sql.pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
         Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "crypto", source: .Blood }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
 }
 ```
 
 - `entry` names the default program (`laravel.main` in `public/index.blood`).
 - `caps` bounds host access your package may provide/use; `test_caps` widens it for tests that need local filesystem persistence (`TempDir`, `SystemFs`, `SystemEnv`).
-- `deps` lists every package this app references directly. Blood 0.0.26 rejects undeclared package references, so app files that use `http.*`, `sql.*`, `sql.sqlite.*`, `sql.pg.*`, or `pg.*` must list those packages here even though `laravel_bloodline` also depends on them. `.Path` points at a workspace member; `.Blood` pulls an external stdlib/package dependency pinned in `package.lock`.
+- `deps` lists every package this app references directly. Blood 0.0.28 rejects undeclared package references, so app files that use `http.*`, `sql.*`, `sql.sqlite.*`, `sql.pg.*`, `pg.*`, `crypto.*`, or `tls.*` must list those packages here even though `laravel_bloodline` also depends on them. `.Path` points at a workspace member; `.Blood` pulls an external stdlib/package dependency pinned in `package.lock`.
 - The framework package itself declares the external Blood dependencies (`http`, `sql`, `sql.sqlite`, `sql.pg`, `config`) and their narrower `caps`.
-- `package.lock` pins those external dependencies. Keep it committed and run `blood pkg lock` after manifest changes.
+- `package.lock` pins those external dependencies (14 with `crypto`). Keep it committed and run `blood pkg lock` after manifest changes.
+- `sql.sqlite.Memory`/`sql.sqlite.Open` need `std.sys.Random` (provided by `std.sys.Host` at runtime; add `std.sys.Random.Fixed` to SQLite test scopes). PostgreSQL's `sql.pg` pool needs `crypto.Crypto` and `tls.Tls`: `public/index.blood` wraps `main` in `provide { std.sys.Host, crypto.Unaudited, tls.Unaudited }` (swap in audited layers or `tls.Disabled` to fail closed).
 
 The framework lives in `vendor/laravel_bloodline/`:
 
@@ -182,16 +184,18 @@ service Sessions {
 Production wires database-backed layers in `public/index.blood`:
 
 ```blood
-provide {
-    sql.sqlite.Open(db_path, .{}),
-    laravel.Sessions.Database,
-    laravel.CacheStore.Database,
-    laravel.Log.File("storage/logs/laravel.log"),
-    laravel.Mail.Log,
-    app.AppActions(settings.clone()),
-    app.Http(settings.clone()),
-} {
-    app.serve_app(config, settings, connection)?
+provide { std.sys.Host, crypto.Unaudited, tls.Unaudited } {
+    provide {
+        sql.sqlite.Open(db_path, .{}),
+        laravel.Sessions.Database,
+        laravel.CacheStore.Database,
+        laravel.Log.File("storage/logs/laravel.log"),
+        laravel.Mail.Log,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        app.serve_app(config, settings, connection)?
+    }
 }
 ```
 

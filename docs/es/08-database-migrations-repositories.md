@@ -5,16 +5,19 @@ Laravel Bloodline se comunica con SQL a través del servicio `sql.Db` del paquet
 ## Capas de base de datos
 
 ```blood
-// SQLite in-memory (tests/tools): provide a clock explicitly.
-provide { std.sys.Clock.Fixed, sql.sqlite.Memory } { ... }
+// SQLite in-memory (tests/tools): provide a clock and Random explicitly.
+provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } { ... }
 
-// SQLite file: std.sys.Host supplies Fs/Clock.
+// SQLite file: std.sys.Host supplies Fs/Clock/Random.
 provide { std.sys.Host, sql.sqlite.Open("database.db", .{}) } { ... }
 
-// PostgreSQL (URL or explicit config): std.sys.Host supplies Net/Dns/Random.
-let pool: sql.pg.Pool = sql.pg.Pool.open_url("postgres://user:pass@127.0.0.1:5432/app")?
-defer sql.pg.Pool.close(pool)
-provide { std.sys.Host, sql.pg.Pooled(pool) } { ... }
+// PostgreSQL (URL or explicit config): Host supplies Net/Dns/Random; sql.pg also needs
+// crypto.Crypto and tls.Tls (crypto.Unaudited/tls.Unaudited here; tls.Disabled fails closed).
+provide { std.sys.Host, crypto.Unaudited, tls.Unaudited } {
+    let pool: sql.pg.Pool = sql.pg.Pool.open_url("postgres://user:pass@127.0.0.1:5432/app")?
+    defer sql.pg.Pool.close(pool)
+    provide { sql.pg.Pooled(pool) } { ... }
+}
 
 // MySQL via the bundled in-language adapter:
 let mysql: laravel.MysqlConfig = laravel.MysqlConfig {
@@ -159,7 +162,7 @@ let removed: bool = laravel.SqlRepository.delete(note_repository(), created.id.t
 let removed_count: u64 = laravel.SqlRepository.delete_where(note_repository(), "views", sql.int(0))?
 ```
 
-- Los valores siempre se enlazan (`?`, reescrito por `sql.pg`); los identificadores provienen de la configuración de confianza del repositorio y se entrecomillan según el dialecto (`"` en SQLite/PostgreSQL, comillas invertidas en MySQL). En SQLite con Blood 0.0.26, los objetos de esquema inexistentes (tablas, columnas, índices, vistas, triggers) fallan con `sql.Error.Usage`; `sql.Error.NotFound` está reservado para filas inexistentes.
+- Los valores siempre se enlazan (`?`, reescrito por `sql.pg`); los identificadores provienen de la configuración de confianza del repositorio y se entrecomillan según el dialecto (`"` en SQLite/PostgreSQL, comillas invertidas en MySQL). En SQLite con Blood 0.0.28, los objetos de esquema inexistentes (tablas, columnas, índices, vistas, triggers) fallan con `sql.Error.Usage`; `sql.Error.NotFound` está reservado para filas inexistentes.
 - SQLite/PostgreSQL usan `INSERT/UPDATE ... RETURNING` para ids generados y filas almacenadas en un solo viaje de ida y vuelta. MySQL (sin `RETURNING`) usa `LAST_INSERT_ID()` + reselección para inserciones y reselección después de actualizaciones.
 - `save(model)` actualiza por id cuando la fila existe; en caso contrario inserta con ese id explícito; un id cero inserta con un id generado. `insert_with_id` siempre usa el id explícito (y no avanza las secuencias de identidad de PostgreSQL).
 - Una mala configuración (número incorrecto de valores, tabla/columna vacía, `IN` vacío) falla con `sql.Error.Usage`; los errores de base de datos se propagan como valores `sql.Error` tipados.
@@ -183,7 +186,7 @@ let has_title: bool = laravel.Schema.has_column("notes", "title")?
 2. Devuelve `laravel.notes_migrations()` desde `app/Services/AppService.blood:migrations()`.
 3. Ejecuta `blood run` (el arranque aplica la migración v1) o `blood test` (el arranque la aplica a la BD en memoria). Comprueba la tabla con `curl` si añades más adelante una ruta `/api/schema`.
 4. Añade `app/Models/Note.blood` (o pon el modelo y las funciones de repositorio en `app/Services/AppService.blood` mientras aprendes) y crea acciones/controladores para listar/crear/eliminar usando `note_repository()`.
-5. Añade pruebas con `provide { std.sys.Clock.Fixed, sql.sqlite.Memory, ... AppActions }`; inserta/encuentra/elimina a través del repositorio o de los endpoints HTTP.
+5. Añade pruebas con `provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, ... AppActions }`; inserta/encuentra/elimina a través del repositorio o de los endpoints HTTP.
 6. Restablece los datos locales en cualquier momento con `rm -f database.db*`.
 
 Siguiente: [Capítulo 9 — Constructor de consultas y relaciones](09-query-builder-relationships.md).

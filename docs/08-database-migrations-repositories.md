@@ -5,16 +5,19 @@ Laravel Bloodline talks to SQL through the `sql.Db` service from the `sql` packa
 ## Database layers
 
 ```blood
-// SQLite in-memory (tests/tools): provide a clock explicitly.
-provide { std.sys.Clock.Fixed, sql.sqlite.Memory } { ... }
+// SQLite in-memory (tests/tools): provide a clock and Random explicitly.
+provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } { ... }
 
-// SQLite file: std.sys.Host supplies Fs/Clock.
+// SQLite file: std.sys.Host supplies Fs/Clock/Random.
 provide { std.sys.Host, sql.sqlite.Open("database.db", .{}) } { ... }
 
-// PostgreSQL (URL or explicit config): std.sys.Host supplies Net/Dns/Random.
-let pool: sql.pg.Pool = sql.pg.Pool.open_url("postgres://user:pass@127.0.0.1:5432/app")?
-defer sql.pg.Pool.close(pool)
-provide { std.sys.Host, sql.pg.Pooled(pool) } { ... }
+// PostgreSQL (URL or explicit config): Host supplies Net/Dns/Random; sql.pg also needs
+// crypto.Crypto and tls.Tls (crypto.Unaudited/tls.Unaudited here; tls.Disabled fails closed).
+provide { std.sys.Host, crypto.Unaudited, tls.Unaudited } {
+    let pool: sql.pg.Pool = sql.pg.Pool.open_url("postgres://user:pass@127.0.0.1:5432/app")?
+    defer sql.pg.Pool.close(pool)
+    provide { sql.pg.Pooled(pool) } { ... }
+}
 
 // MySQL via the bundled in-language adapter:
 let mysql: laravel.MysqlConfig = laravel.MysqlConfig {
@@ -159,7 +162,7 @@ let removed: bool = laravel.SqlRepository.delete(note_repository(), created.id.t
 let removed_count: u64 = laravel.SqlRepository.delete_where(note_repository(), "views", sql.int(0))?
 ```
 
-- Values are always bound (`?`, rewritten by `sql.pg`); identifiers come from trusted repository configuration and are quoted per dialect (`"` on SQLite/PostgreSQL, backticks on MySQL). On SQLite in Blood 0.0.26, missing schema objects (tables, columns, indexes, views, triggers) fail with `sql.Error.Usage`; `sql.Error.NotFound` is reserved for missing rows.
+- Values are always bound (`?`, rewritten by `sql.pg`); identifiers come from trusted repository configuration and are quoted per dialect (`"` on SQLite/PostgreSQL, backticks on MySQL). On SQLite in Blood 0.0.28, missing schema objects (tables, columns, indexes, views, triggers) fail with `sql.Error.Usage`; `sql.Error.NotFound` is reserved for missing rows.
 - SQLite/PostgreSQL use `INSERT/UPDATE ... RETURNING` for one-round-trip generated ids and stored rows. MySQL (no `RETURNING`) uses `LAST_INSERT_ID()` + re-select for inserts and re-select after updates.
 - `save(model)` updates by id when the row exists, otherwise inserts with that explicit id; a zero id inserts with a generated id. `insert_with_id` always uses the explicit id (and does not advance PostgreSQL identity sequences).
 - Misconfiguration (wrong value count, empty table/column, empty `IN`) fails `sql.Error.Usage`; database errors propagate as typed `sql.Error` values.
@@ -183,7 +186,7 @@ let has_title: bool = laravel.Schema.has_column("notes", "title")?
 2. Return `laravel.notes_migrations()` from `app/Services/AppService.blood:migrations()`.
 3. Run `blood run` (boot applies migration v1) or `blood test` (boot applies it to the in-memory DB). Check the table with `curl` if you add a `/api/schema` route later.
 4. Add `app/Models/Note.blood` (or put the model + repository functions in `app/Services/AppService.blood` while learning) and create actions/controllers for list/create/delete using `note_repository()`.
-5. Add tests with `provide { std.sys.Clock.Fixed, sql.sqlite.Memory, ... AppActions }`; insert/find/delete through the repository or through HTTP endpoints.
+5. Add tests with `provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, ... AppActions }`; insert/find/delete through the repository or through HTTP endpoints.
 6. Reset local data anytime with `rm -f database.db*`.
 
 Next: [Chapter 9 — Query builder and relationships](09-query-builder-relationships.md).

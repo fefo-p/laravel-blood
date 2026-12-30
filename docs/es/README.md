@@ -27,12 +27,12 @@ Qué crea la instalación:
 Opciones del instalador:
 
 ```sh
-./laravel-blood -v                  # or --version: laravel-blood 0.24.0 (Laravel Bloodline 0.24.0)
+./laravel-blood -v                  # or --version: laravel-blood 0.25.0 (Laravel Bloodline 0.25.0)
 ./laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 ./laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 ./laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
 ./laravel-blood --update            # from an app root: update all app files to the latest release
-./laravel-blood --update 0.24.0     # from an app root: update to a specific version (v0.24.0 also accepted)
+./laravel-blood --update 0.25.0     # from an app root: update to a specific version (v0.25.0 also accepted)
 ./laravel-blood --help              # usage and options
 ```
 
@@ -52,7 +52,7 @@ Un proyecto generado tiene la siguiente estructura:
 my-app/
   workspace.blood          # workspace root: members [".", "vendor/*"], toolchain, grants
   package.blood            # your application package (entry: laravel.main)
-  package.lock             # locked Blood dependencies (http, sql, sql.sqlite, sql.pg, pg, config, ...)
+  package.lock             # locked Blood dependencies (http, sql, sql.sqlite, sql.pg, pg, crypto, tls, config, ...)
   .env.example             # every config key with defaults; copy to .env
   herd.yml                 # manifiesto de app-server de Herd (name = directorio; ejecuta blood run)
   app/                     # your application code (namespace app)

@@ -29,7 +29,8 @@ test "home page responds with security headers" {
 ```
 
 - `provide { ... }` conecta capas explícitas para cada prueba. No dependas de las capas de servicio predeterminadas en las pruebas; proporciona `Log.Memory`, `Sessions.Memory` o `Sessions.Database`, `CacheStore.Memory` o `CacheStore.Database`, `Mail.Memory`, la capa de base de datos, `app.AppActions(settings)` y (para comprobaciones del protocolo) `app.Http(settings)`.
-- `std.sys.Clock.Fixed` es necesario para `Application.dispatch`/`TestClient` (`std.perf.now_ns`), y `std.sys.Random.Fixed` para `Sessions.Memory`/`Sessions.Database` al construirlos.
+- `std.sys.Clock.Fixed` es necesario para `Application.dispatch`/`TestClient` (`std.perf.now_ns`), y `std.sys.Random.Fixed` para `Sessions.Memory`/`Sessions.Database`, `sql.sqlite.Memory` y `sql.sqlite.Open` (SQLite siembra `random()`/`randomblob()`).
+- Las capas de PostgreSQL también necesitan `crypto.Crypto` y `tls.Tls`; proporciona `crypto.Unaudited`/`tls.Unaudited` (o `tls.Disabled` para fallar cerrado) alrededor de la configuración de `sql.pg` y `Pooled`.
 - Las pruebas omiten las filas `fails`; un `?` dentro de una prueba hace fallar la prueba si hay error. Las pruebas pueden usar `std.r#test.TempDir` y `std.sys.Fs` con `provide { std.sys.SystemFs, std.sys.SystemEnv }`.
 - Los archivos de pruebas no deben compilarse en el binario de producción; mantenlos en `tests/` o en archivos hermanos `*_tests.blood` (la prueba de inicio vive en `tests/Feature/app_tests.blood`).
 

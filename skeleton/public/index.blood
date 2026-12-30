@@ -8,7 +8,7 @@ namespace laravel
 /// `Sessions.Database`, `CacheStore.Database`, `Log.File("storage/logs/laravel.log")`, `Mail.Log`, `app.AppActions`, and
 /// `app.Http`. See `.env.example` for every key.
 pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, laravel.ConfigError, std.os.Errno } {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, crypto.Unaudited, tls.Unaudited } {
         let config: laravel.Config = laravel.Config.load(".env", config_keys())?
         let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
         settings.app_version = load_app_version()

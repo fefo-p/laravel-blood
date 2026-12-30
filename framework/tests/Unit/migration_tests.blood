@@ -135,7 +135,7 @@ test "Migrator.plan produces ordered versioned SQL and identifiers are quote-saf
 }
 
 test "Migrator.up creates tables, seeds tracking, and is idempotent on SQLite" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let applied: u64 = Migrator.up(mig_core())?
         assert applied == 3
         assert Migrator.up(mig_core())? == 0
@@ -172,7 +172,7 @@ test "Migrator.up creates tables, seeds tracking, and is idempotent on SQLite" {
 }
 
 test "Migrator.up applies the extra column types on SQLite" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         assert Migrator.up([mig_extra_types()])? == 1
         sql.exec(
             "INSERT INTO post_meta (post_id, public_id, payload, thumb, publish_on, score) VALUES (?, ?, ?, ?, ?, ?)",
@@ -186,7 +186,7 @@ test "Migrator.up applies the extra column types on SQLite" {
 }
 
 test "Migrator.up reports checksum mismatches and rejects unsupported dialects" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let _ = Migrator.up([mig_create_users()])?
         let changed: Migration = Migration.new(1, "create_users").create_table("users", |mut t: TableBuilder| {
             t.id()
@@ -202,7 +202,7 @@ test "Migrator.up reports checksum mismatches and rejects unsupported dialects" 
 }
 
 test "Migrator.rollback reverts steps and whole batches in reverse order" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         assert Migrator.up(mig_core())? == 3
         let first: Vec<AppliedMigration> = Migrator.applied()?
         assert first.len() == 3 && first[0].batch == 1 && first[1].batch == 1 && first[2].batch == 1
@@ -265,7 +265,7 @@ test "Migrator.rollback reverts steps and whole batches in reverse order" {
 }
 
 test "Migrator.status and Migrator.diff report pending, applied, modified, and unknown migrations" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let tags: Migration = Migration.new(4, "create_tags").create_table("tags", |mut t: TableBuilder| {
             t.id()
             t.string("name", max: 80, unique: true)
@@ -322,7 +322,7 @@ test "Migrator.status and Migrator.diff report pending, applied, modified, and u
 }
 
 test "Migrator.rollback requires explicit down operations for irreversible migrations" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let drop_only: Vec<Migration> = [
             mig_create_users(),
             Migration.new(2, "drop_name").table("users", |mut t: TableBuilder| { t.drop_column("name") }),
@@ -349,7 +349,7 @@ test "Migrator.rollback requires explicit down operations for irreversible migra
 }
 
 test "Migrator upgrades legacy schema_migrations tables created by sql.migrate" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let up_sql: str = mig_create_users().compile(.Sqlite)
         let checksum: str = sql.Migration.checksum(up_sql)
         sql.exec_script("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL)")?
@@ -444,7 +444,7 @@ test "migration DSL compiles MySQL DDL and Migrator uses MySQL-specific executio
 }
 
 test "migration DSL renames columns and Schema introspects tables and columns" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         let create: Migration = Migration.new(1, "create_items").create_table("items", |mut t: TableBuilder| {
             t.id()
             t.string("name", max: 80)
