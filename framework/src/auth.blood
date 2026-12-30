@@ -84,6 +84,14 @@ pub fn Gate.check(gate: Gate, session: Session, ability: str, resource: str) -> 
 pub struct PasswordHasher {
     priv iterations: u32 = 600_000,
     priv key_len: u64 = 32,
+    priv algorithm: PasswordAlgorithm = .Pbkdf2Sha256,
+}
+
+/// PBKDF2 hash underlying a [[PasswordHasher]].
+@derive(Copy, Eq, Show)
+pub enum PasswordAlgorithm {
+    Pbkdf2Sha256,
+    Pbkdf2Sha512,
 }
 
 /// Creates a hasher with 600,000 PBKDF2 iterations (OWASP 2023 guidance) and a 32-byte derived key.
@@ -97,14 +105,40 @@ pub fn PasswordHasher.with_iterations(move h: PasswordHasher, iterations: u32) -
     h
 }
 
-/// Derives a hex-encoded PBKDF2-HMAC-SHA256 digest for `password` and `salt`.
+/// Returns a copy using PBKDF2-HMAC-SHA512 instead of the default SHA-256.
+pub fn PasswordHasher.with_sha512(move h: PasswordHasher) -> PasswordHasher {
+    h.algorithm = .Pbkdf2Sha512
+    h
+}
+
+/// Algorithm used by [[PasswordHasher.hash]].
+pub fn PasswordHasher.algorithm(h: PasswordHasher) -> PasswordAlgorithm {
+    h.algorithm
+}
+
+/// Name of the configured algorithm (`"pbkdf2_sha256"` or `"pbkdf2_sha512"`).
+pub fn PasswordHasher.algorithm_name(h: PasswordHasher) -> str {
+    if h.algorithm is .Pbkdf2Sha512 { "pbkdf2_sha512" } else { "pbkdf2_sha256" }
+}
+
+/// Derives a hex-encoded PBKDF2 digest (SHA-256 by default, SHA-512 after `with_sha512`) for
+/// `password` and `salt`.
 pub fn PasswordHasher.hash(h: PasswordHasher, password: str, salt: str) -> str fails { std.crypto.Pbkdf2Error } {
-    let derived: Vec<u8> = std.crypto.pbkdf2_hmac_sha256(
-        std.bytes.of_str(password),
-        std.bytes.of_str(salt),
-        h.iterations,
-        h.key_len,
-    )?
+    let derived: Vec<u8> = if h.algorithm is .Pbkdf2Sha512 {
+        std.crypto.pbkdf2_hmac_sha512(
+            std.bytes.of_str(password),
+            std.bytes.of_str(salt),
+            h.iterations,
+            h.key_len,
+        )?
+    } else {
+        std.crypto.pbkdf2_hmac_sha256(
+            std.bytes.of_str(password),
+            std.bytes.of_str(salt),
+            h.iterations,
+            h.key_len,
+        )?
+    }
     std.enc.hex_str(derived.view_of())
 }
 
@@ -121,4 +155,73 @@ pub fn PasswordHasher.verify(h: PasswordHasher, password: str, salt: str, encode
         .Some(actual) => constant_time_eq(actual, encoded),
         .None => false,
     }
+}
+
+
+/// Generates a random 16-byte hex salt suitable for [[PasswordHasher.encoded_hash]].
+pub fn PasswordHasher.new_salt() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes: Vec<u8> = std.sys.Random.bytes(16)?
+    std.enc.hex_str(bytes.view_of())
+}
+
+/// Encodes a self-describing hash: `pbkdf2_sha256$<iterations>$<salt>$<hex>` (or
+/// `pbkdf2_sha512` when created with [[PasswordHasher.with_sha512]]). `salt` must not contain `$`.
+pub fn PasswordHasher.encoded_hash(h: PasswordHasher, password: str, salt: str) -> str fails { std.crypto.Pbkdf2Error } {
+    let digest: str = h.hash(password, salt)?
+    let out: str = h.algorithm_name()
+    out.push("$")
+    out.push_u64(h.iterations.to_u64())
+    out.push("$")
+    out.push(salt)
+    out.push("$")
+    out.push(digest)
+    out
+}
+
+/// Hashes `password` with a fresh random salt and returns the self-describing encoded hash.
+pub fn PasswordHasher.make(h: PasswordHasher, password: str) -> str needs { std.sys.Random } fails { std.crypto.Pbkdf2Error, std.os.Errno } {
+    let salt: str = PasswordHasher.new_salt()?
+    h.encoded_hash(password, salt)?
+}
+
+/// Constant-time verification against an encoded hash produced by [[PasswordHasher.encoded_hash]].
+/// Uses the iterations and algorithm recorded in the hash, so older hashes remain valid after
+/// tuning the hasher.
+pub fn PasswordHasher.encoded_verify(h: PasswordHasher, password: str, encoded: str) -> bool {
+    let parts: Vec<str> = encoded.split("$")
+    if parts.len() != 4 { return false }
+    let prefix: str = parts[0].clone()
+    let algo: PasswordAlgorithm = if prefix == "pbkdf2_sha256" {
+        PasswordAlgorithm.Pbkdf2Sha256
+    } else if prefix == "pbkdf2_sha512" {
+        PasswordAlgorithm.Pbkdf2Sha512
+    } else {
+        return false
+    }
+    let iterations: u64 = std.num.parse_u64(parts[1].trim().clone()) catch {
+        std.Malformed { .. } => return false,
+        std.Overflow { .. } => return false,
+    }
+    if iterations == 0 || iterations > u32.MAX.to_u64() { return false }
+    let salt: str = parts[2].clone()
+    let expected: str = parts[3].clone()
+    let stored: PasswordHasher = PasswordHasher {
+        iterations: iterations.to_u32(),
+        key_len: h.key_len,
+        algorithm: algo,
+    }
+    stored.verify(password, salt, expected)
+}
+
+/// Whether `encoded` should be re-hashed with the current settings (malformed, different
+/// algorithm, or different iteration count).
+pub fn PasswordHasher.needs_rehash(h: PasswordHasher, encoded: str) -> bool {
+    let parts: Vec<str> = encoded.split("$")
+    if parts.len() != 4 { return true }
+    if parts[0].clone() != h.algorithm_name() { return true }
+    let iterations: u64 = std.num.parse_u64(parts[1].trim().clone()) catch {
+        std.Malformed { .. } => return true,
+        std.Overflow { .. } => return true,
+    }
+    iterations != h.iterations.to_u64()
 }

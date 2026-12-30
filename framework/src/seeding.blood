@@ -1,5 +1,5 @@
 /// SQL seeders: named groups of idempotent SQL statements tracked in a `seeders` table so each
-/// seeder runs once. `Seeder.run` applies the seeder migration (reserved version `900003`), skips
+/// seeder runs once. `Seeder.run` applies the seeder migration (reserved version `900004`), skips
 /// names already recorded, executes the remaining statements in order, and returns the names it
 /// applied.
 namespace laravel
@@ -25,10 +25,10 @@ pub fn Seeder.add(mut s: Seeder, statement: str) {
     s.statements.push(statement.clone())
 }
 
-/// Seeder tracking-table migration. Uses reserved version `900003` so it coexists with
+/// Seeder tracking-table migration. Uses reserved version `900004` so it coexists with
 /// application migrations.
 pub fn seeder_migrations() -> Vec<Migration> {
-    [Migration.new(900003, "laravel_create_seeders").create_table("seeders", |mut t: TableBuilder| {
+    [Migration.new(900004, "laravel_create_seeders").create_table("seeders", |mut t: TableBuilder| {
         t.string("name", max: 255, unique: true)
         t.big_integer("seeded_at")
     })]

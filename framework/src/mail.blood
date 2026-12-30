@@ -151,3 +151,43 @@ pub fn Mailer.last(mailer: Mailer) -> Option<MailMessage> {
 pub fn Mailer.clear(mut mailer: Mailer) {
     mailer.outbox.clear()
 }
+
+
+/// A view-backed email: template + data rendered through [[View.render]] into an HTML
+/// [[MailMessage]] when [[Mailable.render]] or [[Mailable.send]] is called.
+pub struct Mailable {
+    pub from: str,
+    pub to: str,
+    pub subject: str,
+    pub view: str,
+    pub data: Input,
+}
+
+/// Creates a mailable from sender, recipient, and subject; attach a template with
+/// [[Mailable.view]] before rendering.
+pub fn Mailable.new(from: str, to: str, subject: str) -> Mailable {
+    Mailable { from: from.clone(), to: to.clone(), subject: subject.clone(), view: "", data: Input.new() }
+}
+
+/// Sets the view template and data used when rendering.
+pub fn Mailable.view(move m: Mailable, view: str, data: Input) -> Mailable {
+    m.view = view.clone()
+    m.data = data.clone()
+    m
+}
+
+/// Adds/overwrites one template variable.
+pub fn Mailable.with_data(mut m: Mailable, key: str, value: str) {
+    m.data.set(key, value)
+}
+
+/// Renders the template with the mailable's data into an HTML [[MailMessage]].
+pub fn Mailable.render(m: Mailable) -> MailMessage {
+    let html: str = View.render(m.view, m.data)
+    MailMessage.new(m.from, m.to, m.subject).html(html)
+}
+
+/// Renders and sends the mailable through the active [[Mail]] service.
+pub fn Mailable.send(m: Mailable) needs { Mail } {
+    Mail.send(m.render())
+}

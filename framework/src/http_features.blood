@@ -1,0 +1,160 @@
+/// HTTP response features beyond the core envelope: RFC 9457 `application/problem+json` errors,
+/// Server-Sent Events formatting, ETag/conditional GET helpers, gzip compression, and request-id
+/// generation used by [[Middleware.RequestId]], [[Middleware.Etag]], and [[Middleware.Compress]].
+namespace laravel
+
+/// RFC 9457 problem details payload.
+@derive(std.Json, Eq, Show)
+pub struct ProblemDetails {
+    pub r#type: str = "about:blank",
+    pub title: str,
+    pub status: u16,
+    pub detail: str,
+}
+
+/// Builds a `application/problem+json` response (RFC 9457) with `type = "about:blank"`.
+pub fn Response.problem(status: u16, title: str, detail: str) -> Response {
+    let body: ProblemDetails = ProblemDetails {
+        r#type: "about:blank",
+        title: title.clone(),
+        status,
+        detail: detail.clone(),
+    }
+    Response.json(status, body).content_type("application/problem+json")
+}
+
+/// Formats one Server-Sent Event frame. Multi-line `data` is split into multiple `data:` lines;
+/// `event` may be empty to omit the `event:` line.
+pub fn sse_event(event: str, data: str) -> str {
+    let out: str = ""
+    if event.len() > 0 {
+        out.push("event: ")
+        out.push(event)
+        out.push("\n")
+    }
+    for line in data.split("\n") {
+        out.push("data: ")
+        out.push(line)
+        out.push("\n")
+    }
+    out.push("\n")
+    out
+}
+
+/// Formats an SSE comment line (`: text\n\n`), useful for keep-alive pings.
+pub fn sse_comment(text: str) -> str {
+    let out: str = ": "
+    out.push(text.replace("\n", " "))
+    out.push("\n\n")
+    out
+}
+
+/// Builds a buffered `text/event-stream` response with `Cache-Control: no-cache` and
+/// `X-Accel-Buffering: no`.
+pub fn Response.sse(body: str) -> Response {
+    Response.text(200, body)
+        .content_type("text/event-stream; charset=utf-8")
+        .with_header("Cache-Control", "no-cache")
+        .with_header("X-Accel-Buffering", "no")
+}
+
+/// Strong ETag for a response body (quoted 16-byte BLAKE3 hex digest), or the existing `ETag`
+/// header when already present.
+pub fn response_etag(r: Response) -> str {
+    match r.header("ETag") {
+        .Some(existing) => existing,
+        .None => FileResponse.etag(r.body.view_of()),
+    }
+}
+
+/// Sets `ETag` on the response to [[response_etag]].
+pub fn Response.with_etag(move r: Response) -> Response {
+    let tag: str = response_etag(r)
+    r.with_header("ETag", tag)
+}
+
+/// Applies conditional GET semantics: for `GET`/`HEAD` requests whose `If-None-Match` matches the
+/// response ETag, returns `304 Not Modified` with an empty body and the `ETag` header; otherwise
+/// attaches the computed `ETag` to `r`.
+pub fn Response.conditional(move r: Response, req: Request) -> Response {
+    let tag: str = response_etag(r)
+    if req.method is .Get || req.method is .Head {
+        if req.header("If-None-Match") is .Some(raw) {
+            let candidate: str = raw.trim().clone()
+            if candidate == tag || candidate == "*" {
+                return Response.new(304).with_header("ETag", tag)
+            }
+        }
+    }
+    r.with_header("ETag", tag)
+}
+
+/// Formatting? CompressConfig controls [[Middleware.Compress]].
+pub struct CompressConfig {
+    pub min_bytes: u64 = 1024,
+}
+
+/// Whether `content_type` is worth compressing (text, JSON, XML, JS, SVG).
+pub fn compressible_content_type(content_type: str) -> bool {
+    let lower: str = std.text.ascii_lower_str(content_type.trim().clone())
+    if lower.len() == 0 { return true }
+    lower.starts_with("text/")
+        || lower.contains("json")
+        || lower.starts_with("application/javascript")
+        || lower.starts_with("application/xml")
+        || lower.starts_with("image/svg+xml")
+}
+
+/// Whether `accept_encoding` allows gzip.
+pub fn accepts_gzip(accept_encoding: str) -> bool {
+    for part in accept_encoding.split(",") {
+        let piece: str = part.trim().clone()
+        let semi: u64 = piece.find(";") ?? piece.len()
+        let name: str = piece[..semi].trim().clone()
+        if name.eq_ignore_ascii_case("gzip") || name.eq_ignore_ascii_case("x-gzip") {
+            if piece.contains("q=0") && !piece.contains("q=0.") { continue }
+            return true
+        }
+    }
+    false
+}
+
+/// Compresses `res` with gzip when the request accepts gzip, status is 200, no `Content-Encoding`
+/// is present, the body is at least `cfg.min_bytes`, and the content type is compressible.
+pub fn compress_response(req: Request, move res: Response, cfg: CompressConfig) -> Response {
+    if res.status != 200 || res.body.len() < cfg.min_bytes { return res }
+    if res.header("Content-Encoding") is .Some(_) { return res }
+    let .Some(accept) = req.header("Accept-Encoding") else { return res }
+    if !accepts_gzip(accept) { return res }
+    if !compressible_content_type(res.header("Content-Type") ?? "") { return res }
+    let compressed: Vec<u8> = std.compress.gzip.compress(res.body.view_of())
+    let headers: Vec<(str, str)> = []
+    for pair in res.headers {
+        if pair.0.eq_ignore_ascii_case("Content-Length") || pair.0.eq_ignore_ascii_case("ETag") {
+            continue
+        }
+        headers.push((pair.0.clone(), pair.1.clone()))
+    }
+    let out: Response = Response { status: res.status, headers, body: compressed }
+    out.with_header("Content-Encoding", "gzip")
+        .with_header("Vary", "Accept-Encoding")
+}
+
+/// Deterministic request id for `req`: the trimmed incoming `X-Request-Id` when present, otherwise
+/// the first 16 hex characters of `BLAKE3(method|path|perf_now_ns)`.
+pub fn request_id_for(req: Request) -> str {
+    if req.header("X-Request-Id") is .Some(raw) {
+        let trimmed: str = raw.trim().clone()
+        if trimmed.len() >= 4 && trimmed.len() <= 128 && !trimmed.contains("\n") && !trimmed.contains("\r") {
+            return trimmed
+        }
+    }
+    let material: str = ""
+    material.push(req.method.as_str())
+    material.push("|")
+    material.push(req.path)
+    material.push("|")
+    material.push_u64(std.perf.now_ns())
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(material))
+    std.enc.hex_str(digest[..16])
+}

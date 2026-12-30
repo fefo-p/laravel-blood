@@ -30,8 +30,42 @@ pub enum Middleware {
     SecurityHeaders,
     Csrf(CsrfConfig),
     Throttle(ThrottleConfig),
+    Compress(CompressConfig),
+    Etag,
+    RequestId(RequestIdConfig),
+    Maintenance(MaintenanceConfig),
     Before(fn(move Request) -> Option<Response>),
     After(fn(move Request, move Response) -> Response),
+}
+
+/// Header name used by [[Middleware.RequestId]].
+pub struct RequestIdConfig {
+    pub header: str = "X-Request-Id",
+}
+
+/// Maintenance-mode gate: when `enabled`, every request except `allow_paths` gets a `503` with
+/// `Retry-After`. `allow_paths` entries match exactly, by directory prefix ending in `/`, or by
+/// a trailing `*` prefix.
+pub struct MaintenanceConfig {
+    pub enabled: bool = true,
+    pub retry_after_secs: u64 = 60,
+    pub message: str = "Service Unavailable",
+    pub allow_paths: Vec<str> = [],
+}
+
+/// Checks `req` against maintenance mode; returns the `503` response when blocked.
+pub fn maintenance_check(req: Request, cfg: MaintenanceConfig) -> Option<Response> {
+    if !cfg.enabled { return .None }
+    for pattern in cfg.allow_paths {
+        if pattern == req.path { return .None }
+        if pattern.ends_with("*") && req.path.starts_with(pattern[..pattern.len() - 1].clone()) { return .None }
+        if pattern.ends_with("/") && req.path.starts_with(pattern) { return .None }
+    }
+    let retry_text: str = ""
+    retry_text.push_u64(cfg.retry_after_secs)
+    .Some(error_response(req, 503, cfg.message)
+        .with_header("Retry-After", retry_text)
+        .with_header("Cache-Control", "no-store"))
 }
 
 /// Runs the before-phase of `mw`, returning a response when the pipeline must stop.
@@ -43,6 +77,7 @@ pub fn middleware_before(mw: Middleware, req: Request) -> Option<Response> needs
     if mw is .Cors(cfg) { return cors_preflight(req, cfg) }
     if mw is .Csrf(cfg) { return Csrf.check(req, cfg) }
     if mw is .Throttle(cfg) { return throttle_check(req, cfg) }
+    if mw is .Maintenance(cfg) { return maintenance_check(req, cfg) }
     .None
 }
 
@@ -50,6 +85,14 @@ pub fn middleware_before(mw: Middleware, req: Request) -> Option<Response> needs
 pub fn middleware_after(mw: Middleware, req: Request, move res: Response) -> Response {
     if mw is .Cors(cfg) { return apply_cors(req, move res, cfg) }
     if mw is .SecurityHeaders { return apply_security_headers(move res) }
+    if mw is .Compress(cfg) { return compress_response(req, move res, cfg) }
+    if mw is .Etag { return res.conditional(req) }
+    if mw is .RequestId(cfg) {
+        if req.request_id.len() > 0 {
+            return res.with_header(cfg.header, req.request_id)
+        }
+        return res
+    }
     if mw is .After(hook) {
         let snapshot: Request = req.clone()
         return hook(move snapshot, move res)

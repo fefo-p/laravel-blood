@@ -1,0 +1,153 @@
+/// Multi-channel notifications: a [[Notification]] value renders to mail ([[Notification.to_mail]])
+/// or persists to the `notifications` table for the in-app database channel
+/// ([[Notifications.push]], [[Notifications.for_user]], [[Notifications.mark_read]]). Migration uses
+/// reserved version `900006`.
+namespace laravel
+
+/// A user-facing notification with an optional call-to-action link.
+@derive(std.Json, Eq, Show)
+pub struct Notification {
+    pub title: str,
+    pub body: str,
+    pub level: str = "info",
+    pub action_url: str = "",
+    pub action_text: str = "",
+}
+
+/// Creates an informational notification.
+pub fn Notification.new(title: str, body: str) -> Notification {
+    Notification { title: title.clone(), body: body.clone(), level: "info", action_url: "", action_text: "" }
+}
+
+/// Sets severity level (`info`, `success`, `warning`, `error`).
+pub fn Notification.with_level(move n: Notification, level: str) -> Notification {
+    n.level = level.clone()
+    n
+}
+
+/// Adds an action link rendered in mail and stored for the in-app inbox.
+pub fn Notification.with_action(move n: Notification, url: str, label: str) -> Notification {
+    n.action_url = url.clone()
+    n.action_text = label.clone()
+    n
+}
+
+/// Renders the notification as a plain-text [[MailMessage]].
+pub fn Notification.to_mail(n: Notification, from: str, to: str) -> MailMessage {
+    let text: str = n.title.clone()
+    text.push("\n\n")
+    text.push(n.body)
+    if n.action_url.len() > 0 {
+        let label: str = if n.action_text.len() > 0 { n.action_text.clone() } else { "Open" }
+        text.push("\n\n")
+        text.push(label)
+        text.push(": ")
+        text.push(n.action_url)
+    }
+    MailMessage.new(from, to, n.title).text(text)
+}
+
+/// Sends the notification as mail through the active [[Mail]] service.
+pub fn Notifications.send_mail(n: Notification, from: str, to: str) needs { Mail } {
+    Mail.send(n.to_mail(from, to))
+}
+
+/// One notification row stored for a user.
+@derive(sql.Row, Eq, Show)
+pub struct StoredNotification {
+    pub id: i64,
+    pub user_id: i64,
+    pub title: str,
+    pub body: str,
+    pub level: str,
+    pub action_url: str,
+    pub action_text: str,
+    pub read_at_ms: Option<i64>,
+    pub created_at_ms: i64,
+}
+
+/// Converts a stored row back into a plain [[Notification]].
+pub fn StoredNotification.notification(s: StoredNotification) -> Notification {
+    Notification {
+        title: s.title.clone(),
+        body: s.body.clone(),
+        level: s.level.clone(),
+        action_url: s.action_url.clone(),
+        action_text: s.action_text.clone(),
+    }
+}
+
+/// Database notification inbox helpers.
+pub struct Notifications {}
+
+/// Table migration for `notifications` (reserved version `900006`).
+pub fn notification_migrations() -> Vec<Migration> {
+    [Migration.new(900006, "laravel_create_notifications").create_table("notifications", |mut t: TableBuilder| {
+        t.id()
+        t.big_integer("user_id")
+        t.string("title", max: 200)
+        t.text("body")
+        t.string("level", max: 20)
+        t.text("action_url")
+        t.string("action_text", max: 120)
+        t.big_integer("read_at_ms", nullable: true)
+        t.big_integer("created_at_ms")
+        t.index(["user_id"])
+    })]
+}
+
+/// Stores `n` for `user_id` at `now_ms` and returns its id.
+pub fn Notifications.push(user_id: i64, n: Notification, now_ms: u64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(notification_migrations())?
+    let stamp: i64 = notification_stamp_i64(now_ms)
+    let _ = sql.exec(
+        "INSERT INTO notifications (user_id, title, body, level, action_url, action_text, read_at_ms, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
+        [
+            sql.int(user_id),
+            sql.text(n.title),
+            sql.text(n.body),
+            sql.text(n.level),
+            sql.text(n.action_url),
+            sql.text(n.action_text),
+            sql.int(stamp),
+        ],
+    )?
+    let id: i64 = sql.scalar<i64>("SELECT max(id) FROM notifications WHERE user_id = ?", [sql.int(user_id)])?
+    id
+}
+
+/// Notifications for `user_id`, newest first; pass `unread_only = true` to skip read rows.
+pub fn Notifications.for_user(user_id: i64, unread_only: bool) -> Vec<StoredNotification> needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(notification_migrations())?
+    let statement: str = if unread_only {
+        "SELECT id, user_id, title, body, level, action_url, action_text, read_at_ms, created_at_ms FROM notifications WHERE user_id = ? AND read_at_ms IS NULL ORDER BY id DESC"
+    } else {
+        "SELECT id, user_id, title, body, level, action_url, action_text, read_at_ms, created_at_ms FROM notifications WHERE user_id = ? ORDER BY id DESC"
+    }
+    let rows: Vec<StoredNotification> = sql.query_as<StoredNotification>(statement, [sql.int(user_id)])?
+    rows
+}
+
+/// Marks notification `id` read at `now_ms`; returns whether it was unread before.
+pub fn Notifications.mark_read(id: i64, now_ms: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(notification_migrations())?
+    let changed: i64 = sql.exec(
+        "UPDATE notifications SET read_at_ms = ? WHERE id = ? AND read_at_ms IS NULL",
+        [sql.int(notification_stamp_i64(now_ms)), sql.int(id)],
+    )?
+    changed > 0
+}
+
+/// Number of unread notifications for `user_id`.
+pub fn Notifications.unread_count(user_id: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(notification_migrations())?
+    let total: i64 = sql.scalar<i64>(
+        "SELECT count(*) FROM notifications WHERE user_id = ? AND read_at_ms IS NULL",
+        [sql.int(user_id)],
+    )?
+    total.to_u64()
+}
+
+priv fn notification_stamp_i64(value: u64) -> i64 {
+    if value > std.i64.MAX.to_u64() { std.i64.MAX } else { value.to_i64() }
+}

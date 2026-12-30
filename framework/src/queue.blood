@@ -20,6 +20,8 @@ pub struct QueuedJob<J: std.Storable + std.Clone + Discard> {
     pub job: J,
     pub attempts: u64,
     pub available_at_ms: u64,
+    pub priority: i64 = 0,
+    pub unique_key: Option<str> = .None,
 }
 
 /// One job that exhausted its retries or failed permanently.
@@ -46,6 +48,7 @@ pub struct Queue<J: std.Storable + std.Clone + Discard> {
     priv next_id: u64 = 1,
     priv max_attempts: u64 = 3,
     priv backoff_ms: u64 = 1000,
+    priv backoff_exponential: bool = false,
     pub handler: fn(J, u64) -> JobResult,
 }
 
@@ -59,9 +62,15 @@ pub fn Queue.set_max_attempts<J: std.Storable + std.Clone>(mut q: Queue<J>, atte
     q.max_attempts = if attempts == 0 { 1 } else { attempts }
 }
 
-/// Sets the base backoff in milliseconds. After attempt `n`, a retry waits `backoff * n` ms.
+/// Sets the base backoff in milliseconds. After attempt `n`, linear backoff waits `backoff * n`
+/// ms; with [[Queue.set_backoff_exponential]] enabled it waits `backoff * 2^(n-1)` ms.
 pub fn Queue.set_backoff_ms<J: std.Storable + std.Clone>(mut q: Queue<J>, ms: u64) {
     q.backoff_ms = ms
+}
+
+/// Switches retry backoff from linear (`base * attempt`) to exponential (`base * 2^(attempt-1)`).
+pub fn Queue.set_backoff_exponential<J: std.Storable + std.Clone>(mut q: Queue<J>, enabled: bool) {
+    q.backoff_exponential = enabled
 }
 
 /// Enqueues `job` to run immediately and returns its id.
@@ -78,8 +87,78 @@ pub fn Queue.later<J: std.Storable + std.Clone>(mut q: Queue<J>, job: J, delay_m
         job: job.clone(),
         attempts: 0,
         available_at_ms: saturating_add(now_ms, delay_ms),
+        priority: 0,
+        unique_key: .None,
     })
     id
+}
+
+/// Enqueues `job` to run immediately with `priority` (higher runs first) and returns its id.
+pub fn Queue.dispatch_priority<J: std.Storable + std.Clone>(mut q: Queue<J>, job: J, priority: i64, now_ms: u64) -> u64 {
+    let id: u64 = q.next_id
+    q.next_id += 1
+    q.jobs.push(QueuedJob {
+        id,
+        job: job.clone(),
+        attempts: 0,
+        available_at_ms: now_ms,
+        priority,
+        unique_key: .None,
+    })
+    id
+}
+
+/// Enqueues `job` only when no pending job already carries `unique_key`; returns `Some(id)` when
+/// queued and `None` when a duplicate is pending. The key is released when the job completes,
+/// fails permanently, or is cleared.
+pub fn Queue.dispatch_unique<J: std.Storable + std.Clone>(
+    mut q: Queue<J>,
+    job: J,
+    key: str,
+    now_ms: u64,
+) -> Option<u64> {
+    for item in q.jobs {
+        if item.unique_key is .Some(existing) {
+            if existing == key { return .None }
+        }
+    }
+    let id: u64 = q.next_id
+    q.next_id += 1
+    q.jobs.push(QueuedJob {
+        id,
+        job: job.clone(),
+        attempts: 0,
+        available_at_ms: now_ms,
+        priority: 0,
+        unique_key: .Some(key.clone()),
+    })
+    .Some(id)
+}
+
+/// Enqueues all `jobs` immediately and returns their ids in order.
+pub fn Queue.dispatch_batch<J: std.Storable + std.Clone>(mut q: Queue<J>, jobs: Vec<J>, now_ms: u64) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for job in jobs {
+        ids.push(q.dispatch(job, now_ms))
+    }
+    ids
+}
+
+/// Ids of jobs currently due at `now_ms`, in the order `work` will execute them (higher priority
+/// first, then ascending id).
+pub fn Queue.peek_due<J: std.Storable + std.Clone>(q: Queue<J>, now_ms: u64) -> Vec<u64> {
+    let due: Vec<QueuedJob<J>> = []
+    for item in q.jobs {
+        if item.available_at_ms <= now_ms {
+            due.push(item.clone())
+        }
+    }
+    let sorted: Vec<QueuedJob<J>> = sort_by_priority(due)
+    let ids: Vec<u64> = []
+    for item in sorted {
+        ids.push(item.id)
+    }
+    ids
 }
 
 /// Runs every job whose `available_at_ms <= now_ms` once. Jobs returned to the queue wait until
@@ -96,6 +175,7 @@ pub fn Queue.work<J: std.Storable + std.Clone>(mut q: Queue<J>, now_ms: u64) -> 
         }
     }
     q.jobs = waiting
+    let due: Vec<QueuedJob<J>> = sort_by_priority(due)
     let report: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
     let handler: fn(J, u64) -> JobResult = q.handler
     for item in move due {
@@ -113,12 +193,14 @@ pub fn Queue.work<J: std.Storable + std.Clone>(mut q: Queue<J>, now_ms: u64) -> 
                     q.failed_jobs.push(FailedJob { id: item.id, job: item.job, attempts: attempt, error: reason })
                 } else {
                     report.released += 1
-                    let delay: u64 = saturating_mul(q.backoff_ms, attempt)
+                    let delay: u64 = retry_delay_ms(q.backoff_ms, attempt, q.backoff_exponential)
                     q.jobs.push(QueuedJob {
                         id: item.id,
                         job: item.job,
                         attempts: attempt,
                         available_at_ms: saturating_add(now_ms, delay),
+                        priority: item.priority,
+                        unique_key: item.unique_key,
                     })
                 }
             },
@@ -151,7 +233,7 @@ pub fn Queue.retry_failed<J: std.Storable + std.Clone>(mut q: Queue<J>, now_ms: 
     let failed: Vec<FailedJob<J>> = std.mem.take(mut q.failed_jobs)
     let count: u64 = failed.len()
     for item in move failed {
-        q.jobs.push(QueuedJob { id: item.id, job: item.job, attempts: 0, available_at_ms: now_ms })
+        q.jobs.push(QueuedJob { id: item.id, job: item.job, attempts: 0, available_at_ms: now_ms, priority: 0, unique_key: .None })
     }
     count
 }
@@ -164,6 +246,29 @@ pub fn Queue.clear<J: std.Storable + std.Clone>(mut q: Queue<J>) {
 
 priv fn saturating_add(a: u64, b: u64) -> u64 {
     if std.u64.MAX - a < b { std.u64.MAX } else { a + b }
+}
+
+/// Delay before the next attempt: `base * attempt` for linear backoff, or `base * 2^(attempt-1)`
+/// with saturating multiplication for exponential backoff.
+pub fn retry_delay_ms(base_ms: u64, attempt: u64, exponential: bool) -> u64 {
+    if !exponential {
+        return saturating_mul(base_ms, attempt)
+    }
+    let exponent: u64 = if attempt == 0 { 0 } else { attempt - 1 }
+    let factor: u64 = 1
+    let i: u64 = 0
+    while i < exponent {
+        if factor > std.u64.MAX / 2 { return std.u64.MAX }
+        factor *= 2
+        i += 1
+    }
+    saturating_mul(base_ms, factor)
+}
+
+priv fn sort_by_priority<J: std.Storable + std.Clone>(items: Vec<QueuedJob<J>>) -> Vec<QueuedJob<J>> {
+    let out: Vec<QueuedJob<J>> = items.clone()
+    out.sort_by { a, b => if a.priority > b.priority { .Less } else if a.priority < b.priority { .Greater } else if a.id < b.id { .Less } else if a.id > b.id { .Greater } else { .Equal } }
+    out
 }
 
 priv fn saturating_mul(a: u64, b: u64) -> u64 {
@@ -214,15 +319,21 @@ pub fn Queue.work_for<J: std.Storable + std.Clone>(
 /// Database job table migration (reserved version `900003`). `DatabaseQueue.new` applies it at
 /// construction, or apps can pass `queue_migrations()` to their own `Migrator.up`.
 pub fn queue_migrations() -> Vec<Migration> {
-    [Migration.new(900003, "laravel_create_queue_jobs").create_table("queue_jobs", |mut t: TableBuilder| {
-        t.id()
-        t.text("job_json")
-        t.big_integer("attempts")
-        t.big_integer("available_at_ms")
-        t.string("status", max: 16)
-        t.text("error", nullable: true)
-        t.index(["status", "available_at_ms"])
-    })]
+    [
+        Migration.new(900003, "laravel_create_queue_jobs").create_table("queue_jobs", |mut t: TableBuilder| {
+            t.id()
+            t.text("job_json")
+            t.big_integer("attempts")
+            t.big_integer("available_at_ms")
+            t.string("status", max: 16)
+            t.text("error", nullable: true)
+            t.index(["status", "available_at_ms"])
+        }),
+        Migration.new(900007, "laravel_add_queue_priority").table("queue_jobs", |mut t: TableBuilder| {
+            t.big_integer("priority", default: "0")
+            t.text("unique_key", nullable: true)
+        }),
+    ]
 }
 
 @derive(sql.Row, Eq, Show)
@@ -233,6 +344,8 @@ priv struct DatabaseQueueJob {
     priv available_at_ms: i64,
     priv status: str,
     priv error: Option<str>,
+    priv priority: i64,
+    priv unique_key: Option<str>,
 }
 
 priv fn db_queue_job_id(row: DatabaseQueueJob) -> i64 { row.id }
@@ -241,10 +354,14 @@ priv fn db_queue_job_values(row: DatabaseQueueJob) -> Vec<sql.Val> {
         .Some(text) => sql.text(text),
         .None => sql.null(),
     }
-    [sql.text(row.job_json), sql.int(row.attempts), sql.int(row.available_at_ms), sql.text(row.status), error_val]
+    let unique_val: sql.Val = match row.unique_key {
+        .Some(key) => sql.text(key),
+        .None => sql.null(),
+    }
+    [sql.text(row.job_json), sql.int(row.attempts), sql.int(row.available_at_ms), sql.text(row.status), error_val, sql.int(row.priority), unique_val]
 }
 priv fn db_queue_repo() -> SqlRepository<DatabaseQueueJob> {
-    SqlRepository.new<DatabaseQueueJob>("queue_jobs", "id", ["job_json", "attempts", "available_at_ms", "status", "error"], db_queue_job_values, db_queue_job_id)
+    SqlRepository.new<DatabaseQueueJob>("queue_jobs", "id", ["job_json", "attempts", "available_at_ms", "status", "error", "priority", "unique_key"], db_queue_job_values, db_queue_job_id)
 }
 
 /// SQL-backed generic job queue using the `queue_jobs` table. Jobs are JSON-encoded, so `J` must
@@ -253,13 +370,14 @@ pub struct DatabaseQueue<J: std.Storable + std.Clone + Discard + std.Json> {
     pub handler: fn(J, u64) -> JobResult,
     priv max_attempts: u64 = 3,
     priv backoff_ms: u64 = 1000,
+    priv backoff_exponential: bool = false,
 }
 
 pub fn DatabaseQueue.new<J: std.Storable + std.Clone + std.Json>(
     handler: fn(J, u64) -> JobResult,
 ) -> DatabaseQueue<J> needs { sql.Db } fails { sql.Error } {
     let _ = Migrator.up(queue_migrations())?
-    DatabaseQueue { handler, max_attempts: 3, backoff_ms: 1000 }
+    DatabaseQueue { handler, max_attempts: 3, backoff_ms: 1000, backoff_exponential: false }
 }
 
 pub fn DatabaseQueue.set_max_attempts<J: std.Storable + std.Clone + std.Json>(mut q: DatabaseQueue<J>, attempts: u64) {
@@ -268,6 +386,10 @@ pub fn DatabaseQueue.set_max_attempts<J: std.Storable + std.Clone + std.Json>(mu
 
 pub fn DatabaseQueue.set_backoff_ms<J: std.Storable + std.Clone + std.Json>(mut q: DatabaseQueue<J>, ms: u64) {
     q.backoff_ms = ms
+}
+
+pub fn DatabaseQueue.set_backoff_exponential<J: std.Storable + std.Clone + std.Json>(mut q: DatabaseQueue<J>, enabled: bool) {
+    q.backoff_exponential = enabled
 }
 
 pub fn DatabaseQueue.dispatch<J: std.Storable + std.Clone + std.Json>(q: DatabaseQueue<J>, job: J, now_ms: u64) -> i64 needs { sql.Db } fails { sql.Error } {
@@ -287,9 +409,71 @@ pub fn DatabaseQueue.later<J: std.Storable + std.Clone + std.Json>(
         available_at_ms: queue_sql_i64(saturating_add(now_ms, delay_ms)),
         status: "pending",
         error: .None,
+        priority: 0,
+        unique_key: .None,
     }
     let created: DatabaseQueueJob = SqlRepository.insert(db_queue_repo(), row)?
     created.id
+}
+
+/// Enqueues `job` immediately with `priority` (higher runs first).
+pub fn DatabaseQueue.dispatch_priority<J: std.Storable + std.Clone + std.Json>(
+    _q: DatabaseQueue<J>,
+    job: J,
+    priority: i64,
+    now_ms: u64,
+) -> i64 needs { sql.Db } fails { sql.Error } {
+    let row: DatabaseQueueJob = DatabaseQueueJob {
+        id: 0,
+        job_json: std.json.encode(job),
+        attempts: 0,
+        available_at_ms: queue_sql_i64(now_ms),
+        status: "pending",
+        error: .None,
+        priority,
+        unique_key: .None,
+    }
+    let created: DatabaseQueueJob = SqlRepository.insert(db_queue_repo(), row)?
+    created.id
+}
+
+/// Enqueues `job` unless a pending job already has `unique_key`; returns `None` for duplicates.
+pub fn DatabaseQueue.dispatch_unique<J: std.Storable + std.Clone + std.Json>(
+    _q: DatabaseQueue<J>,
+    job: J,
+    key: str,
+    now_ms: u64,
+) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let existing: Option<i64> = sql.scalar_opt<i64>(
+        "SELECT 1 FROM queue_jobs WHERE status = ? AND unique_key = ? LIMIT 1",
+        [sql.text("pending"), sql.text(key)],
+    )?
+    if existing is .Some(_) { return .None }
+    let row: DatabaseQueueJob = DatabaseQueueJob {
+        id: 0,
+        job_json: std.json.encode(job),
+        attempts: 0,
+        available_at_ms: queue_sql_i64(now_ms),
+        status: "pending",
+        error: .None,
+        priority: 0,
+        unique_key: .Some(key.clone()),
+    }
+    let created: DatabaseQueueJob = SqlRepository.insert(db_queue_repo(), row)?
+    .Some(created.id)
+}
+
+/// Enqueues all `jobs` immediately and returns their ids.
+pub fn DatabaseQueue.dispatch_batch<J: std.Storable + std.Clone + std.Json>(
+    q: DatabaseQueue<J>,
+    jobs: Vec<J>,
+    now_ms: u64,
+) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let ids: Vec<i64> = []
+    for job in jobs {
+        ids.push(DatabaseQueue.dispatch(q.clone(), job, now_ms)?)
+    }
+    ids
 }
 
 pub fn DatabaseQueue.pending<J: std.Storable + std.Clone + std.Json>(_q: DatabaseQueue<J>) -> u64 needs { sql.Db } fails { sql.Error } {
@@ -304,7 +488,7 @@ pub fn DatabaseQueue.failed_count<J: std.Storable + std.Clone + std.Json>(_q: Da
 
 pub fn DatabaseQueue.failed<J: std.Storable + std.Clone + std.Json>(_q: DatabaseQueue<J>) -> Vec<FailedJob<J>> needs { sql.Db } fails { sql.Error } {
     let rows: Vec<DatabaseQueueJob> = QueryBuilder.table("queue_jobs")
-        .select(["id", "job_json", "attempts", "available_at_ms", "status", "error"])
+        .select(["id", "job_json", "attempts", "available_at_ms", "status", "error", "priority", "unique_key"])
         .where_eq("status", sql.text("failed"))
         .order_by_asc("id")
         .get<DatabaseQueueJob>()?
@@ -323,9 +507,10 @@ pub fn DatabaseQueue.failed<J: std.Storable + std.Clone + std.Json>(_q: Database
 
 pub fn DatabaseQueue.work<J: std.Storable + std.Clone + std.Json>(q: DatabaseQueue<J>, now_ms: u64) -> WorkReport needs { sql.Db } fails { sql.Error } {
     let rows: Vec<DatabaseQueueJob> = QueryBuilder.table("queue_jobs")
-        .select(["id", "job_json", "attempts", "available_at_ms", "status", "error"])
+        .select(["id", "job_json", "attempts", "available_at_ms", "status", "error", "priority", "unique_key"])
         .where_eq("status", sql.text("pending"))
         .where_lte("available_at_ms", sql.int(queue_sql_i64(now_ms)))
+        .order_by_desc("priority")
         .order_by_asc("id")
         .get<DatabaseQueueJob>()?
     let report: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
@@ -349,7 +534,7 @@ pub fn DatabaseQueue.work<J: std.Storable + std.Clone + std.Json>(q: DatabaseQue
                     )?
                 } else {
                     report.released += 1
-                    let available: u64 = saturating_add(now_ms, saturating_mul(q.backoff_ms, attempt))
+                    let available: u64 = saturating_add(now_ms, retry_delay_ms(q.backoff_ms, attempt, q.backoff_exponential))
                     let _ = sql.exec(
                         "UPDATE queue_jobs SET attempts = ?, available_at_ms = ? WHERE id = ?",
                         [sql.int(attempt.to_i64()), sql.int(queue_sql_i64(available)), sql.int(row.id)],

@@ -1,0 +1,82 @@
+/// Configurable error rendering: HTML templates per status code, RFC 9457
+/// `application/problem+json` for API requests, and plain/JSON fallbacks. Attach to an
+/// [[Application]] with `Application.with_error_pages`.
+namespace laravel
+
+/// Error page configuration. `render` uses the HTML template for `status` (placeholders
+/// `:status`, `:message`, `:path` are HTML-escaped) when present, otherwise the framework's
+/// default plain/JSON error envelope.
+pub struct ErrorPages {
+    priv templates: Map<u16, str>,
+    priv problem: bool = false,
+}
+
+/// Creates an error-page set with no custom templates and JSON error envelopes enabled.
+pub fn ErrorPages.new() -> ErrorPages {
+    ErrorPages { templates: Map.new<u16, str>(), problem: false }
+}
+
+/// Registers an HTML template for `status`, replacing any previous template. Placeholders:
+/// `:status`, `:message`, `:path`.
+pub fn ErrorPages.html(move p: ErrorPages, status: u16, template: str) -> ErrorPages {
+    p.templates.insert(status, template.clone())
+    p
+}
+
+/// Makes JSON error answers use RFC 9457 `application/problem+json` instead of the
+/// `{ "error": ..., "status": ... }` envelope.
+pub fn ErrorPages.with_problem_details(move p: ErrorPages) -> ErrorPages {
+    p.problem = true
+    p
+}
+
+/// Renders an error answer for `req` at `status` with `message`.
+pub fn ErrorPages.render(p: ErrorPages, req: Request, status: u16, message: str) -> Response {
+    if req.wants_json() {
+        if p.problem {
+            return Response.problem(status, status_reason(status), message)
+        }
+        return Response.json(status, ErrorEnvelope { error: message.clone(), status })
+    }
+    if p.templates.lookup(status) is .Some(template) {
+        let rendered: str = template.clone()
+        rendered = rendered.replace(":status", status_text(status))
+        rendered = rendered.replace(":message", escape_html(message))
+        rendered = rendered.replace(":path", escape_html(req.path))
+        return Response.html(status, rendered)
+    }
+    let body: str = "$message\n"
+    Response.text(status, body)
+}
+
+/// Standard reason phrase for common HTTP statuses.
+pub fn status_reason(status: u16) -> str {
+    match status {
+        200 => "OK",
+        201 => "Created",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        419 => "Page Expired",
+        422 => "Unprocessable Content",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Error",
+    }
+}
+
+priv fn status_text(status: u16) -> str {
+    let out: str = ""
+    out.push_u64(status.to_u64())
+    out
+}

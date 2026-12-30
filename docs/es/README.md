@@ -94,6 +94,7 @@ Léelos en orden si eres nuevo en Blood o en el framework. Cada capítulo es lo 
 12. [Patrones avanzados y publicación](12-advanced-openapi-inertia-deployment.md) — recursos, redirecciones, OpenAPI, helper de Inertia, activos, paginación, configuración de producción y límites.
 13. [Despliegue](13-deploy.md) — compila un binario de producción, ejecútalo con systemd y publícalo detrás de Nginx o Apache (proxy inverso con TLS y servicio directo del binario).
 14. [Extras de la plataforma](14-platform-extras.md) — límite de peticiones, URLs firmadas, localización, tareas programadas, almacenamiento/subidas, cliente HTTP saliente y fakes, soft deletes, factorías/seeders, comandos de scaffolding y validación de configuración.
+15. [Autenticación, cifrado, respuestas resilientes y escala](15-auth-crypto-responses-scale.md) — cifrado AES-GCM y sesiones cifradas, rehash de contraseñas/tokens API/tokens de acción, problem+json/SSE/compresión/ETag/request-id/mantenimiento/páginas de error, métricas/salud, colas, bloqueos/etiquetas de caché, consultas CTE/subconsulta/full-text, route model binding, mailables y notificaciones.
 
 English: [English](../README.md).
 

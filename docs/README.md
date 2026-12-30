@@ -30,12 +30,12 @@ What installation creates:
 Installer options:
 
 ```sh
-laravel-blood -v                  # or --version: laravel-blood 0.28.0 (Laravel Bloodline 0.28.0)
+laravel-blood -v                  # or --version: laravel-blood 0.29.0 (Laravel Bloodline 0.29.0)
 laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
 laravel-blood --update            # from an app root: update all app files to the latest release
-laravel-blood --update 0.28.0     # from an app root: update to a specific version (v0.28.0 also accepted)
+laravel-blood --update 0.29.0     # from an app root: update to a specific version (v0.29.0 also accepted)
 laravel-blood --help              # usage and options
 ```
 
@@ -93,6 +93,7 @@ Read in order if you are new to Blood or to the framework. Each chapter is self-
 12. [Advanced patterns and shipping](12-advanced-openapi-inertia-deployment.md) — resources, redirects, OpenAPI, Inertia helper, assets, pagination, production configuration, and limits.
 13. [Deploy](13-deploy.md) — build a production binary, run it with systemd, and publish it behind Nginx or Apache (TLS reverse proxy and direct binary serving).
 14. [Platform extras](14-platform-extras.md) — rate limiting, signed URLs, localization, scheduling, storage/uploads, outbound HTTP client and fakes, soft deletes, factories/seeders, scaffolding commands, and config validation.
+15. [Auth, encryption, resilient responses, and scale](15-auth-crypto-responses-scale.md) — AES-GCM encryption and encrypted sessions, password rehash/API tokens/action tokens, problem+json/SSE/compression/ETag/request-id/maintenance/error pages, metrics/health, queues, cache locks/tags, CTE/subquery/full-text queries, route model binding, mailables, and notifications.
 
 Spanish: [Guía de Laravel Bloodline](es/README.md).
 

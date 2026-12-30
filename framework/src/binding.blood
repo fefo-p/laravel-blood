@@ -1,0 +1,75 @@
+/// Route model binding helpers: turn a route parameter (`/{post}`) into a typed primary key and
+/// load a row from a [[SqlRepository]] with optional parent scoping (for example
+/// `post.user_id = current_user`). Return `None` for missing/non-numeric ids so handlers can
+/// answer `404` with `Response.not_found()`.
+namespace laravel
+
+/// Route parameter → model resolution helpers.
+pub struct RouteBinding {}
+
+/// Raw route parameter value, or `None` when the route did not capture it.
+pub fn RouteBinding.param(req: Request, name: str) -> Option<str> {
+    req.param(name)
+}
+
+/// Parses route parameter `name` as a positive `u64` id.
+pub fn RouteBinding.id_u64(req: Request, name: str) -> Option<u64> {
+    let .Some(raw) = req.param(name) else { return .None }
+    let id: u64 = std.num.parse_u64(raw.trim().clone()) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if id == 0 { return .None }
+    .Some(id)
+}
+
+/// Parses route parameter `name` as a signed `i64` primary key (non-zero).
+pub fn RouteBinding.id_i64(req: Request, name: str) -> Option<i64> {
+    let .Some(raw) = req.param(name) else { return .None }
+    let id: i64 = std.num.parse_i64(raw.trim().clone()) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if id == 0 { return .None }
+    .Some(id)
+}
+
+/// Loads the row whose primary key equals route parameter `name` from `repo` (respecting the
+/// repository's soft-delete filter). Returns `None` for a missing/non-numeric parameter or
+/// unknown row.
+pub fn RouteBinding.find<T: sql.Row + std.Storable + std.Clone>(
+    req: Request,
+    name: str,
+    repo: SqlRepository<T>,
+) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    let .Some(id) = RouteBinding.id_i64(req, name) else { return .None }
+    SqlRepository.find(repo, id)?
+}
+
+/// Like [[RouteBinding.find]] but also requires `column = value` (scoped binding, for example
+/// matching a child record to the authenticated parent). Trashed rows are excluded when the
+/// repository is soft-deletable.
+pub fn RouteBinding.find_scoped<T: sql.Row + std.Storable + std.Clone>(
+    req: Request,
+    name: str,
+    repo: SqlRepository<T>,
+    column: str,
+    value: sql.Val,
+) -> Option<T> needs { sql.Db } fails { sql.Error } {
+    if column.len() == 0 { return .None }
+    let .Some(id) = RouteBinding.id_i64(req, name) else { return .None }
+    let selected: Vec<str> = [repo.id_column.clone()]
+    for col in repo.columns {
+        selected.push(col.clone())
+    }
+    let q: QueryBuilder = QueryBuilder.table(repo.table)
+        .select(selected)
+        .where_eq(repo.id_column, sql.int(id))
+        .where_eq(column, value)
+    let q: QueryBuilder = match repo.deleted_at_column {
+        .Some(col) => if col.len() > 0 { q.where_null(col) } else { q },
+        .None => q,
+    }
+    let found: Option<T> = q.first<T>()?
+    found
+}

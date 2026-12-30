@@ -11,7 +11,7 @@ laravel-blood my-app
 cd my-app
 ```
 
-The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.28.0`), creates a complete application skeleton, copies the framework into `vendor/laravel_bloodline/` and the Markdown viewer into `vendor/laravel_markdown/`, and adds `workspace.blood`, `package.blood`, `package.lock`, `.env.example`, and this `docs/` directory. It refuses to overwrite a non-empty target directory.
+The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.29.0`), creates a complete application skeleton, copies the framework into `vendor/laravel_bloodline/` and the Markdown viewer into `vendor/laravel_markdown/`, and adds `workspace.blood`, `package.blood`, `package.lock`, `.env.example`, and this `docs/` directory. It refuses to overwrite a non-empty target directory.
 
 The installer automatically creates `.env` from `.env.example`:
 
@@ -37,7 +37,7 @@ From an existing app's root, `laravel-blood --update [version]` updates every sc
 To test a fork or a local checkout, point the installer at another repository or tag:
 
 ```sh
-LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.28.0 laravel-blood /tmp/my-app
+LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.29.0 laravel-blood /tmp/my-app
 ```
 
 ## Step 2 — Run the checks

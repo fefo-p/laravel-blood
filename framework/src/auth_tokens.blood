@@ -1,0 +1,311 @@
+/// Authentication tokens: stateless HMAC-signed action tokens for password reset and email
+/// verification ([[ActionToken]]), and SQL-backed personal API tokens with abilities
+/// ([[ApiTokens]], Sanctum-style; table migration reserved version `900005`).
+namespace laravel
+
+/// What an [[ActionToken]] authorizes.
+@derive(Copy, Eq, Show)
+pub enum TokenPurpose {
+    PasswordReset,
+    EmailVerification,
+}
+
+/// Stateless signed tokens binding a purpose, user id, and expiry under an application secret.
+pub struct ActionToken {}
+
+/// Issues a token for `purpose` and `user_id`, valid for `ttl_ms` starting at `now_ms`. Format:
+/// `base64url("purpose|user_id|expires_ms").hex(hmac_sha256(secret, encoded))`.
+pub fn ActionToken.issue(
+    purpose: TokenPurpose,
+    user_id: i64,
+    secret: str,
+    now_ms: u64,
+    ttl_ms: u64,
+) -> str {
+    let expires: u64 = if now_ms > std.u64.MAX - ttl_ms { std.u64.MAX } else { now_ms + ttl_ms }
+    let payload: str = ""
+    payload.push(purpose_label(purpose))
+    payload.push("|")
+    payload.push_i64(user_id)
+    payload.push("|")
+    payload.push_u64(expires)
+    let encoded: str = std.enc.base64_str(std.bytes.of_str(payload), .UrlNoPad)
+    let mac: [u8; 32] = std.crypto.hmac_sha256(std.bytes.of_str(secret), std.bytes.of_str(encoded))
+    let out: str = ""
+    out.push(encoded)
+    out.push(".")
+    out.push(std.enc.hex_str(mac))
+    out
+}
+
+/// Returns the user id authorized by `token` for `purpose` at `now_ms`, or `None` when the token
+/// is malformed, tampered, expired, or issued for another purpose/secret.
+pub fn ActionToken.subject(
+    purpose: TokenPurpose,
+    token: str,
+    secret: str,
+    now_ms: u64,
+) -> Option<i64> {
+    let dot: u64 = token.find(".") ?? return .None
+    if dot == 0 || dot + 1 >= token.len() { return .None }
+    let encoded: str = token[..dot].clone()
+    let tag: str = token[dot + 1..].clone()
+    if tag.len() != 64 { return .None }
+    let mac: [u8; 32] = std.crypto.hmac_sha256(std.bytes.of_str(secret), std.bytes.of_str(encoded))
+    let expected: str = std.enc.hex_str(mac)
+    if !constant_time_eq(tag, expected) { return .None }
+    let decoded: Option<Vec<u8>> = try {
+        .Some(std.enc.base64_decode_vec_with(std.bytes.of_str(encoded), .UrlNoPad, .Strict)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    let .Some(bytes) = decoded else { return .None }
+    let text: Option<str> = try { .Some(std.bytes.to_str(bytes.view_of())?) } catch { std.Malformed { .. } => .None }
+    let .Some(payload) = text else { return .None }
+    let parts: Vec<str> = payload.split("|")
+    if parts.len() != 3 { return .None }
+    if parts[0].clone() != purpose_label(purpose) { return .None }
+    let expires: u64 = std.num.parse_u64(parts[2].trim().clone()) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if now_ms >= expires { return .None }
+    let subject: i64 = std.num.parse_i64(parts[1].trim().clone()) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    .Some(subject)
+}
+
+/// Whether `token` is valid for `purpose` and authorizes exactly `user_id` at `now_ms`.
+pub fn ActionToken.verify(
+    purpose: TokenPurpose,
+    token: str,
+    user_id: i64,
+    secret: str,
+    now_ms: u64,
+) -> bool {
+    match ActionToken.subject(purpose, token, secret, now_ms) {
+        .Some(subject) => subject == user_id,
+        .None => false,
+    }
+}
+
+priv fn purpose_label(purpose: TokenPurpose) -> str {
+    if purpose is .PasswordReset { "password_reset" } else { "email_verification" }
+}
+
+/// A personal API token row from the `api_tokens` table.
+@derive(sql.Row, Eq, Show)
+pub struct ApiToken {
+    pub id: i64,
+    pub user_id: i64,
+    pub name: str,
+    pub abilities: str,
+    pub created_at_ms: i64,
+    pub last_used_at_ms: Option<i64>,
+    pub expires_at_ms: Option<i64>,
+    pub revoked_at_ms: Option<i64>,
+}
+
+/// Result of issuing a token: the database id and the one-time plaintext bearer token.
+@derive(Eq, Show)
+pub struct IssuedApiToken {
+    pub id: i64,
+    pub token: str,
+}
+
+/// SQL-backed personal API tokens. Tokens are random (32-byte hex with `lb_` prefix), only their
+/// BLAKE3 hash is stored, and abilities are matched exactly or per `:`-segment wildcard (`*`,
+/// `posts:*`, `*:read`).
+pub struct ApiTokens {}
+
+/// Table migration for `api_tokens` (reserved version `900005`).
+pub fn api_token_migrations() -> Vec<Migration> {
+    [Migration.new(900005, "laravel_create_api_tokens").create_table("api_tokens", |mut t: TableBuilder| {
+        t.id()
+        t.big_integer("user_id")
+        t.string("name", max: 120)
+        t.string("token_hash", max: 64, unique: true)
+        t.text("abilities")
+        t.big_integer("created_at_ms")
+        t.big_integer("last_used_at_ms", nullable: true)
+        t.big_integer("expires_at_ms", nullable: true)
+        t.big_integer("revoked_at_ms", nullable: true)
+        t.index(["user_id"])
+    })]
+}
+
+/// Issues a token for `user_id`/`name`, storing only its hash. `abilities` is a list such as
+/// `["posts:read", "posts:write"]` or `["*"]`. `ttl_ms` of `Some(ms)` sets `expires_at_ms`.
+pub fn ApiTokens.issue(
+    user_id: i64,
+    name: str,
+    abilities: Vec<str>,
+    now_ms: u64,
+    ttl_ms: Option<u64>,
+) -> IssuedApiToken needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let _ = Migrator.up(api_token_migrations())?
+    let random: Vec<u8> = std.sys.Random.bytes(32)?
+    let plaintext: str = "lb_"
+    plaintext.push(std.enc.hex_str(random.view_of()))
+    let hash: str = api_token_hash(plaintext)
+    let abilities_json: str = std.json.encode(abilities)
+    let created: i64 = stamp_i64(now_ms)
+    let expires: i64 = match ttl_ms {
+        .Some(ms) => stamp_i64(saturating_add_u64(now_ms, ms)),
+        .None => 0,
+    }
+    let expires_val: sql.Val = match ttl_ms {
+        .Some(_) => sql.int(expires),
+        .None => sql.null(),
+    }
+    let _ = sql.exec(
+        "INSERT INTO api_tokens (user_id, name, token_hash, abilities, created_at_ms, last_used_at_ms, expires_at_ms, revoked_at_ms) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL)",
+        [
+            sql.int(user_id),
+            sql.text(name),
+            sql.text(hash),
+            sql.text(abilities_json),
+            sql.int(created),
+            expires_val,
+        ],
+    )?
+    let id: i64 = sql.scalar<i64>("SELECT id FROM api_tokens WHERE token_hash = ? LIMIT 1", [sql.text(hash)])?
+    IssuedApiToken { id, token: plaintext }
+}
+
+/// Looks up an unrevoked, unexpired token by plaintext at `now_ms`, updates `last_used_at_ms`,
+/// and returns the row. Returns `None` for unknown, revoked, expired, or malformed tokens.
+pub fn ApiTokens.verify(plaintext: str, now_ms: u64) -> Option<ApiToken> needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(api_token_migrations())?
+    if !plaintext.starts_with("lb_") || plaintext.len() < 16 { return .None }
+    let hash: str = api_token_hash(plaintext)
+    let found: Option<ApiToken> = sql.query_opt<ApiToken>(
+        "SELECT id, user_id, name, abilities, created_at_ms, last_used_at_ms, expires_at_ms, revoked_at_ms FROM api_tokens WHERE token_hash = ? LIMIT 1",
+        [sql.text(hash)],
+    )?
+    let .Some(token) = found else { return .None }
+    if token.revoked_at_ms is .Some(_) { return .None }
+    let now: i64 = stamp_i64(now_ms)
+    if token.expires_at_ms is .Some(expires) {
+        if now >= expires { return .None }
+    }
+    let _ = sql.exec(
+        "UPDATE api_tokens SET last_used_at_ms = ? WHERE id = ?",
+        [sql.int(now), sql.int(token.id)],
+    )?
+    let updated: ApiToken = token
+    updated.last_used_at_ms = .Some(now)
+    .Some(updated)
+}
+
+/// Extracts the bearer token from `req` and verifies it through [[ApiTokens.verify]].
+pub fn ApiTokens.authenticate(req: Request, now_ms: u64) -> Option<ApiToken> needs { sql.Db } fails { sql.Error } {
+    let .Some(plaintext) = req.bearer() else { return .None }
+    ApiTokens.verify(plaintext, now_ms)?
+}
+
+/// Authenticates `req` and checks `ability`; returns `Ok(token)`, or a ready `401`/`403`
+/// response (`Err`) when unauthenticated or lacking the ability.
+pub fn ApiTokens.authorize(
+    req: Request,
+    ability: str,
+    now_ms: u64,
+) -> Result<ApiToken, Response> needs { sql.Db } fails { sql.Error } {
+    let found: Option<ApiToken> = ApiTokens.authenticate(req, now_ms)?
+    let .Some(token) = found else {
+        let res: Response = error_response(req, 401, "Unauthenticated")
+            .with_header("WWW-Authenticate", "Bearer")
+        return .Err(res)
+    }
+    if !ApiTokens.can(token, ability) {
+        return .Err(error_response(req, 403, "Forbidden"))
+    }
+    .Ok(token)
+}
+
+/// Whether `token` grants `ability`, supporting `*` in any `:`-separated segment.
+pub fn ApiTokens.can(token: ApiToken, ability: str) -> bool {
+    let parsed: Option<Vec<str>> = try { .Some(std.json.decode<Vec<str>>(token.abilities)?) } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(abilities) = parsed else { return false }
+    for pattern in abilities {
+        if ability_matches(pattern, ability) { return true }
+    }
+    false
+}
+
+priv fn ability_matches(pattern: str, ability: str) -> bool {
+    if pattern == "*" || pattern == ability { return true }
+    let want: Vec<str> = pattern.split(":")
+    let have: Vec<str> = ability.split(":")
+    if want.len() != have.len() { return false }
+    for i in 0..want.len() {
+        if want[i].clone() != "*" && want[i].clone() != have[i].clone() { return false }
+    }
+    true
+}
+
+/// Whether the token is revoked or past `expires_at_ms` at `now_ms`.
+pub fn ApiToken.is_expired(token: ApiToken, now_ms: u64) -> bool {
+    if token.revoked_at_ms is .Some(_) { return true }
+    match token.expires_at_ms {
+        .Some(expires) => stamp_i64(now_ms) >= expires,
+        .None => false,
+    }
+}
+
+/// Active token row by id, or `None`.
+pub fn ApiTokens.find(token_id: i64) -> Option<ApiToken> needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(api_token_migrations())?
+    let found: Option<ApiToken> = sql.query_opt<ApiToken>(
+        "SELECT id, user_id, name, abilities, created_at_ms, last_used_at_ms, expires_at_ms, revoked_at_ms FROM api_tokens WHERE id = ? LIMIT 1",
+        [sql.int(token_id)],
+    )?
+    found
+}
+
+/// Revokes one token by id; returns whether an unrevoked row changed.
+pub fn ApiTokens.revoke(token_id: i64, now_ms: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(api_token_migrations())?
+    let changed: i64 = sql.exec(
+        "UPDATE api_tokens SET revoked_at_ms = ? WHERE id = ? AND revoked_at_ms IS NULL",
+        [sql.int(stamp_i64(now_ms)), sql.int(token_id)],
+    )?
+    changed > 0
+}
+
+/// Revokes every active token for `user_id` and returns how many changed.
+pub fn ApiTokens.revoke_all(user_id: i64, now_ms: u64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(api_token_migrations())?
+    let changed: i64 = sql.exec(
+        "UPDATE api_tokens SET revoked_at_ms = ? WHERE user_id = ? AND revoked_at_ms IS NULL",
+        [sql.int(stamp_i64(now_ms)), sql.int(user_id)],
+    )?
+    changed.to_u64()
+}
+
+/// Non-revoked tokens belonging to `user_id`, oldest first.
+pub fn ApiTokens.for_user(user_id: i64) -> Vec<ApiToken> needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(api_token_migrations())?
+    let rows: Vec<ApiToken> = sql.query_as<ApiToken>(
+        "SELECT id, user_id, name, abilities, created_at_ms, last_used_at_ms, expires_at_ms, revoked_at_ms FROM api_tokens WHERE user_id = ? AND revoked_at_ms IS NULL ORDER BY id ASC",
+        [sql.int(user_id)],
+    )?
+    rows
+}
+
+priv fn api_token_hash(plaintext: str) -> str {
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(plaintext))
+    std.enc.hex_str(digest)
+}
+
+priv fn stamp_i64(value: u64) -> i64 {
+    if value > std.i64.MAX.to_u64() { std.i64.MAX } else { value.to_i64() }
+}
+
+priv fn saturating_add_u64(a: u64, b: u64) -> u64 {
+    if std.u64.MAX - a < b { std.u64.MAX } else { a + b }
+}

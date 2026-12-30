@@ -1,0 +1,211 @@
+namespace laravel
+
+@derive(std.Json, Eq, Show)
+priv struct LvlProblem {
+    priv r#type: str,
+    priv title: str,
+    priv status: u16,
+    priv detail: str,
+}
+
+priv fn lvl2_hello(_req: Request, _state: ()) -> Response {
+    Response.text(200, "hello")
+}
+
+priv fn lvl2_big(_req: Request, _state: ()) -> Response {
+    let body: str = "compress me "
+    for i in 0..40 {
+        body.push_u64(i)
+        body.push(" ")
+    }
+    Response.text(200, body)
+}
+
+test "problem details and SSE responses produce proper media types" {
+    let res: Response = Response.problem(422, "Unprocessable Content", "email is invalid")
+    assert res.status == 422
+    assert res.header("Content-Type") == .Some("application/problem+json")
+    let problem: LvlProblem = res.json_body<LvlProblem>()?
+    assert problem.r#type == "about:blank"
+    assert problem.title == "Unprocessable Content"
+    assert problem.status == 422 && problem.detail == "email is invalid"
+    assert status_reason(404) == "Not Found" && status_reason(503) == "Service Unavailable"
+
+    let frame: str = sse_event("update", "line one\nline two")
+    assert frame == "event: update\ndata: line one\ndata: line two\n\n"
+    assert sse_event("", "ping") == "data: ping\n\n"
+    assert sse_comment("waiting\nnow") == ": waiting now\n\n"
+    let stream: Response = Response.sse(frame)
+    assert stream.status == 200
+    assert (stream.header("Content-Type") ?? "").starts_with("text/event-stream")
+    assert stream.header("Cache-Control") == .Some("no-cache")
+    assert stream.header("X-Accel-Buffering") == .Some("no")
+    assert std.bytes.to_str(stream.body.view_of())? == frame
+}
+
+test "etag conditional GET and compression middleware transform responses" {
+    let res: Response = Response.text(200, "hello").with_etag()
+    let tag: str = res.header("ETag") ?? ""
+    assert tag.starts_with("\"") && tag.len() > 10
+    let not_modified: Response = Response.text(200, "hello").conditional(Request.get("/").with_header("If-None-Match", tag))
+    assert not_modified.status == 304 && not_modified.body.len() == 0
+    assert not_modified.header("ETag") == .Some(tag)
+    let fresh: Response = Response.text(200, "hello").conditional(Request.get("/"))
+    assert fresh.status == 200 && fresh.header("ETag") is .Some(_)
+
+    assert accepts_gzip("gzip, deflate")
+    assert accepts_gzip("br;q=1.0, gzip;q=0.8")
+    assert !accepts_gzip("br")
+    assert !accepts_gzip("gzip;q=0")
+    assert compressible_content_type("text/html; charset=utf-8")
+    assert compressible_content_type("application/problem+json")
+    assert !compressible_content_type("image/png")
+
+    provide { RateLimiter.Memory } {
+        let app: Application<()> = Application.new()
+        app.middleware(Middleware.Etag)
+        app.middleware(Middleware.Compress(CompressConfig { min_bytes: 32 }))
+        app.get("/big", lvl2_big)
+        app.get("/small", lvl2_hello)
+        let plain: Response = app.handle(Request.get("/big"), ())
+        assert plain.status == 200 && plain.body.len() > 32
+        let tag: str = plain.header("ETag") ?? ""
+        assert tag.len() > 10
+        let compressed: Response = app.handle(Request.get("/big").with_header("Accept-Encoding", "gzip, br"), ())
+        assert compressed.status == 200
+        assert compressed.header("Content-Encoding") == .Some("gzip")
+        assert compressed.header("Vary") == .Some("Accept-Encoding")
+        let decoded: Vec<u8> = std.compress.gzip.decompress(compressed.body.view_of(), 100_000)?
+        let original: Vec<u8> = std.bytes.of_str("compress me 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 ")
+        assert decoded == original
+        let small: Response = app.handle(Request.get("/small").with_header("Accept-Encoding", "gzip"), ())
+        assert small.header("Content-Encoding") is .None
+        assert small.text_body() == .Some("hello")
+        let cached: Response = app.handle(Request.get("/big").with_header("If-None-Match", tag), ())
+        assert cached.status == 304 && cached.body.len() == 0
+    }
+}
+
+test "request id and maintenance middleware add headers and short-circuit" {
+    provide { RateLimiter.Memory, Log.Memory } {
+        let app: Application<()> = Application.new()
+        app.middleware(Middleware.RequestId(RequestIdConfig {}))
+        app.get("/hello", lvl2_hello)
+        let echoed: Response = app.handle(Request.get("/hello").with_header("X-Request-Id", "req-abc-123"), ())
+        assert echoed.status == 200
+        assert echoed.header("X-Request-Id") == .Some("req-abc-123")
+        let generated: Response = app.handle(Request.get("/hello"), ())
+        let id: str = generated.header("X-Request-Id") ?? ""
+        assert id.len() == 32
+        let custom: Response = app.handle(Request.get("/hello").with_header("X-Request-Id", "req-abc-123"), ())
+        assert custom.header("X-Request-Id") == .Some("req-abc-123")
+
+        let maintenance: Application<()> = Application.new()
+        maintenance.middleware(Middleware.Maintenance(MaintenanceConfig {
+            enabled: true,
+            retry_after_secs: 120,
+            message: "Back soon",
+            allow_paths: ["/health", "/status*"],
+        }))
+        maintenance.get("/hello", lvl2_hello)
+        maintenance.get("/health", lvl2_hello)
+        maintenance.get("/status/live", lvl2_hello)
+        let blocked: Response = maintenance.handle(Request.get("/hello"), ())
+        assert blocked.status == 503
+        assert blocked.header("Retry-After") == .Some("120")
+        assert blocked.text_body() == .Some("Back soon\n")
+        assert maintenance.handle(Request.get("/health"), ()).status == 200
+        assert maintenance.handle(Request.get("/status/live"), ()).status == 200
+        let json_blocked: Response = maintenance.handle(Request.get("/hello").with_header("Accept", "application/json"), ())
+        assert json_blocked.status == 503
+        let envelope: ErrorEnvelope = json_blocked.json_body<ErrorEnvelope>()?
+        assert envelope.status == 503 && envelope.error == "Back soon"
+        let disabled: Application<()> = Application.new()
+        disabled.middleware(Middleware.Maintenance(MaintenanceConfig { enabled: false }))
+        disabled.get("/hello", lvl2_hello)
+        assert disabled.handle(Request.get("/hello"), ()).status == 200
+        dispose_log_probe()
+    }
+}
+
+priv fn dispose_log_probe() {}
+
+test "error pages render custom HTML templates and problem details for JSON" {
+    let pages: ErrorPages = ErrorPages.new()
+        .html(404, "<h1>:status</h1><p>:message</p><code>:path</code>")
+        .html(405, "<h1>Wrong method</h1>")
+        .with_problem_details()
+    let base: Application<()> = Application.new<()>()
+    let app: Application<()> = base.with_error_pages(pages.clone())
+    app.get("/hello", lvl2_hello)
+    provide { RateLimiter.Memory } {
+        let html: Response = app.handle(Request.get("/missing"), ())
+        assert html.status == 404
+        assert (html.header("Content-Type") ?? "").contains("text/html")
+        assert html.text_body() == .Some("<h1>404</h1><p>Not Found</p><code>/missing</code>")
+        let json: Response = app.handle(Request.get("/missing").with_header("Accept", "application/json"), ())
+        assert json.status == 404
+        assert json.header("Content-Type") == .Some("application/problem+json")
+        let problem: LvlProblem = json.json_body<LvlProblem>()?
+        assert problem.status == 404 && problem.title == "Not Found" && problem.detail == "Not Found"
+        let wrong_method: Response = app.handle(Request.post("/hello"), ())
+        assert wrong_method.status == 405
+        assert wrong_method.header("Allow") == .Some("GET, HEAD, OPTIONS")
+        assert wrong_method.text_body() == .Some("<h1>Wrong method</h1>")
+        let wrong_json: Response = app.handle(Request.post("/hello").with_header("Accept", "application/json"), ())
+        assert wrong_json.status == 405 && wrong_json.header("Content-Type") == .Some("application/problem+json")
+
+        let plain_app: Application<()> = Application.new()
+        assert plain_app.handle(Request.get("/missing"), ()).text_body() == .Some("Not Found\n")
+        let default_json: Response = plain_app.handle(Request.get("/missing").with_header("Accept", "application/json"), ())
+        assert default_json.header("Content-Type") == .Some("application/json")
+    }
+}
+
+test "health probes report liveness and database readiness" {
+    let live: Response = Health.live()
+    assert live.status == 200
+    let report: HealthReport = live.json_body<HealthReport>()?
+    assert report.status == "ok" && report.checks.len() == 0
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let ready: Response = Health.ready()
+        assert ready.status == 200
+        let health: HealthReport = ready.json_body<HealthReport>()?
+        assert health.status == "ok"
+        assert (health.checks.get("database") ?? "") == "ok"
+    }
+}
+
+test "metrics registry renders prometheus text and debug panel escapes html" {
+    let metrics: Metrics = Metrics.new()
+    assert metrics.inc("http_requests_total", 2) == 2
+    assert metrics.inc("http_requests_total", 3) == 5
+    assert metrics.counter("http_requests_total") == 5
+    assert metrics.counter("missing") == 0
+    metrics.gauge("queue_pending", 7)
+    metrics.gauge("queue_pending", -1)
+    assert metrics.gauge_value("queue_pending") == .Some(-1)
+    metrics.observe("request_ms", 10)
+    metrics.observe("request_ms", 25)
+    let summary: Option<MetricSummary> = metrics.summary("request_ms")
+    match summary {
+        .Some(s) => assert s.count == 2 && s.sum == 35 && s.min == 10 && s.max == 25,
+        .None => assert false,
+    }
+    let rendered: str = Metrics.render(metrics)
+    assert rendered.contains("# TYPE http_requests_total counter\nhttp_requests_total 5\n")
+    assert rendered.contains("# TYPE queue_pending gauge\nqueue_pending -1\n")
+    assert rendered.contains("request_ms_count 2\nrequest_ms_sum 35\nrequest_ms_min 10\nrequest_ms_max 25\n")
+    let metrics_res: Response = Metrics.response(metrics)
+    assert metrics_res.status == 200
+    assert (metrics_res.header("Content-Type") ?? "").contains("text/plain; version=0.0.4")
+    let panel: str = DebugPanel.render([
+        RequestRecord { method: "GET", path: "/a?x=<b>", status: 200, elapsed_ms: 3, request_id: "r1" },
+    ], ["SELECT * FROM <script>"])
+    assert panel.contains("&lt;b&gt;")
+    assert panel.contains("&lt;script&gt;")
+    assert !panel.contains("<script>")
+    assert panel.contains("request_id") || panel.contains("Requests") && panel.contains("r1")
+    let panel_res: Response = DebugPanel.response([], [])
+    assert panel_res.status == 200 && (panel_res.header("Content-Type") ?? "").contains("text/html")
+}

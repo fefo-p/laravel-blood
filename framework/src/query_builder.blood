@@ -51,6 +51,9 @@ priv enum Connector {
 priv enum WhereEntry {
     Clause { connector: Connector, clause: WhereClause },
     Group { connector: Connector, any: bool, entries: Vec<WhereEntry> },
+    Exists { connector: Connector, query: std.Box<QueryBuilder>, negated: bool },
+    InSubquery { connector: Connector, column: str, query: std.Box<QueryBuilder>, negated: bool },
+    FullText { connector: Connector, columns: Vec<str>, query: str },
 }
 
 /// Mutable builder passed to [[QueryBuilder.where_any]] / `where_all` groups. Methods append
@@ -125,6 +128,7 @@ pub struct QueryBuilder {
     priv soft_delete: bool = false,
     priv include_trashed: bool = false,
     priv only_trashed: bool = false,
+    priv ctes: Vec<(str, std.Box<QueryBuilder>)> = [],
 }
 
 /// Starts a query against `table`.
@@ -153,6 +157,53 @@ pub fn QueryBuilder.only_trashed(move q: QueryBuilder) -> QueryBuilder {
     q.soft_delete = true
     q.only_trashed = true
     q.include_trashed = false
+    q
+}
+
+/// Adds a named common table expression (`WITH name AS (subquery)`). CTEs render before the
+/// main SELECT/COUNT/EXISTS statement in declaration order.
+pub fn QueryBuilder.with_cte(move q: QueryBuilder, name: str, sub: QueryBuilder) -> QueryBuilder {
+    q.ctes.push((name.clone(), std.Box.new(sub.clone())))
+    q
+}
+
+/// Adds `WHERE EXISTS (subquery)`.
+pub fn QueryBuilder.where_exists(move q: QueryBuilder, sub: QueryBuilder) -> QueryBuilder {
+    q.wheres.push(WhereEntry.Exists { connector: Connector.And, query: std.Box.new(sub.clone()), negated: false })
+    q
+}
+
+/// Adds `WHERE NOT EXISTS (subquery)`.
+pub fn QueryBuilder.where_not_exists(move q: QueryBuilder, sub: QueryBuilder) -> QueryBuilder {
+    q.wheres.push(WhereEntry.Exists { connector: Connector.And, query: std.Box.new(sub.clone()), negated: true })
+    q
+}
+
+/// Adds `OR EXISTS (subquery)`.
+pub fn QueryBuilder.or_where_exists(move q: QueryBuilder, sub: QueryBuilder) -> QueryBuilder {
+    q.wheres.push(WhereEntry.Exists { connector: Connector.Or, query: std.Box.new(sub.clone()), negated: false })
+    q
+}
+
+/// Adds `column IN (subquery)`.
+pub fn QueryBuilder.where_in_subquery(move q: QueryBuilder, column: str, sub: QueryBuilder) -> QueryBuilder {
+    if column.len() == 0 { return q }
+    q.wheres.push(WhereEntry.InSubquery { connector: Connector.And, column: column.clone(), query: std.Box.new(sub.clone()), negated: false })
+    q
+}
+
+/// Adds `column NOT IN (subquery)`.
+pub fn QueryBuilder.where_not_in_subquery(move q: QueryBuilder, column: str, sub: QueryBuilder) -> QueryBuilder {
+    if column.len() == 0 { return q }
+    q.wheres.push(WhereEntry.InSubquery { connector: Connector.And, column: column.clone(), query: std.Box.new(sub.clone()), negated: true })
+    q
+}
+
+/// Adds a dialect-aware full-text condition over `columns` matching `query_text`: SQLite uses
+/// `LIKE '%query%'` over the columns, PostgreSQL `to_tsvector(...) @@ plainto_tsquery(...)`,
+/// and MySQL `MATCH (...) AGAINST (... IN NATURAL LANGUAGE MODE)`.
+pub fn QueryBuilder.where_full_text(move q: QueryBuilder, columns: Vec<str>, query_text: str) -> QueryBuilder {
+    q.wheres.push(WhereEntry.FullText { connector: Connector.And, columns: columns.clone(), query: query_text.clone() })
     q
 }
 
@@ -304,6 +355,9 @@ priv fn count_entries(entries: Vec<WhereEntry>) -> u64 {
         match entry {
             .Clause { .. } => total += 1,
             .Group { entries: children, .. } => total += count_entries(children),
+            .Exists { .. } => total += 1,
+            .InSubquery { .. } => total += 1,
+            .FullText { .. } => total += 1,
         }
     }
     total
@@ -337,8 +391,11 @@ pub fn QueryBuilder.first<T: sql.Row>(q: QueryBuilder) -> Option<T> needs { sql.
 pub fn QueryBuilder.count(q: QueryBuilder) -> i64 needs { sql.Db } fails { sql.Error } {
     validate_filters(q)?
     let dialect: sql.Dialect = sql.Db.dialect()
-    let (from_sql, params): (str, Vec<sql.Val>) = compile_from(q, dialect)
-    let statement: str = "SELECT count(*) $from_sql"
+    let params: Vec<sql.Val> = []
+    let prefix: str = compile_ctes(q, dialect, mut params)
+    let (from_sql, from_params): (str, Vec<sql.Val>) = compile_from(q, dialect)
+    for value in from_params { params.push(value.clone()) }
+    let statement: str = "${prefix}SELECT count(*) $from_sql"
     let total: i64 = sql.scalar<i64>(statement, params.view_of())?
     total
 }
@@ -347,8 +404,11 @@ pub fn QueryBuilder.count(q: QueryBuilder) -> i64 needs { sql.Db } fails { sql.E
 pub fn QueryBuilder.exists(q: QueryBuilder) -> bool needs { sql.Db } fails { sql.Error } {
     validate_filters(q)?
     let dialect: sql.Dialect = sql.Db.dialect()
-    let (from_sql, params): (str, Vec<sql.Val>) = compile_from(q, dialect)
-    let statement: str = "SELECT 1 $from_sql LIMIT 1"
+    let params: Vec<sql.Val> = []
+    let prefix: str = compile_ctes(q, dialect, mut params)
+    let (from_sql, from_params): (str, Vec<sql.Val>) = compile_from(q, dialect)
+    for value in from_params { params.push(value.clone()) }
+    let statement: str = "${prefix}SELECT 1 $from_sql LIMIT 1"
     let found: Option<i64> = sql.scalar_opt<i64>(statement, params.view_of())?
     found is .Some(_)
 }
@@ -374,6 +434,32 @@ pub fn QueryBuilder.paginate<T: sql.Row + std.Storable + std.Clone>(q: QueryBuil
     let paged: QueryBuilder = q.clone().limit(per_page).offset((current - 1) * per_page)
     let rows: Vec<T> = QueryBuilder.get<T>(paged)?
     Page { items: rows, total, page: current, per_page, last_page }
+}
+
+/// Fetches rows in pages of `size` and passes each page to `body`, stopping early when `body`
+/// returns `false` or a short page arrives. Returns how many rows were delivered. Fails
+/// `sql.Error.Usage` when `size == 0`.
+pub fn QueryBuilder.chunk<T: sql.Row>(
+    q: QueryBuilder,
+    size: u64,
+    body: (Vec<T>) -> bool,
+) -> u64 needs { sql.Db } fails { sql.Error } {
+    if size == 0 { fail sql.Error.Usage }
+    validate_select(q)?
+    let delivered: u64 = 0
+    let offset: u64 = 0
+    let running: bool = true
+    while running {
+        let page: QueryBuilder = q.clone().limit(size).offset(offset)
+        let rows: Vec<T> = page.get<T>()?
+        let count: u64 = rows.len()
+        if count == 0 { break }
+        delivered += count
+        let keep_going: bool = body(rows)
+        if !keep_going || count < size { running = false }
+        offset += count
+    }
+    delivered
 }
 
 /// Sum of `column` over matching rows (`0` when no rows match).
@@ -640,6 +726,14 @@ priv fn validate_entries(entries: Vec<WhereEntry>, top: bool) -> () fails { sql.
                 }
             },
             .Group { entries: children, .. } => validate_entries(children, false)?,
+            .Exists { query, .. } => validate_select(std.Box.view(query).to_owned())?,
+            .InSubquery { column, query, .. } => {
+                if column.len() == 0 { fail sql.Error.Usage }
+                validate_select(std.Box.view(query).to_owned())?
+            },
+            .FullText { columns, query, .. } => {
+                if columns.len() == 0 || query.len() == 0 { fail sql.Error.Usage }
+            },
         }
     }
 }
@@ -669,9 +763,28 @@ priv fn validate_update(q: QueryBuilder, values: Vec<(str, sql.Val)>) -> () fail
     }
 }
 
+priv fn compile_ctes(q: QueryBuilder, dialect: sql.Dialect, mut params: Vec<sql.Val>) -> str {
+    if q.ctes.len() == 0 { return "" }
+    let out: str = "WITH "
+    for i in 0..q.ctes.len() {
+        if i > 0 { out.push(", ") }
+        let entry = q.ctes[i]
+        out.push(quote_path_for(dialect, entry.0))
+        out.push(" AS (")
+        let sub: QueryBuilder = std.Box.view(entry.1).to_owned()
+        let (sub_sql, sub_params): (str, Vec<sql.Val>) = compile_select(sub, dialect, .None)
+        out.push(sub_sql)
+        out.push(")")
+        for value in sub_params { params.push(value.clone()) }
+    }
+    out.push(" ")
+    out
+}
+
 priv fn compile_select(q: QueryBuilder, dialect: sql.Dialect, forced_limit: Option<u64>) -> (str, Vec<sql.Val>) {
     let params: Vec<sql.Val> = []
-    let out: str = "SELECT "
+    let out: str = compile_ctes(q, dialect, mut params)
+    out.push("SELECT ")
     if q.is_distinct { out.push("DISTINCT ") }
     if q.columns.len() == 0 {
         out.push("*")
@@ -749,6 +862,9 @@ priv fn compile_entries(
                 match entry {
                     .Clause { connector, .. } => connector is .Or,
                     .Group { connector, .. } => connector is .Or,
+                    .Exists { connector, .. } => connector is .Or,
+                    .InSubquery { connector, .. } => connector is .Or,
+                    .FullText { connector, .. } => connector is .Or,
                 }
             } else {
                 any_mode
@@ -761,6 +877,26 @@ priv fn compile_entries(
                 out.push("(")
                 out.push(compile_entries(children, dialect, mut params, any, false))
                 out.push(")")
+            },
+            .Exists { query, negated, .. } => {
+                if negated { out.push("NOT EXISTS (") } else { out.push("EXISTS (") }
+                let sub: QueryBuilder = std.Box.view(query).to_owned()
+                let (sub_sql, sub_params): (str, Vec<sql.Val>) = compile_select(sub, dialect, .None)
+                out.push(sub_sql)
+                out.push(")")
+                for value in sub_params { params.push(value.clone()) }
+            },
+            .InSubquery { column, query, negated, .. } => {
+                out.push(quote_path_for(dialect, column))
+                if negated { out.push(" NOT IN (") } else { out.push(" IN (") }
+                let sub: QueryBuilder = std.Box.view(query).to_owned()
+                let (sub_sql, sub_params): (str, Vec<sql.Val>) = compile_select(sub, dialect, .None)
+                out.push(sub_sql)
+                out.push(")")
+                for value in sub_params { params.push(value.clone()) }
+            },
+            .FullText { columns, query, .. } => {
+                out.push(compile_full_text(columns, query, dialect, mut params))
             },
         }
     }
@@ -782,6 +918,43 @@ priv fn compile_clause(clause: WhereClause, dialect: sql.Dialect, mut params: Ve
         .IsNull => out.push(" IS NULL"),
         .IsNotNull => out.push(" IS NOT NULL"),
     }
+    out
+}
+
+priv fn compile_full_text(columns: Vec<str>, query: str, dialect: sql.Dialect, mut params: Vec<sql.Val>) -> str {
+    if dialect is .Mysql {
+        let out: str = "MATCH ("
+        for i in 0..columns.len() {
+            if i > 0 { out.push(", ") }
+            out.push(quote_path_for(dialect, columns[i]))
+        }
+        out.push(") AGAINST (? IN NATURAL LANGUAGE MODE)")
+        params.push(sql.text(query))
+        return out
+    }
+    if dialect is .Postgres {
+        let out: str = "to_tsvector('english', "
+        for i in 0..columns.len() {
+            if i > 0 { out.push(" || ' ' || ") }
+            out.push("coalesce(")
+            out.push(quote_path_for(dialect, columns[i]))
+            out.push("::text, '')")
+        }
+        out.push(") @@ plainto_tsquery('english', ?)")
+        params.push(sql.text(query))
+        return out
+    }
+    let pattern: str = "%"
+    pattern.push(query)
+    pattern.push("%")
+    let out: str = "("
+    for i in 0..columns.len() {
+        if i > 0 { out.push(" OR ") }
+        out.push(quote_path_for(dialect, columns[i]))
+        out.push(" LIKE ?")
+        params.push(sql.text(pattern))
+    }
+    out.push(")")
     out
 }
 

@@ -1,0 +1,294 @@
+namespace laravel
+
+@derive(sql.Row, Eq, Show)
+priv struct LvlUser {
+    priv id: i64,
+    priv name: str,
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct LvlPost {
+    priv id: i64,
+    priv user_id: i64,
+    priv title: str,
+    priv body: str,
+    priv published: bool,
+}
+
+@derive(std.Json, Eq, Show)
+priv struct LvlJob {
+    priv label: str,
+    priv fail_until: u64,
+}
+
+priv fn lvl_job_handler(job: LvlJob, attempt: u64) -> JobResult {
+    if attempt < job.fail_until { .Retry("try again") } else { .Done }
+}
+
+priv fn lvl_queue_done(job: i64, _attempt: u64) -> JobResult {
+    if job == 0 { .Fail("zero") } else { .Done }
+}
+
+priv fn lvl_cache_load() -> str {
+    "computed"
+}
+
+priv fn lvl_hash_test() {}
+
+test "cache service remember, add, locks, and tags work across the service API" {
+    provide { CacheStore.Memory } {
+        CacheStore.flush()?
+        let loaded: str = CacheStore.remember("answer", .Some(1_000), 10, lvl_cache_load)?
+        assert loaded == "computed"
+        CacheStore.put("answer", "changed", .Some(1_000), 10)?
+        assert CacheStore.remember("answer", .Some(1_000), 20, lvl_cache_load)? == "changed"
+        assert CacheStore.add("answer", "nope", .Some(1_000), 20)? == false
+        assert CacheStore.add("fresh", "yes", .Some(1_000), 20)?
+        assert CacheStore.get("fresh", 20)? == .Some("yes")
+        assert CacheStore.lock_acquire("job:1", "owner-a", 5_000, 100)?
+        assert !CacheStore.lock_acquire("job:1", "owner-b", 5_000, 101)?
+        assert !CacheStore.lock_release("job:1", "owner-b", 102)?
+        assert CacheStore.lock_release("job:1", "owner-a", 103)?
+        assert CacheStore.lock_acquire("job:1", "owner-b", 5_000, 104)?
+        assert CacheStore.lock_acquire("job:2", "owner-c", 1_000, 100)?
+        assert CacheStore.lock_acquire("job:3", "owner-d", 1_000, 100)?
+        CacheStore.put_tagged("posts:1", "posts", "one", .None, 500)?
+        CacheStore.put_tagged("posts:2", "posts", "two", .None, 500)?
+        CacheStore.put_tagged("users:1", "users", "ada", .None, 500)?
+        assert CacheStore.get("posts:1", 500)? == .Some("one")
+        assert CacheStore.flush_tag("posts", 500)? == 2
+        assert CacheStore.get("posts:1", 500)? is .None
+        assert CacheStore.get("users:1", 500)? == .Some("ada")
+        assert CacheStore.flush_tag("missing", 500)? == 0
+    }
+    let pure: Cache = Cache.new()
+    assert pure.add("k", "v", .None, 1)
+    assert !pure.add("k", "other", .None, 1)
+    assert pure.remember("k", .None, 1, lvl_cache_load) == "v"
+    assert pure.remember("other", .Some(10), 1, lvl_cache_load) == "computed"
+    assert pure.remember("other", .Some(10), 20, lvl_cache_load) == "computed"
+    pure.put_tagged(["a", "b"], "x", "1", .Some(10), 1)
+    assert pure.tag_keys("a") == ["x"]
+    assert pure.flush_tag("a") == 1
+    assert pure.flush_tag("b") == 0
+    assert !pure.has("x", 1)
+}
+
+test "queues support priorities, exponential backoff, unique keys, and batches" {
+    assert retry_delay_ms(100, 3, false) == 300
+    assert retry_delay_ms(100, 1, true) == 100
+    assert retry_delay_ms(100, 2, true) == 200
+    assert retry_delay_ms(100, 3, true) == 400
+    assert retry_delay_ms(100, 4, true) == 800
+    let q: Queue<i64> = Queue.new(lvl_queue_done)
+    q.set_backoff_exponential(true)
+    let low: u64 = q.dispatch(1, 100)
+    let high: u64 = q.dispatch_priority(2, 10, 100)
+    let mid: u64 = q.dispatch_priority(3, 5, 100)
+    assert q.peek_due(100) == [high, mid, low]
+    let report: WorkReport = q.work(100)
+    assert report.processed == 3 && report.succeeded == 3
+    let batch: Vec<u64> = q.dispatch_batch([10, 20, 30], 200)
+    assert batch.len() == 3 && q.pending() == 3
+    let unique: Option<u64> = q.dispatch_unique(7, "sync", 300)
+    assert unique is .Some(_)
+    assert q.dispatch_unique(8, "sync", 300) is .None
+    let _ = q.work(300)
+    assert q.dispatch_unique(9, "sync", 400) is .Some(_)
+    let retrying: Queue<LvlJob> = Queue.new(lvl_job_handler)
+    retrying.set_backoff_ms(50)
+    retrying.set_backoff_exponential(true)
+    let _ = retrying.dispatch(LvlJob { label: "slow", fail_until: 3 }, 0)
+    let first: WorkReport = retrying.work(0)
+    assert first.processed == 1 && first.released == 1
+    assert retrying.work(49).processed == 0
+    let second: WorkReport = retrying.work(50)
+    assert second.processed == 1 && second.released == 1
+    assert retrying.work(149).processed == 0
+    let third: WorkReport = retrying.work(150)
+    assert third.processed == 1 && third.succeeded == 1
+    assert retrying.pending() == 0
+}
+
+test "database queues persist priorities and unique keys" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let q: DatabaseQueue<LvlJob> = DatabaseQueue.new(lvl_job_handler)?
+        let high: i64 = q.dispatch_priority(LvlJob { label: "high", fail_until: 1 }, 10, 0)?
+        let low: i64 = q.dispatch_priority(LvlJob { label: "low", fail_until: 1 }, 1, 0)?
+        assert high == 1 && low == 2
+        let unique: Option<i64> = q.dispatch_unique(LvlJob { label: "u", fail_until: 1 }, "same", 0)?
+        assert unique is .Some(_)
+        assert q.dispatch_unique(LvlJob { label: "u2", fail_until: 1 }, "same", 0)? is .None
+        let batch: Vec<i64> = q.dispatch_batch([LvlJob { label: "b1", fail_until: 1 }, LvlJob { label: "b2", fail_until: 1 }], 0)?
+        assert batch.len() == 2
+        assert q.pending()? == 5
+        let first: WorkReport = q.work(0)?
+        assert first.processed == 5 && first.succeeded == 5
+        assert q.dispatch_unique(LvlJob { label: "u", fail_until: 1 }, "same", 10)? is .Some(_)
+        q.set_backoff_ms(10)
+        q.set_backoff_exponential(true)
+        q.set_max_attempts(2)
+        let _ = q.dispatch(LvlJob { label: "retry", fail_until: 5 }, 20)?
+        let _ = q.work(20)?
+        assert q.pending()? == 1
+        assert q.work(29)?.processed == 0
+        let _ = q.work(30)?
+        assert q.failed_count()? == 1
+    }
+}
+
+test "query builder compiles CTEs, subqueries, full-text, and chunks rows" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let _ = Migrator.up([
+            Migration.new(1, "create_users").create_table("users", |mut t: TableBuilder| {
+                t.id()
+                t.string("name", max: 80)
+            }),
+            Migration.new(2, "create_posts").create_table("posts", |mut t: TableBuilder| {
+                t.id()
+                t.big_integer("user_id")
+                t.string("title", max: 120)
+                t.text("body")
+                t.boolean("published", default: "false")
+            }),
+        ])?
+        let _ = sql.exec("INSERT INTO users (name) VALUES ('Ada')", [])?
+        let _ = sql.exec("INSERT INTO users (name) VALUES ('Grace')", [])?
+        let _ = sql.exec("INSERT INTO users (name) VALUES ('Linus')", [])?
+        let _ = sql.exec("INSERT INTO posts (user_id, title, body, published) VALUES (1, 'Blood guide', 'systems language', true)", [])?
+        let _ = sql.exec("INSERT INTO posts (user_id, title, body, published) VALUES (1, 'Draft', 'unpublished notes', false)", [])?
+        let _ = sql.exec("INSERT INTO posts (user_id, title, body, published) VALUES (2, 'Compiler notes', 'blood compiler internals', true)", [])?
+
+        let published_users: QueryBuilder = QueryBuilder.table("posts").select(["user_id"]).where_eq("published", sql.bool(true))
+        let cte_query: QueryBuilder = QueryBuilder.table("users")
+            .with_cte("published_authors", published_users)
+            .where_in_subquery("id", QueryBuilder.table("published_authors").select(["user_id"]))
+            .order_by_asc("id")
+        let (cte_sql, cte_params): (str, Vec<sql.Val>) = cte_query.to_sql(.Sqlite)
+        assert cte_sql.starts_with("WITH \"published_authors\" AS (SELECT \"user_id\" FROM \"posts\" WHERE \"published\" = ?) SELECT * FROM \"users\" WHERE \"id\" IN (SELECT \"user_id\" FROM \"published_authors\") ORDER BY \"id\" ASC")
+        assert cte_params == [sql.bool(true)]
+        let users: Vec<LvlUser> = cte_query.get<LvlUser>()?
+        assert users.len() == 2 && users[0].name == "Ada" && users[1].name == "Grace"
+
+        let exists_query: QueryBuilder = QueryBuilder.table("users")
+            .where_eq("id", sql.int(1))
+            .where_exists(QueryBuilder.table("posts").select(["posts.id"]).where_eq("user_id", sql.int(1)))
+            .order_by_asc("id")
+        assert exists_query.count()? == 1
+        let exists_users: Vec<LvlUser> = exists_query.get<LvlUser>()?
+        assert exists_users.len() == 1 && exists_users[0].name == "Ada"
+        let missing_exists: QueryBuilder = QueryBuilder.table("users")
+            .where_eq("id", sql.int(1))
+            .where_not_exists(QueryBuilder.table("posts").select(["posts.id"]).where_eq("user_id", sql.int(9)))
+        assert missing_exists.count()? == 1
+        let false_exists: QueryBuilder = QueryBuilder.table("users")
+            .where_exists(QueryBuilder.table("posts").select(["posts.id"]).where_eq("user_id", sql.int(9)))
+        assert false_exists.count()? == 0
+        let excluded: QueryBuilder = QueryBuilder.table("users")
+            .where_not_in_subquery("id", QueryBuilder.table("posts").select(["user_id"]).where_eq("published", sql.bool(true)))
+        assert excluded.count()? == 1
+        let excluded_users: Vec<LvlUser> = excluded.get<LvlUser>()?
+        assert excluded_users[0].name == "Linus"
+
+        let search: QueryBuilder = QueryBuilder.table("posts").where_full_text(["title", "body"], "compiler").order_by_asc("id")
+        let found: Vec<LvlPost> = search.clone().get<LvlPost>()?
+        assert found.len() == 1 && found[0].title == "Compiler notes"
+        let (sqlite_ft, sqlite_ft_params): (str, Vec<sql.Val>) = search.to_sql(.Sqlite)
+        assert sqlite_ft.contains("(\"title\" LIKE ? OR \"body\" LIKE ?)")
+        assert sqlite_ft_params == [sql.text("%compiler%"), sql.text("%compiler%")]
+        let ft_source: QueryBuilder = QueryBuilder.table("posts").where_full_text(["title", "body"], "blood")
+        let (pg_ft, pg_params): (str, Vec<sql.Val>) = ft_source.to_sql(.Postgres)
+        assert pg_ft.contains("to_tsvector('english', coalesce(\"title\"::text, '') || ' ' || coalesce(\"body\"::text, '')) @@ plainto_tsquery('english', ?)")
+        assert pg_params == [sql.text("blood")]
+        let (mysql_ft, mysql_params): (str, Vec<sql.Val>) = ft_source.to_sql(.Mysql)
+        assert mysql_ft.contains("MATCH (`title`, `body`) AGAINST (? IN NATURAL LANGUAGE MODE)")
+        assert mysql_params == [sql.text("blood")]
+
+        let all_users: QueryBuilder = QueryBuilder.table("users").order_by_asc("id")
+        let delivered: u64 = all_users.clone().chunk<LvlUser>(2, { _rows => true })?
+        assert delivered == 3
+        let first_page: u64 = all_users.chunk<LvlUser>(2, { rows => rows.len() == 1 })?
+        assert first_page == 2
+        let zero: Result<u64, sql.Error> = try QueryBuilder.table("users").chunk<LvlUser>(0, { _rows => true })
+        assert zero is .Err { .. }
+    }
+}
+
+test "notifications persist inbox rows and render mail" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let n: Notification = Notification.new("Welcome", "Your account is ready")
+            .with_level("success")
+            .with_action("/dashboard", "Open dashboard")
+        let id1: i64 = Notifications.push(5, n, 1_000)?
+        let id2: i64 = Notifications.push(5, Notification.new("Alert", "Disk full"), 2_000)?
+        assert id1 > 0 && id2 > id1
+        assert Notifications.unread_count(5)? == 2
+        let unread: Vec<StoredNotification> = Notifications.for_user(5, true)?
+        assert unread.len() == 2 && unread[0].title == "Alert"
+        assert Notifications.mark_read(id1, 3_000)?
+        assert !Notifications.mark_read(id1, 3_001)?
+        assert Notifications.unread_count(5)? == 1
+        assert Notifications.for_user(5, false)?.len() == 2
+        assert Notifications.for_user(6, false)?.len() == 0
+        let stored: StoredNotification = unread[1].clone()
+        assert stored.notification().body == "Your account is ready"
+        assert stored.read_at_ms is .None
+        let mail: MailMessage = n.to_mail("app@example.test", "ada@example.test")
+        assert mail.subject == "Welcome"
+        assert (mail.text_body ?? "").contains("Your account is ready")
+        assert (mail.text_body ?? "").contains("Open dashboard: /dashboard")
+    }
+    provide { Mail.Memory } {
+        Mail.clear()
+        let mailable: Mailable = Mailable.new("app@example.test", "ada@example.test", "Hello Ada").view("Hello {{ name }}", Input.from_pairs([("name", "Ada")]))
+        let rendered: MailMessage = mailable.render()
+        assert (rendered.html_body ?? "").contains("Hello Ada")
+        mailable.send()
+        let .Some(sent) = Mail.last() else { assert false; return }
+        assert Mail.len() == 1 && sent.subject == "Hello Ada"
+        Notifications.send_mail(Notification.new("Ping", "pong"), "app@example.test", "ada@example.test")
+        let .Some(second) = Mail.last() else { assert false; return }
+        assert Mail.len() == 2 && second.subject == "Ping"
+    }
+}
+
+test "route binding resolves repository rows and scoped parents" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let _ = Migrator.up([Migration.new(1, "create_posts").create_table("posts", |mut t: TableBuilder| {
+            t.id()
+            t.big_integer("user_id")
+            t.string("title", max: 120)
+            t.text("body")
+            t.boolean("published", default: "false")
+        })])?
+        let _ = sql.exec("INSERT INTO posts (user_id, title, body, published) VALUES (7, 'First', 'b', true)", [])?
+        let _ = sql.exec("INSERT INTO posts (user_id, title, body, published) VALUES (8, 'Other', 'b', true)", [])?
+        let repo: SqlRepository<LvlPost> = SqlRepository.new<LvlPost>(
+            "posts", "id", ["user_id", "title", "body", "published"], lvl_post_values, lvl_post_id,
+        )
+        let req: Request = Request.get("/posts/1")
+        req.params.insert("post", "1")
+        let found: Option<LvlPost> = RouteBinding.find(req.clone(), "post", repo)?
+        assert found is .Some(_)
+        match found {
+            .Some(post) => assert post.title == "First",
+            .None => assert false,
+        }
+        assert RouteBinding.find(req.clone(), "missing", repo)? is .None
+        assert RouteBinding.id_u64(req, "post") == .Some(1)
+        assert RouteBinding.id_i64(req, "post") == .Some(1)
+        let wrong: Request = Request.get("/posts/nope")
+        wrong.params.insert("post", "nope")
+        assert RouteBinding.id_u64(wrong, "post") is .None
+        assert RouteBinding.find(wrong, "post", repo)? is .None
+        let scoped_ok: Option<LvlPost> = RouteBinding.find_scoped(req.clone(), "post", repo, "user_id", sql.int(7))?
+        assert scoped_ok is .Some(_)
+        let scoped_bad: Option<LvlPost> = RouteBinding.find_scoped(req, "post", repo, "user_id", sql.int(99))?
+        assert scoped_bad is .None
+    }
+}
+
+priv fn lvl_post_id(post: LvlPost) -> i64 { post.id }
+priv fn lvl_post_values(post: LvlPost) -> Vec<sql.Val> {
+    [sql.int(post.user_id), sql.text(post.title), sql.text(post.body), sql.bool(post.published)]
+}

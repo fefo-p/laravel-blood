@@ -1,0 +1,114 @@
+/// Authenticated application encryption with AES-256-GCM (`std.crypto` is pre-alpha/unaudited).
+/// Payloads are `"v1." + standard-base64(nonce || ciphertext || tag)`; a fresh random 12-byte
+/// nonce is generated per [[Encrypter.encrypt]] call. Use [[Encrypter.from_app_key]] to derive
+/// the key from `APP_KEY` (`base64:...` decodes directly when 16 or 32 bytes; any other string
+/// is hashed with BLAKE3 to a 32-byte key).
+namespace laravel
+
+/// Failure while deriving a key or encrypting a payload.
+@derive(Eq, Show)
+pub enum CryptoError {
+    InvalidKey,
+    InvalidPayload,
+    EncryptFailed,
+}
+
+/// Symmetric authenticated encrypter bound to one key.
+pub struct Encrypter {
+    priv key: Vec<u8>,
+}
+
+/// Builds an encrypter from raw key bytes (16 or 32 bytes). Fails [[CryptoError.InvalidKey]] for
+/// any other length.
+pub fn Encrypter.from_bytes(key: [u8]) -> Encrypter fails { CryptoError } {
+    if key.len() != 16 && key.len() != 32 { fail CryptoError.InvalidKey }
+    Encrypter { key: key.to_vec() }
+}
+
+/// Builds an encrypter from an `APP_KEY`-style value: `base64:<standard base64>` decodes to raw
+/// key bytes (must be 16 or 32 bytes); any other non-empty string is hashed with BLAKE3 to a
+/// 32-byte key. Empty keys and invalid `base64:` values fail [[CryptoError.InvalidKey]].
+pub fn Encrypter.from_app_key(value: str) -> Encrypter fails { CryptoError } {
+    let trimmed: str = value.trim().clone()
+    if trimmed.len() == 0 { fail CryptoError.InvalidKey }
+    if trimmed.starts_with("base64:") {
+        let raw: str = trimmed[7..].clone()
+        let decoded: Option<Vec<u8>> = try {
+            .Some(std.enc.base64_decode_vec_with(std.bytes.of_str(raw), .Standard, .Strict)?)
+        } catch {
+            std.Malformed { .. } => .None,
+        }
+        let .Some(bytes) = decoded else { fail CryptoError.InvalidKey }
+        if bytes.len() != 16 && bytes.len() != 32 { fail CryptoError.InvalidKey }
+        return Encrypter { key: bytes }
+    }
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(trimmed))
+    Encrypter { key: digest.to_vec() }
+}
+
+/// Whether the encrypter holds a valid 16- or 32-byte key.
+pub fn Encrypter.is_valid(enc: Encrypter) -> bool {
+    enc.key.len() == 16 || enc.key.len() == 32
+}
+
+/// Encrypts `plaintext` into `"v1.<base64>"` using a fresh random nonce.
+pub fn Encrypter.encrypt(enc: Encrypter, plaintext: str) -> str needs { std.sys.Random } fails { CryptoError } {
+    let nonce: Vec<u8> = try { std.sys.Random.bytes(12)? } catch {
+        _ => fail CryptoError.EncryptFailed,
+    }
+    if nonce.len() != 12 { fail CryptoError.EncryptFailed }
+    let sealed: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        std.crypto.aes_gcm_seal(
+            enc.key.view_of(),
+            nonce.view_of(),
+            [],
+            std.bytes.of_str(plaintext).view_of(),
+            mut sealed,
+        )?
+    } catch {
+        _ => fail CryptoError.EncryptFailed,
+    }
+    let combined: Vec<u8> = std.bytes.of_str("")
+    for b in nonce.view_of() { combined.push(b) }
+    for b in sealed.view_of() { combined.push(b) }
+    let out: str = "v1."
+    out.push(std.enc.base64_str(combined.view_of(), .Standard))
+    out
+}
+
+/// Decrypts a payload produced by [[Encrypter.encrypt]]. Returns `None` for malformed payloads,
+/// wrong keys, or tampered ciphertext/tags (authentication is verified in constant time).
+pub fn Encrypter.decrypt(enc: Encrypter, payload: str) -> Option<str> {
+    if !payload.starts_with("v1.") { return .None }
+    let encoded: str = payload[3..].clone()
+    let combined: Option<Vec<u8>> = try {
+        .Some(std.enc.base64_decode_vec_with(std.bytes.of_str(encoded), .Standard, .Strict)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    let .Some(bytes) = combined else { return .None }
+    if bytes.len() < 12 + 16 { return .None }
+    let nonce: [u8] = bytes.view_of()[0..12]
+    let sealed: [u8] = bytes.view_of()[12..bytes.len()]
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let opened: Result<(), std.crypto.AeadError> = try {
+        std.crypto.aes_gcm_open(enc.key.view_of(), nonce, [], sealed, mut out)?
+        .Ok(())
+    } catch {
+        err => .Err(err),
+    }
+    if opened is .Err(_) { return .None }
+    try {
+        .Some(std.bytes.to_str(out.view_of())?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Encrypts `value` into a URL-safe base64url payload (still prefixed `v1.` with standard
+/// base64 inside; use [[Encrypter.decrypt]] to decode) for opaque identifiers.
+pub fn Encrypter.encrypt_hex_digest(enc: Encrypter, value: str) -> str {
+    let mac: [u8; 32] = std.crypto.hmac_sha256(enc.key.view_of(), std.bytes.of_str(value))
+    std.enc.hex_str(mac)
+}

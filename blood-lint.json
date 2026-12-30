@@ -20,6 +20,14 @@
     "laravel.Http",
     "laravel.Locale",
     "laravel.Make",
-    "laravel.SignedUrl"
+    "laravel.SignedUrl",
+    "laravel.ActionToken",
+    "laravel.ApiTokens",
+    "laravel.CompressConfig",
+    "laravel.CryptoError",
+    "laravel.DebugPanel",
+    "laravel.MetricSummary",
+    "laravel.Notifications",
+    "laravel.RouteBinding"
   ]
 }

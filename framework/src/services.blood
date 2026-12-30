@@ -15,6 +15,7 @@ pub service Sessions default Sessions.Memory {
     fn destroy(id: str) -> bool fails { sql.Error }
     fn gc(now_ms: u64) -> u64 fails { sql.Error }
     fn len() -> u64 fails { sql.Error }
+    fn use_encryption(secret: str) {}
 }
 
 /// Creates a 32-byte random secret from `std.sys.Random` as hex.
@@ -105,6 +106,7 @@ priv struct SessionConfig {
     priv ttl_ms: u64 = 86_400_000,
     priv cookie_secure: bool = false,
     priv same_site: str = "Lax",
+    priv encryption_key: str = "",
 }
 
 priv fn session_config_shared() -> std.sync.Shared<std.sync.Mutex<SessionConfig>> {
@@ -162,6 +164,13 @@ priv struct DatabaseSessionRow {
     priv last_seen_ms: i64,
 }
 
+priv fn tag_index_contains(raw: str, key: str) -> bool {
+    for item in raw.split("\n") {
+        if item == key { return true }
+    }
+    false
+}
+
 priv fn decode_session_map(text: str) -> Map<str, str> {
     let parsed: Option<Map<str, str>> = try {
         .Some(std.json.decode<Map<str, str>>(text)?)
@@ -169,6 +178,37 @@ priv fn decode_session_map(text: str) -> Map<str, str> {
         std.json.Bad { .. } => .None,
     }
     parsed ?? Map.new<str, str>()
+}
+
+priv fn decode_session_map_keyed(key: str, text: str) -> Map<str, str> {
+    if key.len() == 0 {
+        return decode_session_map(text)
+    }
+    let enc: Encrypter = try { Encrypter.from_app_key(key)? } catch {
+        CryptoError.InvalidKey => return Map.new<str, str>(),
+        CryptoError.InvalidPayload => return Map.new<str, str>(),
+        CryptoError.EncryptFailed => return Map.new<str, str>(),
+    }
+    let plain: Option<str> = enc.decrypt(text)
+    match plain {
+        .Some(value) => decode_session_map(value),
+        .None => Map.new<str, str>(),
+    }
+}
+
+priv fn encode_session_map_keyed(key: str, values: Map<str, str>) -> str needs { std.sys.Random } fails { sql.Error } {
+    let plain: str = std.json.encode(values.clone())
+    if key.len() == 0 { return plain }
+    let enc: Encrypter = try { Encrypter.from_app_key(key)? } catch {
+        CryptoError.InvalidKey => fail sql.Error.Usage,
+        CryptoError.InvalidPayload => fail sql.Error.Usage,
+        CryptoError.EncryptFailed => fail sql.Error.Usage,
+    }
+    try { enc.encrypt(plain)? } catch {
+        CryptoError.InvalidKey => fail sql.Error.Usage,
+        CryptoError.InvalidPayload => fail sql.Error.Usage,
+        CryptoError.EncryptFailed => fail sql.Error.Usage,
+    }
 }
 
 priv fn sql_i64(value: u64) -> i64 {
@@ -196,6 +236,12 @@ pub layer Sessions.Database: Sessions needs { sql.Db, std.sys.Random } fails { s
         })
     }
 
+    fn use_encryption(secret: str) {
+        std.sync.Shared.with_mutex<SessionConfig, ()>(config, |mut data: SessionConfig| -> () {
+            data.encryption_key = secret.clone()
+        })
+    }
+
     fn begin(req: Request, now_ms: u64) -> Session fails { sql.Error } {
         let cfg: SessionConfig = read_session_config(config)
         let .Some(cookie_id) = req.cookie(cfg.cookie_name) else {
@@ -215,8 +261,8 @@ pub layer Sessions.Database: Sessions needs { sql.Db, std.sys.Random } fails { s
             let id: str = fresh_database_session_id(secret, counter)?
             return Session.from_parts(id, Map.new<str, str>(), Map.new<str, str>())
         }
-        let values: Map<str, str> = decode_session_map(row.values_json)
-        let flash: Map<str, str> = decode_session_map(row.flash_json)
+        let values: Map<str, str> = decode_session_map_keyed(cfg.encryption_key, row.values_json)
+        let flash: Map<str, str> = decode_session_map_keyed(cfg.encryption_key, row.flash_json)
         Session.from_parts(row.session_id, values, flash)
     }
 
@@ -232,8 +278,8 @@ pub layer Sessions.Database: Sessions needs { sql.Db, std.sys.Random } fails { s
             let _ = sql.exec("DELETE FROM sessions WHERE session_id = ?", [sql.text(old_id)])?
         }
         let _ = sql.exec("DELETE FROM sessions WHERE session_id = ?", [sql.text(id)])?
-        let values_json: str = std.json.encode(session.values)
-        let flash_json: str = std.json.encode(session.flash_next)
+        let values_json: str = encode_session_map_keyed(cfg.encryption_key, session.values)?
+        let flash_json: str = encode_session_map_keyed(cfg.encryption_key, session.flash_next)?
         let _ = sql.exec(
             "INSERT INTO sessions (session_id, values_json, flash_json, last_seen_ms) VALUES (?, ?, ?, ?)",
             [sql.text(id), sql.text(values_json), sql.text(flash_json), sql.int(sql_i64(now_ms))],
@@ -282,6 +328,54 @@ pub service CacheStore default CacheStore.Memory {
     fn len() -> u64 fails { sql.Error }
     fn gc(now_ms: u64) -> u64 fails { sql.Error }
     fn increment(key: str, delta: i64, now_ms: u64) -> i64 fails { sql.Error }
+    fn remember(key: str, ttl_ms: Option<u64>, now_ms: u64, load: () -> str) -> str fails { sql.Error } {
+        if CacheStore.has(key, now_ms)? {
+            return CacheStore.get(key, now_ms)? ?? ""
+        }
+        let value: str = load()
+        CacheStore.put(key, value.clone(), ttl_ms, now_ms)?
+        value
+    }
+    fn add(key: str, value: str, ttl_ms: Option<u64>, now_ms: u64) -> bool fails { sql.Error } {
+        if CacheStore.has(key, now_ms)? { return false }
+        CacheStore.put(key, value, ttl_ms, now_ms)?
+        true
+    }
+    fn lock_acquire(key: str, owner: str, ttl_ms: u64, now_ms: u64) -> bool fails { sql.Error } {
+        if CacheStore.has(key, now_ms)? { return false }
+        CacheStore.put(key, owner, .Some(ttl_ms), now_ms)?
+        true
+    }
+    fn lock_release(key: str, owner: str, now_ms: u64) -> bool fails { sql.Error } {
+        let current: Option<str> = CacheStore.get(key, now_ms)?
+        match current {
+            .Some(holder) => {
+                if holder == owner { CacheStore.forget(key)? } else { false }
+            },
+            .None => false,
+        }
+    }
+    fn put_tagged(key: str, tag: str, value: str, ttl_ms: Option<u64>, now_ms: u64) -> () fails { sql.Error } {
+        CacheStore.put(key, value, ttl_ms, now_ms)?
+        let index_key: str = "__laravel_tag:$tag"
+        let raw: str = CacheStore.get(index_key, now_ms)? ?? ""
+        if !tag_index_contains(raw, key) {
+            let next: str = if raw.len() == 0 { key.clone() } else { "$raw\n$key" }
+            CacheStore.put(index_key, next, .None, now_ms)?
+        }
+    }
+    fn flush_tag(tag: str, now_ms: u64) -> u64 fails { sql.Error } {
+        let index_key: str = "__laravel_tag:$tag"
+        let .Some(raw) = CacheStore.get(index_key, now_ms)? else { return 0 }
+        let removed: u64 = 0
+        for key in raw.split("\n") {
+            if key.len() > 0 {
+                if CacheStore.forget(key)? { removed += 1 }
+            }
+        }
+        let _ = CacheStore.forget(index_key)?
+        removed
+    }
 }
 
 /// In-memory cache layer behind `CacheStore`.

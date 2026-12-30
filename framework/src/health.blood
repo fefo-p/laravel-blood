@@ -1,0 +1,33 @@
+/// Health and readiness probes: `Health.live()` for liveness, `Health.ready()` for a DB
+/// readiness check (`SELECT 1`). Responses are JSON `HealthReport` values with 200 when healthy
+/// and 503 when degraded.
+namespace laravel
+
+/// JSON payload returned by health probes.
+@derive(std.Json, Eq, Show)
+pub struct HealthReport {
+    pub status: str,
+    pub checks: Map<str, str>,
+}
+
+/// Liveness probe: always `200 {"status":"ok","checks":{}}`.
+pub fn Health.live() -> Response {
+    Response.json(200, HealthReport { status: "ok", checks: Map.new<str, str>() })
+}
+
+/// Readiness probe: runs `SELECT 1` against the active `sql.Db` service. Returns `200` when the
+/// database answers, or `503` with `checks.database` describing the failure.
+pub fn Health.ready() -> Response needs { sql.Db } {
+    let checks: Map<str, str> = Map.new<str, str>()
+    let outcome: Result<i64, sql.Error> = try sql.scalar<i64>("SELECT 1", [])
+    let healthy: bool = match outcome {
+        .Ok(one) => one == 1,
+        .Err(_) => false,
+    }
+    if healthy {
+        checks.insert("database", "ok")
+        return Response.json(200, HealthReport { status: "ok", checks })
+    }
+    checks.insert("database", "error")
+    Response.json(503, HealthReport { status: "degraded", checks })
+}

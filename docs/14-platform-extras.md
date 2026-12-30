@@ -196,7 +196,7 @@ let users: Vec<User> = factory.make_many(10)
 
 Faker helpers: `next_u64`, `u64_between`, `boolean`, `pick`, `word`, `words`, `sentence`, `first_name`, `last_name`, `name`, `email`, `digits`.
 
-`Seeder` runs named SQL blocks once and tracks applied names in the `seeders` table (reserved migration version `900003`):
+`Seeder` runs named SQL blocks once and tracks applied names in the `seeders` table (reserved migration version `900004`):
 
 ```blood
 let seeder: Seeder = Seeder.new("roles", [

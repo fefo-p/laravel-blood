@@ -11,6 +11,7 @@ priv struct CacheEntry {
 /// handlers.
 pub struct Cache {
     priv entries: Map<str, CacheEntry>,
+    priv tags: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
 }
 
 /// Creates an empty cache.
@@ -110,4 +111,64 @@ priv fn entry_expired(entry: CacheEntry, now_ms: u64) -> bool {
         .Some(expires) => now_ms >= expires,
         .None => false,
     }
+}
+
+
+/// Stores `value` under `key` only when the key is absent or expired; returns whether it stored.
+pub fn Cache.add(mut cache: Cache, key: str, value: str, ttl_ms: Option<u64>, now_ms: u64) -> bool {
+    if cache.has(key, now_ms) { return false }
+    cache.put(key, value, ttl_ms, now_ms)
+    true
+}
+
+/// Returns the value for `key`, or computes it with `load`, stores it (with optional TTL), and
+/// returns it when missing/expired.
+pub fn Cache.remember(
+    mut cache: Cache,
+    key: str,
+    ttl_ms: Option<u64>,
+    now_ms: u64,
+    load: () -> str,
+) -> str {
+    if cache.get(key, now_ms) is .Some(value) {
+        return value
+    }
+    let value: str = load()
+    cache.put(key, value.clone(), ttl_ms, now_ms)
+    value
+}
+
+/// Stores `value` under `key` and records `key` in each of `tags` for [[Cache.flush_tag]].
+pub fn Cache.put_tagged(
+    mut cache: Cache,
+    tags: Vec<str>,
+    key: str,
+    value: str,
+    ttl_ms: Option<u64>,
+    now_ms: u64,
+) {
+    cache.put(key, value, ttl_ms, now_ms)
+    for tag in tags {
+        let keys: Vec<str> = cache.tags.lookup(tag.clone()) ?? []
+        if !keys.contains(key.clone()) {
+            keys.push(key.clone())
+            cache.tags.insert(tag.clone(), keys)
+        }
+    }
+}
+
+/// Removes every key registered under `tag` and returns how many keys were flushed.
+pub fn Cache.flush_tag(mut cache: Cache, tag: str) -> u64 {
+    let .Some(keys) = cache.tags.lookup(tag.clone()) else { return 0 }
+    let removed: u64 = 0
+    for key in keys {
+        if cache.forget(key) { removed += 1 }
+    }
+    let _ = cache.tags.shift_remove(tag)
+    removed
+}
+
+/// Keys currently registered under `tag`.
+pub fn Cache.tag_keys(cache: Cache, tag: str) -> Vec<str> {
+    cache.tags.lookup(tag) ?? []
 }

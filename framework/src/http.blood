@@ -399,6 +399,7 @@ pub struct Request {
     priv raw_body: Vec<u8>,
     pub params: Map<str, str>,
     pub route_name: str = "",
+    pub request_id: str = "",
 }
 
 /// Builds a request from a method and target (`"/posts?page=2"`). The path is normalized to a
@@ -416,6 +417,7 @@ pub fn Request.new(method: Method, target: str) -> Request {
         raw_body: [],
         params: Map.new<str, str>(),
         route_name: "",
+        request_id: "",
     }
 }
 
@@ -877,6 +879,7 @@ pub fn Request.from_http(raw: http.Request) -> Request {
         raw_body,
         params: Map.new<str, str>(),
         route_name: "",
+        request_id: "",
     }
 }
 

@@ -1,0 +1,165 @@
+/// Lightweight observability helpers: an in-process Prometheus-text [[Metrics]] registry
+/// (counters, gauges, summaries) and an HTML [[DebugPanel]] renderer for recent requests and
+/// queries. Time and request recording are supplied by your handlers/layers.
+namespace laravel
+
+/// Running summary for one observed metric (millisecond timings by convention).
+@derive(Eq, Show)
+pub struct MetricSummary {
+    pub count: u64 = 0,
+    pub sum: u64 = 0,
+    pub min: u64 = 0,
+    pub max: u64 = 0,
+}
+
+/// In-memory metrics registry rendering the Prometheus text exposition format (`# TYPE` lines,
+/// counters, gauges, and `_count`/`_sum`/`_min`/`_max` summary series).
+pub struct Metrics {
+    priv counters: Map<str, u64>,
+    priv gauges: Map<str, i64>,
+    priv summaries: Map<str, MetricSummary>,
+}
+
+/// Creates an empty registry.
+pub fn Metrics.new() -> Metrics {
+    Metrics {
+        counters: Map.new<str, u64>(),
+        gauges: Map.new<str, i64>(),
+        summaries: Map.new<str, MetricSummary>(),
+    }
+}
+
+/// Adds `delta` to counter `name` and returns the new value.
+pub fn Metrics.inc(mut m: Metrics, name: str, delta: u64) -> u64 {
+    let current: u64 = m.counters.lookup(name.clone()) ?? 0
+    let next: u64 = if std.u64.MAX - current < delta { std.u64.MAX } else { current + delta }
+    m.counters.insert(name.clone(), next)
+    next
+}
+
+/// Sets gauge `name` to `value`.
+pub fn Metrics.gauge(mut m: Metrics, name: str, value: i64) {
+    m.gauges.insert(name.clone(), value)
+}
+
+/// Records observation `value` (for example elapsed milliseconds) in summary `name`.
+pub fn Metrics.observe(mut m: Metrics, name: str, value: u64) {
+    let current: MetricSummary = m.summaries.lookup(name.clone()) ?? MetricSummary {}
+    let next: MetricSummary = if current.count == 0 {
+        MetricSummary { count: 1, sum: value, min: value, max: value }
+    } else {
+        let sum: u64 = if std.u64.MAX - current.sum < value { std.u64.MAX } else { current.sum + value }
+        MetricSummary {
+            count: current.count + 1,
+            sum,
+            min: if value < current.min { value } else { current.min },
+            max: if value > current.max { value } else { current.max },
+        }
+    }
+    m.summaries.insert(name.clone(), next)
+}
+
+/// Current counter value (0 when absent).
+pub fn Metrics.counter(m: Metrics, name: str) -> u64 {
+    m.counters.lookup(name.clone()) ?? 0
+}
+
+/// Current gauge value (`None` when unset).
+pub fn Metrics.gauge_value(m: Metrics, name: str) -> Option<i64> {
+    match m.gauges.lookup(name.clone()) {
+        .Some(value) => .Some(value),
+        .None => .None,
+    }
+}
+
+/// Current summary for `name`.
+pub fn Metrics.summary(m: Metrics, name: str) -> Option<MetricSummary> {
+    match m.summaries.lookup(name.clone()) {
+        .Some(value) => .Some(value),
+        .None => .None,
+    }
+}
+
+/// Renders the registry in Prometheus text exposition format (version 0.0.4).
+pub fn Metrics.render(m: Metrics) -> str {
+    let out: str = ""
+    for name in m.counters.keys_view() {
+        let key: str = name.clone()
+        let value: u64 = m.counters.lookup(name) ?? 0
+        out.push("# TYPE $key counter\n$key ")
+        out.push_u64(value)
+        out.push("\n")
+    }
+    for name in m.gauges.keys_view() {
+        let key: str = name.clone()
+        let value: i64 = m.gauges.lookup(name) ?? 0
+        out.push("# TYPE $key gauge\n$key ")
+        out.push_i64(value)
+        out.push("\n")
+    }
+    for name in m.summaries.keys_view() {
+        let key: str = name.clone()
+        let s: MetricSummary = m.summaries.lookup(name) ?? MetricSummary {}
+        out.push("# TYPE $key summary\n")
+        out.push("${key}_count ")
+        out.push_u64(s.count)
+        out.push("\n${key}_sum ")
+        out.push_u64(s.sum)
+        out.push("\n${key}_min ")
+        out.push_u64(s.min)
+        out.push("\n${key}_max ")
+        out.push_u64(s.max)
+        out.push("\n")
+    }
+    out
+}
+
+/// Returns `Metrics.render(m)` as `text/plain; version=0.0.4; charset=utf-8` for a `/metrics`
+/// route.
+pub fn Metrics.response(m: Metrics) -> Response {
+    Response.text(200, Metrics.render(m)).content_type("text/plain; version=0.0.4; charset=utf-8")
+}
+
+/// One completed request summary for [[DebugPanel]].
+@derive(Eq, Show)
+pub struct RequestRecord {
+    pub method: str,
+    pub path: str,
+    pub status: u16,
+    pub elapsed_ms: u64,
+    pub request_id: str = "",
+}
+
+/// Renders a compact HTML debug panel listing recent requests and SQL statements.
+pub struct DebugPanel {}
+
+/// Renders recent requests and SQL statements as an escaped HTML table.
+pub fn DebugPanel.render(records: Vec<RequestRecord>, queries: Vec<str>) -> str {
+    let html: str = "<section class=\"debug-panel\"><h2>Requests</h2><table><thead><tr><th>Request ID</th><th>Method</th><th>Path</th><th>Status</th><th>ms</th></tr></thead><tbody>"
+    for rec in records {
+        html.push("<tr><td>")
+        html.push(escape_html(rec.request_id))
+        html.push("</td><td>")
+        html.push(escape_html(rec.method))
+        html.push("</td><td>")
+        html.push(escape_html(rec.path))
+        html.push("</td><td>")
+        html.push_u64(rec.status.to_u64())
+        html.push("</td><td>")
+        html.push_u64(rec.elapsed_ms)
+        html.push("</td></tr>")
+    }
+    html.push("</tbody></table><h2>Queries</h2><ol>")
+    for statement in queries {
+        html.push("<li>")
+        html.push(escape_html(statement))
+        html.push("</li>")
+    }
+    html.push("</ol></section>")
+    html
+}
+
+/// Full debug panel response with the escaped HTML body.
+pub fn DebugPanel.response(records: Vec<RequestRecord>, queries: Vec<str>) -> Response {
+    Response.html(200, DebugPanel.render(records, queries))
+}

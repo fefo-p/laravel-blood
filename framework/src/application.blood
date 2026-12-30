@@ -43,6 +43,7 @@ pub struct Application<S> {
     pub middleware: Vec<Middleware>,
     pub groups: Map<str, Vec<Middleware>>,
     pub debug: bool = false,
+    pub error_pages: ErrorPages,
 }
 
 /// Creates an application with an empty router, no global middleware, and the default `web` and
@@ -53,6 +54,7 @@ pub fn Application.new<S: ?Discard>() -> Application<S> {
         middleware: [],
         groups: default_middleware_groups(),
         debug: false,
+        error_pages: ErrorPages.new(),
     }
 }
 
@@ -100,6 +102,12 @@ pub fn Application.with_group<S: ?Discard>(mut app: Application<S>, group: str, 
 /// Enables or disables verbose 500 messages for route-table configuration errors.
 pub fn Application.with_debug<S: ?Discard>(move app: Application<S>, enabled: bool) -> Application<S> {
     app.debug = enabled
+    app
+}
+
+/// Attaches custom error templates / problem+json rendering to the application.
+pub fn Application.with_error_pages<S: ?Discard>(move app: Application<S>, move pages: ErrorPages) -> Application<S> {
+    app.error_pages = pages
     app
 }
 
@@ -249,6 +257,7 @@ priv fn handle_owned<S: ?Discard>(
     mut req: Request,
     state: S,
 ) -> Response needs { RateLimiter } {
+    if req.request_id.len() == 0 { req.request_id = request_id_for(req) }
     if app.router.error() is .Some(message) {
         if app.debug {
             let body: str = "Route table error: $message\n"
@@ -298,7 +307,7 @@ priv fn handle_owned<S: ?Discard>(
     }
     if outcome.status == 200 {
         let .Some(index) = outcome.route_index else {
-            return error_response(req, 500, "Internal Server Error")
+            return app.error_pages.render(req, 500, "Internal Server Error")
         }
         let handler: RouteHandler<S> = app.router.routes[index].handler.clone()
         let answer: Response = match handler {
@@ -307,7 +316,7 @@ priv fn handle_owned<S: ?Discard>(
                 borrowed.clone()
             },
             RouteHandler.Action(_) => {
-                error_response(req, 500, "Action route requires Application.dispatch")
+                app.error_pages.render(req, 500, "Action route requires Application.dispatch")
             },
             RouteHandler.Redirect { location, status } => {
                 Response.new(status).with_header("Location", location)
@@ -318,12 +327,12 @@ priv fn handle_owned<S: ?Discard>(
     let answer: Response = if outcome.status == 204 {
         Response.no_content().with_header("Allow", allow_header(outcome.allowed))
     } else if outcome.status == 405 {
-        error_response(req, 405, "Method Not Allowed")
+        app.error_pages.render(req, 405, "Method Not Allowed")
             .with_header("Allow", allow_header(outcome.allowed))
     } else if outcome.status == 404 {
-        error_response(req, 404, "Not Found")
+        app.error_pages.render(req, 404, "Not Found")
     } else {
-        error_response(req, 500, "Internal Server Error")
+        app.error_pages.render(req, 500, "Internal Server Error")
     }
     finish_pipeline(executed, req, move answer)
 }
@@ -371,11 +380,12 @@ priv fn dispatch_owned<S: ?Discard>(
     let started: u64 = std.perf.now_ns()
     let method: str = req.method.as_str()
     let path: str = req.path.clone()
+    if req.request_id.len() == 0 { req.request_id = request_id_for(req) }
     if app.router.error() is .Some(message) {
         Log.error("route table error: $message")
         let detail: str = if app.debug { "Route table error: $message" } else { "Internal Server Error" }
-        let answer: Response = apply_security_headers(error_response(req, 500, detail))
-        log_request(method, path, answer.status, started)
+        let answer: Response = apply_security_headers(app.error_pages.render(req, 500, detail))
+        log_request(method, path, answer.status, started, req.request_id)
         return answer
     }
 
@@ -416,15 +426,15 @@ priv fn dispatch_owned<S: ?Discard>(
     }
     if stopped is .Some(answer) {
         let answered: Response = finish_pipeline(executed, req, move answer)
-        log_request(method, path, answered.status, started)
+        log_request(method, path, answered.status, started, req.request_id)
         return answered
     }
 
     if outcome.status == 200 {
         let .Some(index) = outcome.route_index else {
-            let answer: Response = error_response(req, 500, "Internal Server Error")
+            let answer: Response = app.error_pages.render(req, 500, "Internal Server Error")
             let answered: Response = finish_pipeline(executed, req, move answer)
-            log_request(method, path, answered.status, started)
+            log_request(method, path, answered.status, started, req.request_id)
             return answered
         }
         let handler: RouteHandler<S> = app.router.routes[index].handler.clone()
@@ -436,33 +446,33 @@ priv fn dispatch_owned<S: ?Discard>(
             RouteHandler.Action(action) => try {
                 Actions.run(action, req)?
             } catch {
-                e => render_handler_error(req, e, app.debug),
+                e => render_handler_error(req, e, app.debug, app.error_pages),
             },
             RouteHandler.Redirect { location, status } => {
                 Response.new(status).with_header("Location", location)
             },
         }
         let answered: Response = finish_pipeline(executed, req, move answer)
-        log_request(method, path, answered.status, started)
+        log_request(method, path, answered.status, started, req.request_id)
         return answered
     }
 
     let answer: Response = if outcome.status == 204 {
         Response.no_content().with_header("Allow", allow_header(outcome.allowed))
     } else if outcome.status == 405 {
-        error_response(req, 405, "Method Not Allowed")
+        app.error_pages.render(req, 405, "Method Not Allowed")
             .with_header("Allow", allow_header(outcome.allowed))
     } else if outcome.status == 404 {
-        error_response(req, 404, "Not Found")
+        app.error_pages.render(req, 404, "Not Found")
     } else {
-        error_response(req, 500, "Internal Server Error")
+        app.error_pages.render(req, 500, "Internal Server Error")
     }
     let answered: Response = finish_pipeline(executed, req, move answer)
-    log_request(method, path, answered.status, started)
+    log_request(method, path, answered.status, started, req.request_id)
     answered
 }
 
-priv fn render_handler_error(req: Request, e: HandlerError, debug: bool) -> Response needs { Log } {
+priv fn render_handler_error(req: Request, e: HandlerError, debug: bool, pages: ErrorPages) -> Response needs { Log } {
     if e.status >= 500 {
         Log.error("${req.method.as_str()} ${req.path} failed: ${e.message}")
     }
@@ -471,12 +481,12 @@ priv fn render_handler_error(req: Request, e: HandlerError, debug: bool) -> Resp
     } else {
         e.message.clone()
     }
-    error_response(req, e.status, detail)
+    pages.render(req, e.status, detail)
 }
 
-priv fn log_request(method: str, path: str, status: u16, started: u64) needs { Log } {
+priv fn log_request(method: str, path: str, status: u16, started: u64, request_id: str) needs { Log } {
     let elapsed_ms: u64 = (std.perf.now_ns() - started) / 1_000_000
-    Log.info("$method $path -> $status (${elapsed_ms}ms)")
+    Log.info("$method $path -> $status (${elapsed_ms}ms) request_id=$request_id")
 }
 
 /// Builds the framework's default error answer: JSON when the request wants JSON, otherwise plain

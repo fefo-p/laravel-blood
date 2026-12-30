@@ -1,0 +1,240 @@
+# Auth flows, encryption, resilient responses, observability, and scale features
+
+This chapter covers the second wave of platform features: authenticated encryption and encrypted database sessions, self-describing password hashes, password-reset/email-verification tokens, personal API tokens, RFC 9457 problem responses, SSE/compression/ETag/request-id/maintenance middleware, custom error pages, metrics and health probes, richer queues, cache locks/tags, CTE/subquery/full-text queries, route model binding, mailables, and database notifications.
+
+## Encryption and encrypted sessions
+
+`Encrypter` wraps AES-256-GCM (`std.crypto` is still pre-alpha/unaudited). Payloads are `"v1." + standard-base64(nonce || ciphertext || tag)` with a fresh 12-byte nonce per call:
+
+```blood
+let enc: Encrypter = Encrypter.from_app_key(APP_KEY)?   // "base64:..." decodes; other non-empty strings are BLAKE3-derived
+let payload: str = enc.encrypt("secret value")?          // needs { std.sys.Random }
+assert payload.starts_with("v1.")
+assert enc.decrypt(payload.clone()) == .Some("secret value")
+assert enc.decrypt(tampered_payload) is .None            // tampering/wrong key returns None
+```
+
+`Encrypter.from_bytes(key)` accepts 16- or 32-byte keys; `encrypt_hex_digest(value)` is an HMAC-SHA256 keyed digest helper.
+
+Enable payload encryption for the SQL session store (values_json and flash_json become `v1.` ciphertext):
+
+```blood
+provide { sql.sqlite.Open(db_path, .{}), std.sys.Random.Live, Sessions.Database } {
+    Sessions.configure("laravel_session", 86_400_000, true, "Lax")?
+    Sessions.use_encryption(settings.app_key)     // APP_KEY / strong secret
+    // begin/commit work unchanged
+}
+```
+
+Rows written before encryption was enabled are treated as empty after enabling it.
+
+## Password hashing upgrades
+
+`PasswordHasher` still defaults to PBKDF2-HMAC-SHA256 with 600,000 iterations and now supports:
+
+```blood
+let hasher: PasswordHasher = PasswordHasher.new().with_iterations(600_000)
+let encoded: str = hasher.make(password)?                      // "pbkdf2_sha256$600000$<salt>$<hex>"
+assert hasher.encoded_verify(password, encoded.clone())        // uses iterations/algorithm stored in the hash
+assert !hasher.needs_rehash(encoded.clone())
+
+let stronger: PasswordHasher = PasswordHasher.new().with_sha512()
+if stronger.needs_rehash(encoded) {
+    // re-hash on next successful login
+    let next: str = stronger.make(password)?
+}
+```
+
+`PasswordHasher.encoded_hash(password, salt)` encodes with an explicit salt, and `PasswordHasher.new_salt()` returns a random 16-byte hex salt. `needs_rehash` is true for malformed hashes, different algorithms, and outdated iteration counts.
+
+## Password reset & email verification tokens
+
+`ActionToken` issues stateless HMAC-SHA256 tokens bound to a purpose, user id, expiry, and application secret:
+
+```blood
+let token: str = ActionToken.issue(.PasswordReset, user_id, APP_KEY, now_ms, 3_600_000)
+// email link: SignedUrl.temporary("/reset?token=$token", APP_KEY, 3_600_000, now_ms)
+
+let subject: Option<i64> = ActionToken.subject(.PasswordReset, token, APP_KEY, now_ms)
+if ActionToken.verify(.PasswordReset, token, user_id, APP_KEY, now_ms) {
+    // allow password change, then revoke sessions / rotate APP_KEY if compromised
+}
+```
+
+Use `.EmailVerification` for verification links. Tokens are rejected after their expiry, for another purpose, or with a different secret.
+
+## Personal API tokens
+
+`ApiTokens` stores BLAKE3 hashes of random `lb_<64 hex>` bearer tokens in the `api_tokens` table (migration reserved version `900005`):
+
+```blood
+let issued: IssuedApiToken = ApiTokens.issue(7, "cli", ["posts:read", "posts:write"], now_ms, .Some(86_400_000))?
+// show issued.token once; only its hash is stored
+
+let .Some(token) = ApiTokens.verify(bearer_plaintext, now_ms)? else { /* 401 */ }
+assert token.user_id == 7
+assert ApiTokens.can(token, "posts:read")        // also supports "*", "posts:*", "*:read"
+
+// In a handler (needs sql.Db):
+match ApiTokens.authorize(req, "posts:write", now_ms)? {
+    .Ok(token) => { /* handle request */ },
+    .Err(res) => return res,                    // 401 with WWW-Authenticate or 403
+}
+```
+
+Other operations: `ApiTokens.authenticate(req, now_ms)`, `ApiTokens.find(id)`, `ApiTokens.revoke(id, now_ms)`, `ApiTokens.revoke_all(user_id, now_ms)`, `ApiTokens.for_user(user_id)`, `ApiToken.is_expired(token, now_ms)`.
+
+## Resilient HTTP responses
+
+**Problem details (RFC 9457):**
+
+```blood
+Response.problem(422, "Unprocessable Content", "email is invalid")
+// Content-Type: application/problem+json
+// {"type":"about:blank","title":"Unprocessable Content","status":422,"detail":"email is invalid"}
+```
+
+**Server-Sent Events:** `sse_event(event, data)` formats frames (splitting multi-line data into `data:` lines), `sse_comment(text)` formats keep-alive comments, and `Response.sse(body)` sets `Content-Type: text/event-stream`, `Cache-Control: no-cache`, and `X-Accel-Buffering: no`.
+
+**ETag / conditional GET:** `Response.with_etag()` computes a strong BLAKE3 ETag; `Response.conditional(req)` returns `304 Not Modified` with an empty body when `If-None-Match` matches.
+
+**Compression:** `Middleware.Compress(CompressConfig { min_bytes: 1024 })` gzips compressible 200 responses when the request sends `Accept-Encoding: gzip`, setting `Content-Encoding: gzip` and `Vary: Accept-Encoding`.
+
+**Request IDs:** `Middleware.RequestId(RequestIdConfig { header: "X-Request-Id" })` echoes a valid incoming id or uses `req.request_id` (generated from method/path/time when absent); `Application.dispatch` includes `request_id=<id>` in its access log line.
+
+**Maintenance mode:** `Middleware.Maintenance(MaintenanceConfig { enabled: true, retry_after_secs: 60, allow_paths: ["/health", "/status*"] })` answers blocked requests with `503`, `Retry-After`, and `Cache-Control: no-store`.
+
+**Custom error pages and problem JSON:**
+
+```blood
+let pages: ErrorPages = ErrorPages.new()
+    .html(404, "<h1>:status</h1><p>:message</p><code>:path</code>")
+    .html(500, "<h1>Something went wrong</h1>")
+    .with_problem_details()
+let app: Application<()> = Application.new().with_error_pages(pages)
+```
+
+`:status`, `:message`, and `:path` are HTML-escaped. With `.with_problem_details()`, JSON requests get `application/problem+json` for 404/405/500 answers; otherwise the `{ "error", "status" }` envelope is kept. Call `Application.new().with_error_pages(pages)` before registering routes (the builder consumes the app).
+
+## Observability and health
+
+**Metrics:** `Metrics` is a small Prometheus-text registry:
+
+```blood
+let metrics: Metrics = Metrics.new()
+metrics.inc("http_requests_total", 1)
+metrics.gauge("queue_pending", 7)
+metrics.observe("request_ms", 12)
+let body: str = Metrics.render(metrics)
+let res: Response = Metrics.response(metrics)   // text/plain; version=0.0.4
+```
+
+Render counters, gauges, and `_count`/`_sum`/`_min`/`_max` summary series from a `/metrics` route.
+
+**Debug panel:** `DebugPanel.render(records, queries)` / `DebugPanel.response(...)` render escaped HTML tables of `RequestRecord { method, path, status, elapsed_ms, request_id }` and SQL strings.
+
+**Health probes:** `Health.live()` returns `200 {"status":"ok","checks":{}}`; `Health.ready()` runs `SELECT 1` and returns `200` or `503` with `checks.database` set to `"ok"`/`"error"`.
+
+## Queue upgrades
+
+Both `Queue` and `DatabaseQueue` now support:
+
+- **Priorities:** `dispatch_priority(job, priority, now_ms)`; higher priority runs first, ties keep insertion order (`Queue.peek_due(q, now_ms)` previews the order without running).
+- **Exponential backoff:** `set_backoff_exponential(true)` uses `backoff_ms * 2^(attempt-1)` instead of linear `backoff_ms * attempt`; `retry_delay_ms(base, attempt, exponential)` is public for tests.
+- **Unique jobs:** `dispatch_unique(job, key, now_ms)` returns `None` while a pending job with the same key exists; the key is released when the job finishes/fails/clears.
+- **Batches:** `dispatch_batch(jobs, now_ms)` returns the ids in order.
+
+`DatabaseQueue` stores `priority` and `unique_key` via migration `900007`, which is applied automatically by `DatabaseQueue.new`.
+
+## Cache upgrades
+
+New `CacheStore` service methods (available on `CacheStore.Memory` and `CacheStore.Database`):
+
+```blood
+let value: str = CacheStore.remember("settings", .Some(60_000), now_ms, load_settings)?
+let created: bool = CacheStore.add("once", "1", .Some(60_000), now_ms)?
+let locked: bool = CacheStore.lock_acquire("job:42", "worker-a", 30_000, now_ms)?
+let released: bool = CacheStore.lock_release("job:42", "worker-a", now_ms)?
+CacheStore.put_tagged("posts:1", "posts", "cached", .Some(60_000), now_ms)?
+let flushed: u64 = CacheStore.flush_tag("posts", now_ms)?
+```
+
+`remember` loads through a `() -> str` closure/function. Locks are per-key ownership tokens with TTL; tags are tracked through an index key so `flush_tag` evicts every key registered under a tag. The pure `Cache` type adds the matching `add`, `remember`, `put_tagged`, `flush_tag`, and `tag_keys` functions.
+
+## Query builder: CTEs, subqueries, full-text, and chunks
+
+```blood
+let published: QueryBuilder = QueryBuilder.table("posts").select(["user_id"]).where_eq("published", sql.bool(true))
+
+let rows: Vec<User> = QueryBuilder.table("users")
+    .with_cte("published_authors", published)
+    .where_in_subquery("id", QueryBuilder.table("published_authors").select(["user_id"]))
+    .get()?
+
+QueryBuilder.table("users").where_exists(QueryBuilder.table("posts").select(["posts.id"]).where_eq("user_id", sql.int(1)))
+QueryBuilder.table("users").where_not_exists(subquery)
+QueryBuilder.table("users").where_not_in_subquery("id", subquery)
+
+// dialect-aware search: SQLite LIKE across columns, PostgreSQL to_tsvector/plainto_tsquery,
+// MySQL MATCH ... AGAINST (... IN NATURAL LANGUAGE MODE)
+let matches: Vec<Post> = QueryBuilder.table("posts")
+    .where_full_text(["title", "body"], "blood")
+    .get()?
+
+// page through results without loading everything; body returns false to stop early
+let delivered: u64 = QueryBuilder.table("posts").order_by_asc("id").chunk<Post>(100, { batch => true })?
+```
+
+CTEs render before `SELECT`/`count`/`exists` with their parameters first; subqueries are validated and bound in order.
+
+## Route model binding
+
+`RouteBinding` turns `/{post}` parameters into rows with optional parent scoping:
+
+```blood
+routes.get("/posts/{post}", show_post)   // show_post receives Request with param "post"
+
+pub fn show_post(req: Request) -> Response needs { sql.Db } fails { sql.Error } {
+    let .Some(post) = RouteBinding.find(req, "post", post_repo())? else {
+        return Response.not_found()
+    }
+    // scoped: only the user's own post is found, otherwise 404
+    let .Some(mine) = RouteBinding.find_scoped(req, "post", post_repo(), "user_id", sql.int(user_id))? else {
+        return Response.not_found()
+    }
+    Response.json(200, post)
+}
+```
+
+Helpers: `RouteBinding.param`, `id_u64`, `id_i64`, `find`, and `find_scoped`. Soft-deletable repositories filter trashed rows in `find_scoped` as well.
+
+## Mailables and notifications
+
+**Mailables** render a view template into an HTML `MailMessage`:
+
+```blood
+let mailable: Mailable = Mailable.new("app@example.test", "ada@example.test", "Welcome")
+    .view("Hello {{ name }}", Input.from_pairs([("name", "Ada")]))
+    .with_data("name", "Ada")   // with_data mutates; returns nothing
+let message: MailMessage = mailable.render()
+mailable.send()                 // needs { Mail }
+```
+
+**Notifications** support mail and a database inbox (table migration reserved version `900006`):
+
+```blood
+let n: Notification = Notification.new("Welcome", "Your account is ready")
+    .with_level("success")
+    .with_action("/dashboard", "Open dashboard")
+Notifications.send_mail(n, "app@example.test", "ada@example.test")     // needs { Mail }
+let id: i64 = Notifications.push(user_id, n, now_ms)?                  // needs sql.Db
+let unread: Vec<StoredNotification> = Notifications.for_user(user_id, true)?
+let count: u64 = Notifications.unread_count(user_id)?
+assert Notifications.mark_read(id, now_ms)?
+```
+
+`Notification.to_mail(from, to)` builds the plain-text message; `StoredNotification.notification()` restores the notification value from an inbox row.
+
+## Still on the roadmap
+
+SMTP delivery, Redis/S3/SQS drivers, WebSocket broadcasting, subquery joins with correlated column predicates, and background queue daemons remain future work; use `Mail.Memory`/`Mail.Log`, SQL-backed sessions/cache/queues, and `Queue.work_for`/a `blood run` worker command in the meantime.
