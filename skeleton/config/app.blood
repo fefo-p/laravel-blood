@@ -26,6 +26,7 @@ pub struct AppSettings {
     pub mail_encryption: str = "none",
     pub mail_helo_domain: str = "localhost",
     pub mail_timeout_ms: u64 = 10_000,
+    pub notification_channels: Vec<str> = ["mail", "database"],
 }
 
 /// Fallback settings used when no configuration is supplied (tests, tools).
@@ -206,6 +207,12 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
     let lifetime_ms: u64 = if lifetime_secs > std.u64.MAX / 1000 { std.u64.MAX } else { lifetime_secs * 1000 }
     let app_env: str = cfg.get("APP_ENV", "local")
     let debug: bool = debug_enabled(app_env, cfg.bool("APP_DEBUG", false))
+    let parsed_channels: Vec<str> = parse_notification_channels(cfg.get("NOTIFICATION_CHANNELS", "mail,database"))
+    let notification_channels: Vec<str> = if parsed_channels.len() > 0 {
+        parsed_channels
+    } else {
+        parse_notification_channels("mail,database")
+    }
     AppSettings {
         app_name: cfg.get("APP_NAME", "Laravel Bloodline App"),
         app_env: app_env,
@@ -226,11 +233,12 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
         mail_encryption: std.text.ascii_lower_str(cfg.get("MAIL_ENCRYPTION", "none").trim().clone()),
         mail_helo_domain: cfg.get("MAIL_HELO_DOMAIN", "localhost"),
         mail_timeout_ms: cfg.u64("MAIL_TIMEOUT_MS", 10_000),
+        notification_channels,
     }
 }
 
 /// Every configuration key the application reads; listed keys can be overridden by real process env vars.
-pub fn config_keys() -> [str; 64] {
+pub fn config_keys() -> [str; 65] {
     [
         "APP_NAME",
         "APP_ENV",
@@ -261,6 +269,7 @@ pub fn config_keys() -> [str; 64] {
         "MAIL_FROM_ADDRESS",
         "MAIL_HELO_DOMAIN",
         "MAIL_TIMEOUT_MS",
+        "NOTIFICATION_CHANNELS",
         "REDIS_HOST",
         "REDIS_PORT",
         "REDIS_USERNAME",

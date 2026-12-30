@@ -83,6 +83,34 @@ pub fn notify_task(task: Task, recipient: str) -> () needs { laravel.Mail } {
 
 Layers: `Mail.Memory` keeps an in-memory outbox for tests (`Mail.len()`, `Mail.last()`, `Mail.messages()`); `Mail.Log` renders each message through `Log.info` and keeps no outbox; `Mail.Smtp(SmtpConfig)` delivers over real SMTP with TLS/STARTTLS, authentication, and `Mail.try_send` for propagating `SmtpError` (Chapter 15).
 
+## Notifications
+
+Notifications fan out to one or more channels, configured globally through
+`NOTIFICATION_CHANNELS` (comma-separated; default `mail,database`) or per notification with
+`Notification.via([...])`. Built-in channels are `mail` (alias `email`), `database` (alias `db`),
+`sms`, `broadcast`, and `log`; aliases are normalized and duplicates removed.
+
+```blood
+let cfg: laravel.NotificationConfig = laravel.NotificationConfig.from_config(config)
+let recipient: laravel.NotificationRecipient = laravel.NotificationRecipient.new(user_id)
+    .with_email("ada@example.test")
+    .with_phone("+5491100000000")
+    .with_broadcast_channel("users.$user_id")
+let n: laravel.Notification = laravel.Notification.new("Invoice", "Payment received")
+    .via(["email", "db", "sms"])   // omit .via to use NOTIFICATION_CHANNELS
+let report: laravel.NotificationReport = laravel.Notifications.send(n, recipient, cfg, now_ms)?
+```
+
+`Notifications.send` needs `Mail`, `Sms`, `Broadcast`, `Log`, and `sql.Db`. Each channel attempt is
+recorded in `NotificationReport` (`delivered_channels()`, `failed_channels()`, `all_delivered()`,
+`database_id`); missing recipient routing data (email/phone/broadcast channel) or an unsupported
+channel name is reported as undelivered without aborting other channels. The database channel
+stores the same `notifications` inbox rows as `Notifications.push`; `sms` uses the `Sms` service
+layers (`Sms.Memory`, `Sms.Log`, `Sms.Null`, or a custom provider layer); `broadcast` publishes a
+`"notification"` event with the JSON notification payload; `log` writes an info line through
+`Log.info`. Per-channel helpers remain available: `Notifications.send_mail(n, from, to)`,
+`Notification.to_mail(...)`, `Notification.to_sms(...)`, and `Notifications.push(...)`.
+
 ## Events
 
 `laravel.EventDispatcher` is a pure synchronous event bus. Listeners are function pointers `fn(event: str, payload: str) -> str` that transform the payload in registration order:

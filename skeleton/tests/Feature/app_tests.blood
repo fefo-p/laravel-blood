@@ -64,6 +64,8 @@ test "home, health, API health, and compiled CSS respond" {
         laravel.Sessions.Memory,
         laravel.CacheStore.Memory,
         laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
         app.AppActions(AppSettings.default()),
@@ -100,6 +102,12 @@ test "home, health, API health, and compiled CSS respond" {
         assert mail_settings.mail_username == "demo-user" && mail_settings.mail_password == "demo-pass"
         assert mail_settings.mail_from_address == "demo@example.test" && mail_settings.mail_encryption == "starttls"
         assert mail_settings.mail_helo_domain == "demo.local" && mail_settings.mail_timeout_ms == 1234
+        assert default_mail.notification_channels == ["mail", "database"]
+        let channels_config: Config = Config.from_pairs([
+            ("NOTIFICATION_CHANNELS", "email, DB, sms"),
+        ])
+        let tuned: AppSettings = AppSettings.from_config(channels_config)
+        assert tuned.notification_channels == ["mail", "database", "sms"]
         assert AppSettings.default().cors_allowed_origins.len() == 0
         let origins: Vec<str> = parse_cors_origins(" https://one.test , ,https://two.test ")
         assert origins.len() == 2 && origins[0] == "https://one.test" && origins[1] == "https://two.test"
@@ -459,6 +467,8 @@ test "production settings hide docs and require a real APP_KEY" {
         laravel.Sessions.Memory,
         laravel.CacheStore.Memory,
         laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
         app.AppActions(production.clone()),
@@ -534,6 +544,8 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
         laravel.Sessions.Memory,
         laravel.CacheStore.Memory,
         laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
         app.AppActions(AppSettings { app_env: "testing" }),
@@ -653,6 +665,8 @@ test "docs interactive demos show configuration and log every action" {
         laravel.Sessions.Memory,
         laravel.CacheStore.Memory,
         laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
         app.AppActions(demo_settings.clone()),
@@ -706,7 +720,8 @@ test "docs interactive demos show configuration and log every action" {
         let notification_page: laravel.TestResponse = client.get(application, "/docs/demo/notification")
         assert notification_page.status_is(200)
         assert notification_page.see("Demo: queue a notification")
-        assert notification_page.see("notifications table")
+        assert notification_page.see("mail,database")
+        assert notification_page.see("Sms.Log")
         assert notification_page.see("DatabaseQueue")
 
         let spanish_page: laravel.TestResponse = client.get(application, "/docs/es/demo/mail")

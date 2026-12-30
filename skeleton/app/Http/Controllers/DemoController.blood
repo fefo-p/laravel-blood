@@ -33,6 +33,7 @@ pub struct DemoNotificationJob {
     pub level: str,
     pub action_url: str,
     pub action_text: str,
+    pub channels: Vec<str> = [],
     pub created_at_ms: u64,
 }
 
@@ -54,24 +55,32 @@ fn demo_process_mail_job(job: DemoMailJob, _attempt: u64) -> laravel.JobResult n
     if delivery == "sent" { .Done } else { .Fail(delivery) }
 }
 
-fn demo_process_notification_job(job: DemoNotificationJob, _attempt: u64) -> laravel.JobResult needs { sql.Db, laravel.Mail, laravel.Log } {
+fn demo_process_notification_job(job: DemoNotificationJob, _attempt: u64) -> laravel.JobResult needs { sql.Db, laravel.Mail, laravel.Sms, laravel.Broadcast, laravel.Log } {
     let notification: laravel.Notification = laravel.Notification.new(job.title, job.body).with_level(job.level)
     if job.action_url.len() > 0 {
         notification = notification.with_action(job.action_url, job.action_text)
     }
-    let pushed: Result<i64, sql.Error> = try {
-        .Ok(laravel.Notifications.push(job.user_id, notification, job.created_at_ms)?)
+    let recipient: laravel.NotificationRecipient = laravel.NotificationRecipient.new(job.user_id).with_email(job.recipient)
+    let config: laravel.NotificationConfig = laravel.NotificationConfig {
+        channels: job.channels.clone(),
+        from: job.from.clone(),
+    }
+    let sent: Result<laravel.NotificationReport, sql.Error> = try {
+        .Ok(laravel.Notifications.send(notification, recipient, config, job.created_at_ms)?)
     } catch { err => .Err(err) }
-    match pushed {
-        .Ok(stored_id) => {
-            let message: laravel.MailMessage = notification.to_mail(job.from, job.recipient)
-            let delivery: str = demo_try_mail(message)
-            laravel.Log.info("demo notification: processed job inbox=#$stored_id mail to ${job.recipient} result=$delivery")
-            .Done
+    match sent {
+        .Ok(report) => {
+            let channels: str = laravel.format_notification_channels(report.channels)
+            laravel.Log.info("demo notification: processed job channels=$channels delivered=${report.delivered_channels().len()} failed=${report.failed_channels().len()}")
+            if report.all_delivered() {
+                .Done
+            } else {
+                .Fail("notification delivery incomplete for channels=$channels")
+            }
         },
         .Err(_) => {
-            laravel.Log.warn("demo notification: could not store notification \"${job.title}\"")
-            .Retry("notification store failed")
+            laravel.Log.warn("demo notification: could not process notification \"${job.title}\"")
+            .Retry("notification dispatch failed")
         },
     }
 }
@@ -128,8 +137,8 @@ fn demo_page_intro(kind: str, spanish: bool) -> str {
             "Queue an email on DatabaseQueue, drain the job, and send it with laravel.Mail. The action writes info lines to the application log.")
     } else {
         demo_tr(spanish,
-            "Encola una notificación en DatabaseQueue, drena el trabajo, la guarda en la bandeja de base de datos y la envía por correo. La acción registra líneas info en el log de la aplicación.",
-            "Queue a notification on DatabaseQueue, drain the job, store it in the database inbox, and send it by mail. The action writes info lines to the application log.")
+            "Encola una notificación en DatabaseQueue, drena el trabajo y la despacha por los canales configurados (NOTIFICATION_CHANNELS: correo, base de datos, SMS, broadcast, log). La acción registra líneas info en el log de la aplicación.",
+            "Queue a notification on DatabaseQueue, drain the job, and dispatch it through the configured channels (NOTIFICATION_CHANNELS: mail, database, SMS, broadcast, log). The action writes info lines to the application log.")
     }
 }
 
@@ -197,9 +206,13 @@ fn demo_config_rows(settings: laravel.AppSettings, kind: str, spanish: bool) -> 
     if kind == DEMO_NOTIFICATION {
         rows.push((
             demo_tr(spanish, "Canales", "Channels"),
+            laravel.format_notification_channels(settings.notification_channels),
+        ))
+        rows.push((
+            demo_tr(spanish, "Capa SMS", "SMS layer"),
             demo_tr(spanish,
-                "Bandeja de base de datos (notifications) + correo con la capa configurada",
-                "Database inbox (notifications table) + mail through the configured mail layer"),
+                "Sms.Log en ejecución; Sms.Memory en pruebas (provee una capa Sms propia para un proveedor real)",
+                "Sms.Log at runtime; Sms.Memory in tests (provide a custom Sms layer for a real provider)"),
         ))
         rows.push((
             demo_tr(spanish, "Usuario de bandeja", "Inbox user"),
@@ -489,7 +502,7 @@ fn demo_handle_queued_mail(req: laravel.Request, settings: laravel.AppSettings, 
     }
 }
 
-fn demo_handle_notification(req: laravel.Request, settings: laravel.AppSettings, spanish: bool) -> str needs { sql.Db, laravel.Sessions, std.sys.Clock, laravel.Mail, laravel.Log } fails { sql.Error } {
+fn demo_handle_notification(req: laravel.Request, settings: laravel.AppSettings, spanish: bool) -> str needs { sql.Db, laravel.Sessions, std.sys.Clock, laravel.Mail, laravel.Sms, laravel.Broadcast, laravel.Log } fails { sql.Error } {
     let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
         ("recipient", "required|email|max:190"),
         ("title", "required|string|max:200"),
@@ -526,6 +539,7 @@ fn demo_handle_notification(req: laravel.Request, settings: laravel.AppSettings,
         level: level.clone(),
         action_url: action_url.clone(),
         action_text: action_text.clone(),
+        channels: settings.notification_channels.clone(),
         created_at_ms: now,
     }
     let job_id: i64 = queue.dispatch(job, now)?
@@ -533,9 +547,10 @@ fn demo_handle_notification(req: laravel.Request, settings: laravel.AppSettings,
     let report: laravel.WorkReport = queue.work_with(now, demo_process_notification_job)?
     laravel.Log.info("demo notification: queue job #$job_id drained processed=${report.processed} succeeded=${report.succeeded} failed=${report.failed}")
     if report.failed == 0 && report.released == 0 {
+        let channels: str = laravel.format_notification_channels(settings.notification_channels)
         demo_tr(spanish,
-            "Notificación \"$title\" encolada (job #$job_id), guardada en la bandeja y procesada. Revisa el log para el resultado del correo.",
-            "Notification \"$title\" queued (job #$job_id), stored in the inbox, and processed. Check the log for the mail result.")
+            "Notificación \"$title\" encolada (job #$job_id) y despachada por los canales configurados ($channels). Revisa el log para el resultado.",
+            "Notification \"$title\" queued (job #$job_id) and dispatched through the configured channels ($channels). Check the log for the result.")
     } else {
         demo_tr(spanish,
             "Notificación \"$title\" encolada (job #$job_id); el procesamiento falló. El detalle quedó en el log.",
@@ -543,7 +558,7 @@ fn demo_handle_notification(req: laravel.Request, settings: laravel.AppSettings,
     }
 }
 
-pub fn demo_dispatch(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, laravel.Mail, laravel.Log, std.sys.Clock } fails { sql.Error } {
+pub fn demo_dispatch(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, laravel.Mail, laravel.Sms, laravel.Broadcast, laravel.Log, std.sys.Clock } fails { sql.Error } {
     if !laravel.docs_enabled(settings.app_env) {
         return laravel.Response.html(404, "<div class=\"rounded-2xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900\"><h1 class=\"text-2xl font-bold\">Demo page not found</h1></div>")
     }
