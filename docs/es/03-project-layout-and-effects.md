@@ -10,7 +10,7 @@ Una aplicación generada contiene una raíz de workspace:
 // workspace.blood
 Workspace {
     members: [".", "vendor/*"]
-    toolchain: "0.0.28"
+    toolchain: "0.0.27"
     grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
@@ -20,7 +20,7 @@ Workspace {
 ```
 
 - `members: [".", "vendor/*"]` trata la raíz del proyecto como tu paquete de aplicación y a cada directorio inmediato dentro de `vendor/` que tenga un `package.blood` como otro paquete del workspace.
-- `toolchain` fija el compilador de Blood (`0.0.28`).
+- `toolchain` fija el compilador de Blood (`0.0.27`).
 - `grants` aprueba el paso de capacidades para dependencias transitivas (`http` → `schedule`/`tls.io`, `sql.sqlite` → `bsqlite`) y debe indicar un `source` (`.Blood` para el almacén de paquetes o `.Git { url, path? }` para un origen git). Los grants pertenecen a la raíz del workspace (o a un manifiesto de paquete independiente que no es workspace), no a un `package.blood` miembro. Un paquete declarado como `Dep` directo en cualquier manifiesto (por ejemplo `pg`, `crypto` o `tls`, que `public/index.blood` usa directamente) lleva sus capacidades en esa arista `Dep` y no debe aparecer también en un `Grant` raíz.
 
 El manifiesto del paquete de aplicación en la raíz del proyecto:
@@ -57,7 +57,7 @@ Package {
 
 - `entry` nombra el programa predeterminado (`laravel.main` en `public/index.blood`).
 - `caps` limita el acceso al host que tu paquete puede proporcionar/usar; `test_caps` lo amplía para pruebas que necesitan persistencia en el sistema de archivos local (`TempDir`, `SystemFs`, `SystemEnv`).
-- `deps` enumera cada paquete que esta aplicación referencia directamente. Blood 0.0.28 rechaza referencias a paquetes no declarados, así que los archivos de la aplicación que usan `http.*`, `sql.*`, `sql.sqlite.*`, `sql.pg.*`, `pg.*`, `crypto.*` o `tls.*` deben listar esos paquetes aquí aunque `laravel_bloodline` también dependa de ellos. `.Path` apunta a un miembro del workspace; `.Blood` extrae una dependencia externa de biblioteca estándar/paquete fijada en `package.lock`.
+- `deps` enumera cada paquete que esta aplicación referencia directamente. Blood 0.0.27 rechaza referencias a paquetes no declarados, así que los archivos de la aplicación que usan `http.*`, `sql.*`, `sql.sqlite.*`, `sql.pg.*`, `pg.*`, `crypto.*` o `tls.*` deben listar esos paquetes aquí aunque `laravel_bloodline` también dependa de ellos. `.Path` apunta a un miembro del workspace; `.Blood` extrae una dependencia externa de biblioteca estándar/paquete fijada en `package.lock`.
 - El paquete del framework declara por sí mismo las dependencias externas de Blood (`http`, `sql`, `sql.sqlite`, `sql.pg`, `config`) y sus `caps` más restringidas.
 - `package.lock` fija esas dependencias externas (14 con `crypto`). Mantenlo en el control de versiones y ejecuta `blood pkg lock` después de cambiar los manifiestos.
 - `sql.sqlite.Memory`/`sql.sqlite.Open` necesitan `std.sys.Random` (lo proporciona `std.sys.Host` en tiempo de ejecución; agrega `std.sys.Random.Fixed` a los ámbitos de prueba con SQLite). El pool `sql.pg` de PostgreSQL necesita `crypto.Crypto` y `tls.Tls`: `public/index.blood` envuelve `main` en `provide { std.sys.Host, crypto.Unaudited, tls.Unaudited }` (puedes cambiar a capas auditadas o `tls.Disabled` para fallar cerrado).

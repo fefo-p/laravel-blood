@@ -162,7 +162,7 @@ let removed: bool = laravel.SqlRepository.delete(note_repository(), created.id.t
 let removed_count: u64 = laravel.SqlRepository.delete_where(note_repository(), "views", sql.int(0))?
 ```
 
-- Los valores siempre se enlazan (`?`, reescrito por `sql.pg`); los identificadores provienen de la configuración de confianza del repositorio y se entrecomillan según el dialecto (`"` en SQLite/PostgreSQL, comillas invertidas en MySQL). En SQLite con Blood 0.0.28, los objetos de esquema inexistentes (tablas, columnas, índices, vistas, triggers) fallan con `sql.Error.Usage`; `sql.Error.NotFound` está reservado para filas inexistentes.
+- Los valores siempre se enlazan (`?`, reescrito por `sql.pg`); los identificadores provienen de la configuración de confianza del repositorio y se entrecomillan según el dialecto (`"` en SQLite/PostgreSQL, comillas invertidas en MySQL). En SQLite con Blood 0.0.27, los objetos de esquema inexistentes (tablas, columnas, índices, vistas, triggers) fallan con `sql.Error.Usage`; `sql.Error.NotFound` está reservado para filas inexistentes.
 - SQLite/PostgreSQL usan `INSERT/UPDATE ... RETURNING` para ids generados y filas almacenadas en un solo viaje de ida y vuelta. MySQL (sin `RETURNING`) usa `LAST_INSERT_ID()` + reselección para inserciones y reselección después de actualizaciones.
 - `save(model)` actualiza por id cuando la fila existe; en caso contrario inserta con ese id explícito; un id cero inserta con un id generado. `insert_with_id` siempre usa el id explícito (y no avanza las secuencias de identidad de PostgreSQL).
 - Una mala configuración (número incorrecto de valores, tabla/columna vacía, `IN` vacío) falla con `sql.Error.Usage`; los errores de base de datos se propagan como valores `sql.Error` tipados.

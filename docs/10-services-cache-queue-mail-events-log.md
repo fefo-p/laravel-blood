@@ -110,7 +110,7 @@ pub fn record_activity(event: str, payload: str) -> str needs { laravel.Log } {
 }
 ```
 
-`forget(event)`, `has_listeners`, `listener_count`, `event_names`, and `clear` are available. Because function-pointer listener lists cannot be stored in a `Shared<Mutex<...>>` service in Blood 0.0.28, construct/build an `EventDispatcher` where it is used (or keep it as a pure value passed through helpers).
+`forget(event)`, `has_listeners`, `listener_count`, `event_names`, and `clear` are available. Because function-pointer listener lists cannot be stored in a `Shared<Mutex<...>>` service in Blood 0.0.27, construct/build an `EventDispatcher` where it is used (or keep it as a pure value passed through helpers).
 
 ## Logging
 
