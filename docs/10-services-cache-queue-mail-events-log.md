@@ -159,6 +159,8 @@ Deployments write request and error lines to `storage/logs/laravel.log` (and std
 
 `Application.dispatch` logs one `info` request line per request (`GET / -> 200 (1ms)`) and logs 5xx handler errors through `Log.error`. Use `Log.info`/`warn`/`error` in controllers to record domain events.
 
+The application console (`laravel-blood migrate`, `migrate:status`, `migrate:rollback`, `route:list`, `config:validate`, and `make:*`) also provides `Log.File("storage/logs/laravel.log")` and applies `LOG_LEVEL` from `.env`. Every console error path (configuration load/validation, route-table errors, unknown commands, generator failures, and SQL connection or migration failures with `connection`, `host`, `port`, and `database` context) is written through `Log.error` in addition to stderr, so failures never appear only as a raw `blood failure: sql.Error` line.
+
 ## Service-bound example: cached dashboard
 
 ```blood

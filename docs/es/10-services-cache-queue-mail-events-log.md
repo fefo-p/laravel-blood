@@ -160,6 +160,8 @@ Operaciones del servicio `laravel.Log`: `write(level, message)`, `debug`, `info`
 
 `Application.dispatch` registra una línea de petición `info` por cada petición (`GET / -> 200 (1ms)`) y registra los errores 5xx del manejador mediante `Log.error`. Usa `Log.info`/`warn`/`error` en los controladores para registrar eventos de dominio.
 
+La consola de la aplicación (`laravel-blood migrate`, `migrate:status`, `migrate:rollback`, `route:list`, `config:validate` y `make:*`) también proporciona `Log.File("storage/logs/laravel.log")` y aplica `LOG_LEVEL` desde `.env`. Todas las rutas de error de la consola (carga/validación de configuración, errores de tabla de rutas, comandos desconocidos, fallos de generadores y fallos de conexión SQL o migración con contexto de `connection`, `host`, `port` y `database`) se escriben mediante `Log.error` además de en stderr, para que los fallos nunca aparezcan solo como una línea cruda `blood failure: sql.Error`.
+
 ## Ejemplo con enlace a servicios: panel en caché
 
 ```blood

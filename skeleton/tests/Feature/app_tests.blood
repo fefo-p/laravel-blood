@@ -59,6 +59,27 @@ priv fn extract_query_value(text: str, key: str) -> str {
     rest[..end].clone()
 }
 
+test "console errors are logged through the log channel and mirrored to stderr" {
+    provide { std.sys.Stdio.Capture, laravel.Log.Memory } {
+        let code: u8 = laravel.console.report_migration_failure(
+            "migrate",
+            "mysql",
+            "testing.test",
+            3306,
+            "laravel_bloodline",
+            sql.Error.Connection,
+        )
+        assert code == 1
+        assert log_has("error", "console command `migrate` failed")
+        assert log_has("error", "connection=mysql host=testing.test port=3306 database=laravel_bloodline")
+        assert log_has("error", "sql.Error.Connection")
+        let stderr: str = std.sys.Stdio.Capture.stderr_text()?
+        assert stderr.contains("console command `migrate` failed")
+        assert laravel.console.report_error("console command `route:list` failed: Route table error") == 1
+        assert log_has("error", "console command `route:list` failed: Route table error")
+    }
+}
+
 test "home, health, API health, and compiled CSS respond" {
     provide {
         WallClock(1_798_649_897_123_456_789),

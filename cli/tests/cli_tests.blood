@@ -70,6 +70,7 @@ test "cli options parse version, generate-key, update, help, and errors" {
     let make_model: CliOptions = parse_args(["make:model", "Post"])
     assert make_model.command == .Some("make:model") && make_model.command_args == ["Post"]
     assert is_app_command("migrate") && is_app_command("make:controller") && !is_app_command("my-app")
+    assert is_app_command("route:list") && is_app_command("config:validate")
     assert parse_args(["--nope"]).error is .Some(_)
     assert parse_args(["one", "two"]).error is .Some(_)
     assert normalize_version("0.21.0") == .Some("0.21.0")

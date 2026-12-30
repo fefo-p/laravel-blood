@@ -2,7 +2,8 @@ namespace laravel.console
 
 /// Application console entrypoint used by `laravel-blood <command>` (`blood run console.blood -- ...`).
 /// Supports migrations (`migrate`, `migrate:status`, `migrate:rollback [steps]`), `make:*`
-/// generators, and `help`/`list`.
+/// generators, and `help`/`list`. Errors are written to stderr and logged through `laravel.Log`
+/// (`Log.File("storage/logs/laravel.log")`, filtered by `LOG_LEVEL`).
 fn print_console_help() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Laravel Bloodline console")
     std.sys.Stdio.eprintln("")
@@ -24,7 +25,7 @@ fn print_console_help() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  help, list                  Show this help")
 }
 
-fn run_migration_command(command: str, args: Vec<str>) -> u8 needs { sql.Db, std.sys.Stdio } fails { sql.Error } {
+fn run_migration_command(command: str, args: Vec<str>) -> u8 needs { sql.Db, laravel.Log, std.sys.Stdio } fails { sql.Error } {
     let migrations: Vec<laravel.Migration> = app.migrations()
     if command == "migrate" {
         let applied: u64 = laravel.Migrator.up(migrations)?
@@ -64,12 +65,52 @@ fn run_migration_command(command: str, args: Vec<str>) -> u8 needs { sql.Db, std
         std.sys.Stdio.eprintln("Rolled back $rolled migration(s).")
         return 0
     }
+    laravel.Log.error("console command `$command` failed: unknown command; run `laravel-blood help` for usage")
     std.sys.Stdio.eprintln("unknown command `$command`; run `laravel-blood help` for usage")
     1
 }
 
-pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError } {
-    provide { std.sys.Host, crypto.Unaudited, tls.Unaudited } {
+/// Logs a console error through the application `Log` channel and mirrors it to stderr.
+pub fn report_error(message: str) -> u8 needs { laravel.Log, std.sys.Stdio } {
+    laravel.Log.error(message)
+    std.sys.Stdio.eprintln(message)
+    1
+}
+
+pub fn report_migration_failure(
+    command: str,
+    connection: str,
+    host: str,
+    port: u16,
+    database: str,
+    error: sql.Error,
+) -> u8 needs { laravel.Log, std.sys.Stdio } {
+    let detail: str = "sql.${std.text.show(error)}"
+    let context: str = if connection == "sqlite" {
+        "database=$database"
+    } else {
+        "host=$host port=$port database=$database"
+    }
+    let message: str = "console command `$command` failed (connection=$connection $context): $detail"
+    report_error(message)
+}
+
+fn load_console_config(command: str) -> Option<laravel.Config>
+    needs { std.sys.Env, std.sys.Fs, laravel.Log, std.sys.Stdio } {
+    let loaded: Result<laravel.Config, laravel.ConfigError> = try {
+        .Ok(laravel.Config.load(".env", laravel.config_keys())?)
+    } catch { err => .Err(err) }
+    match loaded {
+        .Ok(config) => .Some(config),
+        .Err(err) => {
+            let _ = report_error("console command `$command` failed: ${err.message}")
+            .None
+        },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, crypto.Unaudited, tls.Unaudited, laravel.Log.File("storage/logs/laravel.log") } {
         let raw_args: Vec<str> = std.os.args()
         let args: Vec<str> = if raw_args.len() > 0 && raw_args[0].ends_with(".blood") {
             raw_args[1..].to_vec()
@@ -83,19 +124,35 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError } {
         let command: str = args[0].clone()
         let rest: Vec<str> = if args.len() > 1 { args[1..].to_vec() } else { [] }
         if command.starts_with("make:") {
-            let result: laravel.ConsoleResult = laravel.Console.dispatch(".", args, laravel.worker_now_ms())?
+            let dispatched: Result<laravel.ConsoleResult, std.sys.IoError> = try {
+                .Ok(laravel.Console.dispatch(".", args, laravel.worker_now_ms())?)
+            } catch { err => .Err(err) }
+            let result: laravel.ConsoleResult = match dispatched {
+                .Ok(result) => result,
+                .Err(err) => return report_error(
+                    "console command `$command` failed: ${std.text.show(err)}",
+                ),
+            }
+            if result.code != 0 {
+                let detail: str = if result.output.len() > 0 {
+                    std.text.join(result.output.clone(), "; ")
+                } else {
+                    "command failed".clone()
+                }
+                laravel.Log.error("console command `$command` failed: $detail")
+            }
             for line in result.output {
                 std.sys.Stdio.eprintln(line)
             }
             return result.code
         }
         if command == "route:list" {
-            let config: laravel.Config = laravel.Config.load(".env", laravel.config_keys())?
+            let .Some(config) = load_console_config(command) else { return 1 }
             let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
+            laravel.Log.set_min_level(settings.log_level)
             let application: laravel.Application<()> = laravel.build_app_with(settings)
             if application.router.error() is .Some(message) {
-                std.sys.Stdio.eprintln("Route table error: $message")
-                return 1
+                return report_error("console command `route:list` failed: Route table error: $message")
             }
             let names: Vec<str> = application.router.route_names()
             let found: u64 = 0
@@ -113,11 +170,19 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError } {
             return 0
         }
         if command == "config:validate" {
-            let config: laravel.Config = laravel.Config.load_cascade(
-                ".env",
-                std.sys.Env.var("APP_ENV") ?? "local",
-                laravel.config_keys(),
-            )?
+            let loaded: Result<laravel.Config, laravel.ConfigError> = try {
+                .Ok(laravel.Config.load_cascade(
+                    ".env",
+                    std.sys.Env.var("APP_ENV") ?? "local",
+                    laravel.config_keys(),
+                )?)
+            } catch { err => .Err(err) }
+            let config: laravel.Config = match loaded {
+                .Ok(config) => config,
+                .Err(err) => return report_error("console command `config:validate` failed: ${err.message}"),
+            }
+            let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
+            laravel.Log.set_min_level(settings.log_level)
             let problems: Vec<str> = config.check([
                 ("APP_ENV", "required"),
                 ("APP_KEY", "required"),
@@ -128,25 +193,30 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError } {
             ])
             if problems.len() > 0 {
                 for problem in problems {
+                    laravel.Log.error("config error: $problem")
                     std.sys.Stdio.eprintln("config error: $problem")
                 }
                 return 1
             }
-            let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
-            laravel.validate_app_settings(settings) catch {
-                err => {
-                    std.sys.Stdio.eprintln("config error: ${err.message}")
-                    return 1
-                },
+            let valid: Result<(), laravel.ConfigError> = try {
+                laravel.validate_app_settings(settings)?
+                .Ok(())
+            } catch { err => .Err(err) }
+            if valid is .Err(err) {
+                let message: str = "config error: ${err.message}"
+                laravel.Log.error(message)
+                std.sys.Stdio.eprintln(message)
+                return 1
             }
             std.sys.Stdio.eprintln("ok: configuration")
             return 0
         }
         if command != "migrate" && command != "migrate:status" && command != "migrate:rollback" {
-            std.sys.Stdio.eprintln("unknown command `$command`; run `laravel-blood list` for usage")
-            return 1
+            return report_error("console command `$command` failed: unknown command; run `laravel-blood list` for usage")
         }
-        let config: laravel.Config = laravel.Config.load(".env", laravel.config_keys())?
+        let .Some(config) = load_console_config(command) else { return 1 }
+        let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
+        laravel.Log.set_min_level(settings.log_level)
         let connection: str = laravel.db_connection(config)
         if connection == "mysql" {
             let mysql_config: laravel.MysqlConfig = laravel.MysqlConfig {
@@ -156,8 +226,21 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError } {
                 password: laravel.db_password(config),
                 database: laravel.db_database(config, connection),
             }
-            provide { laravel.Mysql(mysql_config) } {
-                return run_migration_command(command, rest)?
+            let outcome: Result<u8, sql.Error> = try {
+                provide { laravel.Mysql(mysql_config) } {
+                    .Ok(run_migration_command(command, rest)?)
+                }
+            } catch { err => .Err(err) }
+            match outcome {
+                .Ok(code) => return code,
+                .Err(err) => return report_migration_failure(
+                    command,
+                    connection,
+                    mysql_config.host,
+                    mysql_config.port,
+                    mysql_config.database,
+                    err,
+                ),
             }
         } else if connection == "pgsql" || connection == "postgres" {
             let pg_config: pg.Config = pg.Config {
@@ -167,20 +250,54 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError } {
                 password: laravel.db_password(config),
                 database: laravel.db_database(config, "pgsql"),
             }
-            let pool: sql.pg.Pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(pg_config))?
-            defer sql.pg.Pool.close(pool)
-            provide { sql.pg.Pooled(pool) } {
-                return run_migration_command(command, rest)?
+            let outcome: Result<u8, sql.Error> = try {
+                let pool: sql.pg.Pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(pg_config))?
+                defer sql.pg.Pool.close(pool)
+                provide { sql.pg.Pooled(pool) } {
+                    .Ok(run_migration_command(command, rest)?)
+                }
+            } catch { err => .Err(err) }
+            match outcome {
+                .Ok(code) => return code,
+                .Err(err) => return report_migration_failure(
+                    command,
+                    connection,
+                    pg_config.host,
+                    pg_config.port,
+                    pg_config.database,
+                    err,
+                ),
             }
         } else if connection == "sqlite" {
             let db_path: str = laravel.db_database(config, connection)
-            laravel.harden_sqlite_database(db_path)?
-            provide { sql.sqlite.Open(db_path, .{}) } {
-                return run_migration_command(command, rest)?
+            let hardened: Result<(), std.sys.IoError> = try {
+                laravel.harden_sqlite_database(db_path)?
+                .Ok(())
+            } catch { err => .Err(err) }
+            if hardened is .Err(err) {
+                return report_error(
+                    "console command `$command` failed (connection=sqlite database=$db_path): ${std.text.show(err)}",
+                )
+            }
+            let outcome: Result<u8, sql.Error> = try {
+                provide { sql.sqlite.Open(db_path, .{}) } {
+                    .Ok(run_migration_command(command, rest)?)
+                }
+            } catch { err => .Err(err) }
+            match outcome {
+                .Ok(code) => return code,
+                .Err(err) => return report_migration_failure(
+                    command,
+                    connection,
+                    "",
+                    0,
+                    db_path,
+                    err,
+                ),
             }
         } else {
-            let message: str = "Unsupported DB_CONNECTION `$connection`; use sqlite, mysql, or pgsql"
-            fail laravel.ConfigError { message }
+            let message: str = "console command `$command` failed: Unsupported DB_CONNECTION `$connection`; use sqlite, mysql, or pgsql"
+            return report_error(message)
         }
     }
     0

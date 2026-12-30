@@ -36,6 +36,8 @@ pub fn is_app_command(name: str) -> bool {
         || name == "make:factory"
         || name == "make:middleware"
         || name == "make:request"
+        || name == "route:list"
+        || name == "config:validate"
         || name == "list"
         || name == "help"
 }
