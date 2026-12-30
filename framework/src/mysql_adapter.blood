@@ -11,9 +11,10 @@
 ///         user: "root", password: "secret", database: "app" }) } { ... }
 ///
 /// Limits: MySQL 8 accounts whose password uses `caching_sha2_password` are not supported without
-/// TLS; create the account with `mysql_native_password` (or use MariaDB). Accounts using
-/// `mysql_native_password` authenticate even when the server default plugin is
-/// `caching_sha2_password`. Packet splitting above 16 MiB,
+/// TLS, except accounts with an empty/blank password (those authenticate through
+/// `caching_sha2_password` with an empty auth response); create non-blank accounts with
+/// `mysql_native_password` (or use MariaDB). Accounts using `mysql_native_password` authenticate
+/// even when the server default plugin is `caching_sha2_password`. Packet splitting above 16 MiB,
 /// `LOAD DATA LOCAL`, multi-statements, and `RETURNING` (MySQL has none) are not supported.
 /// Plain TCP only: terminate TLS at a trusted proxy or keep the listener private.
 namespace laravel
@@ -209,6 +210,19 @@ priv fn mysql_handshake_response(
     std.bytes.Bytes.into_vec(move response)
 }
 
+/// Builds the auth response for a server plugin. `mysql_native_password` supports any password;
+/// `caching_sha2_password` is supported only for blank passwords (its scramble is empty). Returns
+/// `None` for unsupported plugins or non-blank `caching_sha2_password` accounts.
+priv fn mysql_plugin_auth(plugin: str, password: str, salt: [u8]) -> Option<Vec<u8>> {
+    if plugin == "mysql_native_password" {
+        return .Some(mysql_native_auth(password, salt))
+    }
+    if plugin == "caching_sha2_password" && password.len() == 0 {
+        return .Some(Vec.new<u8>())
+    }
+    .None
+}
+
 priv fn mysql_native_auth(password: str, salt: [u8]) -> Vec<u8> {
     if password.len() == 0 {
         return Vec.new<u8>()
@@ -269,11 +283,19 @@ priv fn mysql_authenticate(fd: std.os.Fd, config: MysqlConfig) -> () needs { std
             let name_end: u64 = find_nul(d, 1)
             if name_end >= d.len() { fail sql.Error.Connection }
             let next_plugin: str = std.bytes.to_str(d[1..name_end]) ?? ""
-            if next_plugin != "mysql_native_password" { fail sql.Error.Connection }
             let switch_salt: Vec<u8> = mysql_auth_salt(d[name_end + 1..])
-            let native: Vec<u8> = mysql_native_auth(config.password, switch_salt.view_of())
-            send_packet(fd, reply.seq + 1u8, native.view_of())?
+            let auth: Vec<u8> = match mysql_plugin_auth(next_plugin, config.password, switch_salt.view_of()) {
+                .Some(response) => response,
+                .None => fail sql.Error.Connection,
+            }
+            send_packet(fd, reply.seq + 1u8, auth.view_of())?
             continue
+        }
+        if d[0] == 0x01 {
+            if d.len() >= 2 && d[1] == 0x03 {
+                continue
+            }
+            fail sql.Error.Connection
         }
         fail sql.Error.Connection
     }

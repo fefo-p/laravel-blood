@@ -34,6 +34,41 @@ test "MySQL native password scramble matches the protocol vector" {
     assert (std.bytes.to_str(raw[plugin_start..plugin_end]) ?? "") == "mysql_native_password"
 }
 
+test "MySQL blank-password accounts authenticate with native and caching_sha2 plugins" {
+    let salt: Vec<u8> = []
+    let text: str = "12345678901234567890"
+    let bytes: [u8] = text
+    for b in bytes { salt.push(b) }
+
+    let native_blank: Option<Vec<u8>> = mysql_plugin_auth("mysql_native_password", "", salt.view_of())
+    assert native_blank is .Some(_)
+    let .Some(native_bytes) = native_blank else { assert false; return }
+    assert native_bytes.len() == 0
+
+    let caching_blank: Option<Vec<u8>> = mysql_plugin_auth("caching_sha2_password", "", salt.view_of())
+    assert caching_blank is .Some(_)
+    let .Some(caching_bytes) = caching_blank else { assert false; return }
+    assert caching_bytes.len() == 0
+
+    // Non-blank caching_sha2_password still requires TLS/RSA, so it is rejected without sending a
+    // bogus scramble; native and unsupported plugins are distinguished explicitly.
+    assert mysql_plugin_auth("caching_sha2_password", "secret", salt.view_of()) is .None
+    assert mysql_plugin_auth("unknown_plugin", "", salt.view_of()) is .None
+    let native_secret: Option<Vec<u8>> = mysql_plugin_auth("mysql_native_password", "secret", salt.view_of())
+    assert native_secret is .Some(_)
+
+    let blank_config: MysqlConfig = MysqlConfig.new("127.0.0.1", 3306, "root", "", "app")
+    let response: Vec<u8> = mysql_handshake_response(blank_config, 0x00080000, salt.view_of())
+    let raw: [u8] = response.view_of()
+    let user_end: u64 = find_nul(raw, 32)
+    assert (std.bytes.to_str(raw[32..user_end]) ?? "") == "root"
+    assert raw[user_end + 1].to_u64() == 0
+    let db_end: u64 = find_nul(raw, user_end + 2)
+    let plugin_start: u64 = db_end + 1
+    let plugin_end: u64 = find_nul(raw, plugin_start)
+    assert (std.bytes.to_str(raw[plugin_start..plugin_end]) ?? "") == "mysql_native_password"
+}
+
 test "MySQL binding inlines escaped literals and ignores question marks in strings and comments" {
     let statement: str = "SELECT ?, ?, ?, ?, ?"
     let bound: str = mysql_bind(statement, [

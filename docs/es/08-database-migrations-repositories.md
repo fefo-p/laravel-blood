@@ -26,7 +26,7 @@ let mysql: laravel.MysqlConfig = laravel.MysqlConfig {
 provide { std.sys.Host, laravel.Mysql(mysql) } { ... }
 ```
 
-El adaptador MySQL incluido (`laravel.Mysql`) solo habla TCP en texto plano con `mysql_native_password` (sin TLS ni `caching_sha2_password`). Mantén el listener de MySQL privado o termina TLS en un proxy de confianza; no lo expongas directamente a redes no confiables.
+El adaptador MySQL incluido (`laravel.Mysql`) habla TCP en texto plano con `mysql_native_password` (y `caching_sha2_password` solo para cuentas con contraseña vacía, que envían una respuesta de autenticación vacía; sin TLS). Mantén el listener de MySQL privado o termina TLS en un proxy de confianza; no lo expongas directamente a redes no confiables.
 
 El `public/index.blood` del starter selecciona la capa según `DB_CONNECTION` (`sqlite`, `mysql`, `pgsql`/`postgres`). `.env.example` documenta todas las claves. `DB_DATABASE` usa `database.db` por defecto para SQLite y `laravel_bloodline` para MySQL/PostgreSQL. Para SQLite, `main` llama a `harden_sqlite_database(db_path)` antes de `sql.sqlite.Open`: si falta el archivo de base de datos se crea previamente con `0600`, la base de datos existente y los archivos `-wal`/`-shm`/`-journal` reciben `chmod` a `0600`, y SQLite deriva del archivo principal el mismo modo restringido para los nuevos archivos auxiliares.
 

@@ -26,7 +26,7 @@ let mysql: laravel.MysqlConfig = laravel.MysqlConfig {
 provide { std.sys.Host, laravel.Mysql(mysql) } { ... }
 ```
 
-The bundled MySQL adapter (`laravel.Mysql`) speaks plaintext TCP with `mysql_native_password` only (no TLS or `caching_sha2_password`). Keep the MySQL listener private or terminate TLS at a trusted proxy; do not expose it directly to untrusted networks.
+The bundled MySQL adapter (`laravel.Mysql`) speaks plaintext TCP with `mysql_native_password` (and `caching_sha2_password` only for blank-password accounts, which send an empty auth response; no TLS). Keep the MySQL listener private or terminate TLS at a trusted proxy; do not expose it directly to untrusted networks.
 
 The starter `public/index.blood` selects the layer from `DB_CONNECTION` (`sqlite`, `mysql`, `pgsql`/`postgres`). `.env.example` documents all keys. `DB_DATABASE` defaults to `database.db` for SQLite and `laravel_bloodline` for MySQL/PostgreSQL. For SQLite, `main` calls `harden_sqlite_database(db_path)` before `sql.sqlite.Open`: a missing database file is pre-created with `0600`, existing database and `-wal`/`-shm`/`-journal` files are `chmod`ed to `0600`, and SQLite derives the same restricted mode for new sidecars from the main file.
 
