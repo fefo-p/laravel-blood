@@ -58,6 +58,15 @@ pub fn Notification.with_level(move n: Notification, level: str) -> Notification
     n
 }
 
+/// Maps a notification level to the PSR-3 log level used by the `log` channel and demo logs.
+/// `success` maps to `info`; unknown levels also fall back to `info`.
+pub fn notification_log_level(level: str) -> str {
+    if std.text.ascii_lower_str(level.trim().clone()) == "success" {
+        return LOG_LEVEL_INFO.clone()
+    }
+    canonical_log_level(level) ?? LOG_LEVEL_INFO.clone()
+}
+
 /// Adds an action link rendered in mail and stored for the in-app inbox.
 pub fn Notification.with_action(move n: Notification, url: str, label: str) -> Notification {
     n.action_url = url.clone()
@@ -363,7 +372,7 @@ pub fn Notifications.send(
             continue
         }
         if channel == NOTIFICATION_CHANNEL_LOG {
-            Log.info("notification [${n.level}] ${n.title}: ${n.body}")
+            Log.write(notification_log_level(n.level), "notification [${n.level}] ${n.title}: ${n.body}")
             results.push(NotificationChannelResult {
                 channel: channel.clone(),
                 delivered: true,

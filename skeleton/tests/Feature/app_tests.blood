@@ -38,13 +38,17 @@ priv fn form_token(html: str) -> str {
     rest[..end].clone()
 }
 
-priv fn log_has_info(needle: str) -> bool needs { laravel.Log } {
+priv fn log_has(level: str, needle: str) -> bool needs { laravel.Log } {
     for record in laravel.Log.entries() {
-        if record.level == "info" && record.message.contains(needle) {
+        if record.level == level && record.message.contains(needle) {
             return true
         }
     }
     false
+}
+
+priv fn log_has_info(needle: str) -> bool needs { laravel.Log } {
+    log_has("info", needle)
 }
 
 priv fn extract_query_value(text: str, key: str) -> str {
@@ -808,5 +812,54 @@ test "docs interactive demos show configuration and log every action" {
         )
         assert invalid_post.status_is(303) && invalid_post.location() == .Some("/docs/demo/mail")
         assert log_has_info("demo mail: rejected invalid form input")
+    }
+}
+
+test "demo notification logs warning levels under LOG_LEVEL=warn and drops lower levels" {
+    let demo_settings: AppSettings = AppSettings {
+        app_env: "testing",
+        log_level: "warning",
+    }
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Fixed,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        app.AppActions(demo_settings.clone()),
+        app.Http(demo_settings.clone()),
+    } {
+        laravel.Log.set_min_level(demo_settings.log_level)
+        laravel.Log.clear()
+        let application: laravel.Application<()> = build_app_with(demo_settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        let page: laravel.TestResponse = client.get(application, "/docs/demo/notification")
+        let token: str = form_token(page.text() ?? "")
+        let warning_post: laravel.TestResponse = client.post_form(
+            application,
+            "/docs/demo/notification",
+            "_token=$token&recipient=ada%40example.test&title=Warn+notice&body=Check+disk&level=warning",
+        )
+        assert warning_post.status_is(303)
+        assert log_has("warning", "demo notification: queued notification \"Warn notice\"")
+        assert log_has("warning", "demo notification: processed job")
+        assert log_has("warning", "demo notification: queue job")
+        assert !log_has("info", "demo notification:")
+
+        let entries_after_warning: u64 = laravel.Log.entries().len()
+        let success_post: laravel.TestResponse = client.post_form(
+            application,
+            "/docs/demo/notification",
+            "_token=$token&recipient=ada%40example.test&title=Success+notice&body=All+good&level=success",
+        )
+        assert success_post.status_is(303)
+        assert laravel.Log.entries().len() == entries_after_warning
+        laravel.Log.set_min_level("info")
     }
 }

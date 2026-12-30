@@ -107,8 +107,10 @@ queda en `NotificationReport` (`delivered_channels()`, `failed_channels()`, `all
 soportado se informa como no entregado sin abortar los demás canales. El canal de base de datos
 guarda las mismas filas de la bandeja `notifications` que `Notifications.push`; `sms` usa las capas
 del servicio `Sms` (`Sms.Memory`, `Sms.Log`, `Sms.Null` o una capa propia para un proveedor real);
-`broadcast` publica un evento `"notification"` con el JSON de la notificación; `log` escribe una
-línea info mediante `Log.info`. Los helpers por canal siguen disponibles:
+`broadcast` publica un evento `"notification"` con el JSON de la notificación; `log` escribe la
+notificación en su nivel PSR-3 mapeado mediante `Log.write` (`warning`/`warn` -> `warning`,
+`error` -> `error`, `info`/`success` -> `info`, por lo que `success` sigue sujeto a `LOG_LEVEL`).
+Los helpers por canal siguen disponibles:
 `Notifications.send_mail(n, from, to)`, `Notification.to_mail(...)`, `Notification.to_sms(...)` y
 `Notifications.push(...)`.
 

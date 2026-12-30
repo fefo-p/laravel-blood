@@ -2,7 +2,7 @@
 
 La guía incluye cuatro páginas de demostración interactivas dentro del visor de docs. Solo están disponibles donde lo están los docs (`APP_ENV=local` o `testing`); fuera de esos entornos las rutas no se registran y responden `404`.
 
-Cada página muestra la configuración efectiva que usará (correo, cola, despachador de eventos, canales de notificación y destino del log), muestra un formulario o botón protegido con CSRF, redirige con un mensaje flash y escribe una línea `info` en el log de la aplicación (`storage/logs/laravel.log` con `blood run`, o `Log.Memory` en pruebas).
+Cada página muestra la configuración efectiva que usará (correo, cola, despachador de eventos, canales de notificación y destino del log), muestra un formulario o botón protegido con CSRF, redirige con un mensaje flash y escribe líneas en el log de la aplicación (`storage/logs/laravel.log` con `blood run`, o `Log.Memory` en pruebas). Las acciones de correo, evento y correo encolado registran en `info`; la demo de notificación registra en el nivel de la notificación enviada (`warning`/`error` se mapean al mismo nivel de log, `info`/`success` a `info`), de modo que `LOG_LEVEL=warn` mantiene visibles las notificaciones warning y error.
 
 - [Enviar un correo](/docs/es/demo/mail) — envía un mensaje directamente con `laravel.Mail` usando la capa SMTP configurada (`MAIL_HOST`, `MAIL_PORT`, `MAIL_ENCRYPTION`, `MAIL_FROM_ADDRESS`, ...). Los secretos se muestran solo como definidos o sin definir, nunca su valor.
 - [Encolar un evento](/docs/es/demo/event) — despacha un trabajo en `DatabaseQueue`, lo drena y ejecuta el payload con `laravel.EventDispatcher` y dos oyentes encadenados.
@@ -14,7 +14,7 @@ Las versiones en inglés están en `/docs/demo/{mail,event,queued-mail,notificat
 ## Cómo está conectada la demo
 
 - Rutas: `/docs/es/demo/{kind}` y `/docs/demo/{kind}` (GET muestra la página, POST ejecuta la acción) apuntan a `ACTION_DEMO` en `app/Http/Actions.blood` y se registran solo cuando `docs_enabled` es verdadero.
-- Controlador: `app/Http/Controllers/DemoController.blood` valida la entrada con `FormRequest`, construye los valores JSON `DemoEventJob`, `DemoMailJob` y `DemoNotificationJob` para `DatabaseQueue`, y registra cada acción con `laravel.Log.info`.
+- Controlador: `app/Http/Controllers/DemoController.blood` valida la entrada con `FormRequest`, construye los valores JSON `DemoEventJob`, `DemoMailJob` y `DemoNotificationJob` para `DatabaseQueue`, y registra cada acción con `laravel.Log` (la demo de notificación usa `laravel.notification_log_level` para que las líneas coincidan con el nivel enviado).
 - Cola: `DatabaseQueue.open()` persiste los trabajos en `queue_jobs` con tres intentos y 1s de espera. La demo drena los trabajos pendientes en línea con `work_with(now, handler)` para que los propios manejadores usen `Log`, `Mail` y `sql.Db` y el resultado sea visible de inmediato; las aplicaciones en producción ejecutan `work_loop_with`/`daemon_with` bajo un supervisor.
 - Configuración: `AppSettings` en `config/app.blood` expone ahora los valores `MAIL_*` leídos de `.env` para que las páginas de demo puedan mostrarlos sin exponer `MAIL_PASSWORD`.
 

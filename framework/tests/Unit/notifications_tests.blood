@@ -28,6 +28,14 @@ test "notification channels normalize aliases, parse comma lists, and dedupe" {
     assert with_one.channels == ["log"]
     let aliased: Notification = Notification.new("Hi", "Body").with_channels(["DB"])
     assert aliased.channels == ["database"]
+
+    assert notification_log_level("info") == "info"
+    assert notification_log_level("success") == "info"
+    assert notification_log_level("warning") == "warning"
+    assert notification_log_level(" WARN ") == "warning"
+    assert notification_log_level("error") == "error"
+    assert notification_log_level("critical") == "critical"
+    assert notification_log_level("unknown") == "info"
 }
 
 test "NotificationConfig reads channels and sender from .env" {
@@ -192,6 +200,7 @@ test "notification broadcast and log channels deliver to subscribers and logs" {
         assert pending[0].data.contains("\"title\":\"Deploy\"")
         let records: Vec<LogRecord> = Log.entries()
         assert records.len() == 1
+        assert records[0].level == "info"
         assert records[0].message == "notification [success] Deploy: Version 1 is live"
 
         let missing: NotificationReport = Notifications.send(
@@ -211,6 +220,37 @@ test "notification broadcast and log channels deliver to subscribers and logs" {
         )?
         assert unknown.failed_channels() == ["push"]
         assert unknown.results[0].detail == "unsupported notification channel `push`"
+    }
+}
+
+test "notification log channel writes at the notification severity and respects the minimum level" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory, Sms.Memory, Broadcast.Memory, Log.Memory } {
+        Log.clear()
+        Log.set_min_level("warn")
+        let config: NotificationConfig = NotificationConfig { channels: ["log"], from: "notify@example.test" }
+        let recipient: NotificationRecipient = NotificationRecipient.new(9)
+        let warning: Notification = Notification.new("Disk", "Almost full").with_level("warning")
+        let warning_report: NotificationReport = Notifications.send(warning, recipient, config, 1_000)?
+        assert warning_report.all_delivered()
+        let records: Vec<LogRecord> = Log.entries()
+        assert records.len() == 1
+        assert records[0].level == "warning"
+        assert records[0].message == "notification [warning] Disk: Almost full"
+
+        let success: Notification = Notification.new("Deploy", "Ready").with_level("success")
+        let success_report: NotificationReport = Notifications.send(success, recipient, config, 2_000)?
+        assert success_report.all_delivered()
+        assert Log.entries().len() == 1
+
+        Log.clear()
+        let error: Notification = Notification.new("Crash", "Failed").with_level("error")
+        let error_report: NotificationReport = Notifications.send(error, recipient, config, 3_000)?
+        assert error_report.all_delivered()
+        let errors: Vec<LogRecord> = Log.entries()
+        assert errors.len() == 1
+        assert errors[0].level == "error"
+        assert errors[0].message == "notification [error] Crash: Failed"
+        Log.set_min_level("info")
     }
 }
 

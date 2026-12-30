@@ -107,8 +107,10 @@ recorded in `NotificationReport` (`delivered_channels()`, `failed_channels()`, `
 channel name is reported as undelivered without aborting other channels. The database channel
 stores the same `notifications` inbox rows as `Notifications.push`; `sms` uses the `Sms` service
 layers (`Sms.Memory`, `Sms.Log`, `Sms.Null`, or a custom provider layer); `broadcast` publishes a
-`"notification"` event with the JSON notification payload; `log` writes an info line through
-`Log.info`. Per-channel helpers remain available: `Notifications.send_mail(n, from, to)`,
+`"notification"` event with the JSON notification payload; `log` writes the notification at its
+mapped PSR-3 level through `Log.write` (`warning`/`warn` -> `warning`, `error` -> `error`,
+`info`/`success` -> `info`, so `success` remains subject to `LOG_LEVEL`). Per-channel helpers
+remain available: `Notifications.send_mail(n, from, to)`,
 `Notification.to_mail(...)`, `Notification.to_sms(...)`, and `Notifications.push(...)`.
 
 ## Events
