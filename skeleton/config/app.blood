@@ -18,6 +18,14 @@ pub struct AppSettings {
     pub rate_limit_per_minute: u64 = 120,
     pub cors_allowed_origins: Vec<str> = [],
     pub trusted_proxies: Vec<str> = [],
+    pub mail_host: str = "127.0.0.1",
+    pub mail_port: u16 = 25,
+    pub mail_username: str = "",
+    pub mail_password: str = "",
+    pub mail_from_address: str = "app@example.test",
+    pub mail_encryption: str = "none",
+    pub mail_helo_domain: str = "localhost",
+    pub mail_timeout_ms: u64 = 10_000,
 }
 
 /// Fallback settings used when no configuration is supplied (tests, tools).
@@ -210,6 +218,14 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
         rate_limit_per_minute: cfg.u64("RATE_LIMIT_PER_MINUTE", 120),
         cors_allowed_origins: parse_cors_origins(cfg.get("CORS_ALLOWED_ORIGINS", "")),
         trusted_proxies: parse_cors_origins(cfg.get("APP_TRUSTED_PROXIES", "")),
+        mail_host: cfg.get("MAIL_HOST", "127.0.0.1"),
+        mail_port: cfg.u16("MAIL_PORT", 25),
+        mail_username: cfg.get("MAIL_USERNAME", ""),
+        mail_password: cfg.get("MAIL_PASSWORD", ""),
+        mail_from_address: cfg.get("MAIL_FROM_ADDRESS", "app@example.test"),
+        mail_encryption: std.text.ascii_lower_str(cfg.get("MAIL_ENCRYPTION", "none").trim().clone()),
+        mail_helo_domain: cfg.get("MAIL_HELO_DOMAIN", "localhost"),
+        mail_timeout_ms: cfg.u64("MAIL_TIMEOUT_MS", 10_000),
     }
 }
 

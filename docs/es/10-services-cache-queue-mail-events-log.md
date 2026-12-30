@@ -167,4 +167,6 @@ Pasos para añadir una página o API en caché:
 4. Añade el servicio o servicios a los `needs` del controlador, a los `needs` de `AppActions` y a cada bloque `provide` (producción y pruebas).
 5. Prueba los aciertos y fallos de caché y la invalidación comprobando las salidas antes y después de las escrituras.
 
+El starter también incluye páginas de demostración interactivas que ejercitan estos servicios de extremo a extremo y muestran su configuración efectiva: [correo](/docs/es/demo/mail), [evento encolado](/docs/es/demo/event), [correo encolado](/docs/es/demo/queued-mail) y [notificación encolada](/docs/es/demo/notification); consulta el [Capítulo 17](17-demo-playground.md).
+
 Siguiente: [Capítulo 11 — Pruebas](11-testing.md).

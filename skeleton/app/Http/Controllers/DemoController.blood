@@ -1,0 +1,564 @@
+namespace app
+
+// Interactive demo pages rendered through the docs viewer at `/docs/demo/{kind}` (and
+// `/docs/es/demo/{kind}`). Every page shows the effective configuration, exposes a CSRF-protected
+// form, and logs an `info` line for each action to the application log.
+
+const DEMO_MAIL: str = "mail"
+const DEMO_EVENT: str = "event"
+const DEMO_QUEUED_MAIL: str = "queued-mail"
+const DEMO_NOTIFICATION: str = "notification"
+
+@derive(std.Json, Eq, Show)
+pub struct DemoEventJob {
+    pub name: str,
+    pub payload: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DemoMailJob {
+    pub from: str,
+    pub to: str,
+    pub subject: str,
+    pub body: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DemoNotificationJob {
+    pub user_id: i64,
+    pub from: str,
+    pub recipient: str,
+    pub title: str,
+    pub body: str,
+    pub level: str,
+    pub action_url: str,
+    pub action_text: str,
+}
+
+// Pure queue handlers: DatabaseQueue callbacks cannot carry services in Blood 0.0.27, so these
+// confirm the queued payload and the controller performs the observable side effect after the
+// inline drain (each demo page documents this).
+fn demo_discard_event(_job: DemoEventJob, _attempt: u64) -> laravel.JobResult {
+    .Done
+}
+
+fn demo_discard_mail(_job: DemoMailJob, _attempt: u64) -> laravel.JobResult {
+    .Done
+}
+
+fn demo_discard_notification(_job: DemoNotificationJob, _attempt: u64) -> laravel.JobResult {
+    .Done
+}
+
+fn demo_event_prefix(event: str, payload: str) -> str {
+    let out: str = "${event}: "
+    out.push(payload)
+    out
+}
+
+fn demo_event_tag(_event: str, payload: str) -> str {
+    let out: str = payload.clone()
+    out.push(" [logged]")
+    out
+}
+
+fn demo_tr(spanish: bool, es: str, en: str) -> str {
+    if spanish { es.clone() } else { en.clone() }
+}
+
+fn demo_effective_from(settings: laravel.AppSettings) -> str {
+    let trimmed: str = settings.mail_from_address.trim().clone()
+    if trimmed.len() == 0 { "app@example.test" } else { trimmed }
+}
+
+fn demo_valid_kind(kind: str) -> bool {
+    kind == DEMO_MAIL || kind == DEMO_EVENT || kind == DEMO_QUEUED_MAIL || kind == DEMO_NOTIFICATION
+}
+
+fn demo_page_title(kind: str, spanish: bool) -> str {
+    if kind == DEMO_MAIL {
+        demo_tr(spanish, "Demo: enviar un correo", "Demo: send an email")
+    } else if kind == DEMO_EVENT {
+        demo_tr(spanish, "Demo: encolar un evento", "Demo: queue an event")
+    } else if kind == DEMO_QUEUED_MAIL {
+        demo_tr(spanish, "Demo: encolar un correo", "Demo: queue an email")
+    } else {
+        demo_tr(spanish, "Demo: encolar una notificación", "Demo: queue a notification")
+    }
+}
+
+fn demo_page_intro(kind: str, spanish: bool) -> str {
+    if kind == DEMO_MAIL {
+        demo_tr(spanish,
+            "Envía un correo directamente con laravel.Mail usando la capa SMTP configurada. La acción registra una línea info en el log de la aplicación.",
+            "Send an email directly with laravel.Mail through the configured SMTP layer. The action writes an info line to the application log.")
+    } else if kind == DEMO_EVENT {
+        demo_tr(spanish,
+            "Encola un evento en DatabaseQueue, drena el trabajo y lo despacha mediante laravel.EventDispatcher. La acción registra líneas info en el log de la aplicación.",
+            "Queue an event on DatabaseQueue, drain the job, and dispatch it through laravel.EventDispatcher. The action writes info lines to the application log.")
+    } else if kind == DEMO_QUEUED_MAIL {
+        demo_tr(spanish,
+            "Encola un correo en DatabaseQueue, drena el trabajo y lo envía con laravel.Mail. La acción registra líneas info en el log de la aplicación.",
+            "Queue an email on DatabaseQueue, drain the job, and send it with laravel.Mail. The action writes info lines to the application log.")
+    } else {
+        demo_tr(spanish,
+            "Encola una notificación en DatabaseQueue, drena el trabajo, la guarda en la bandeja de base de datos y la envía por correo. La acción registra líneas info en el log de la aplicación.",
+            "Queue a notification on DatabaseQueue, drain the job, store it in the database inbox, and send it by mail. The action writes info lines to the application log.")
+    }
+}
+
+fn demo_log_note(spanish: bool) -> str {
+    demo_tr(spanish,
+        "Después de cada acción, consulta storage/logs/laravel.log (o los registros de Log.Memory en las pruebas). Las peticiones también escriben una línea info por solicitud.",
+        "After each action, check storage/logs/laravel.log (or Log.Memory entries in tests). Requests also write one info line per request.")
+}
+
+fn demo_config_rows(settings: laravel.AppSettings, kind: str, spanish: bool) -> Vec<(str, str)> {
+    let rows: Vec<(str, str)> = []
+    rows.push(("APP_ENV", settings.app_env.clone()))
+    if kind == DEMO_MAIL || kind == DEMO_QUEUED_MAIL || kind == DEMO_NOTIFICATION {
+        rows.push((
+            demo_tr(spanish, "Capa de correo", "Mail layer"),
+            demo_tr(spanish,
+                "SMTP en ejecución (laravel.Mail.Smtp); Mail.Memory en pruebas",
+                "SMTP at runtime (laravel.Mail.Smtp); Mail.Memory in tests"),
+        ))
+        rows.push(("MAIL_HOST", settings.mail_host.clone()))
+        rows.push(("MAIL_PORT", "${settings.mail_port}"))
+        rows.push(("MAIL_ENCRYPTION", settings.mail_encryption.clone()))
+        rows.push(("MAIL_FROM_ADDRESS", demo_effective_from(settings)))
+        let username: str = if settings.mail_username.len() > 0 {
+            settings.mail_username.clone()
+        } else {
+            demo_tr(spanish, "(sin definir)", "(not set)")
+        }
+        rows.push(("MAIL_USERNAME", username))
+        let password: str = if settings.mail_password.len() > 0 {
+            demo_tr(spanish, "(definida)", "(set)")
+        } else {
+            demo_tr(spanish, "(sin definir)", "(not set)")
+        }
+        rows.push(("MAIL_PASSWORD", password))
+        rows.push(("MAIL_HELO_DOMAIN", settings.mail_helo_domain.clone()))
+        rows.push(("MAIL_TIMEOUT_MS", "${settings.mail_timeout_ms}"))
+    }
+    if kind == DEMO_EVENT || kind == DEMO_QUEUED_MAIL || kind == DEMO_NOTIFICATION {
+        rows.push((
+            demo_tr(spanish, "Cola", "Queue"),
+            "DatabaseQueue (queue_jobs, migration 900003)",
+        ))
+        rows.push((
+            demo_tr(spanish, "Reintentos", "Retries"),
+            "max_attempts=3, backoff_ms=1000",
+        ))
+        rows.push((
+            demo_tr(spanish, "Trabajador", "Worker"),
+            demo_tr(spanish,
+                "Drenado en línea tras despachar en esta demo; en producción usa work_loop",
+                "Drained inline after dispatch in this demo; production uses work_loop"),
+        ))
+    }
+    if kind == DEMO_EVENT {
+        rows.push((
+            demo_tr(spanish, "Despachador", "Dispatcher"),
+            "laravel.EventDispatcher (synchronous listener chain)",
+        ))
+        rows.push((
+            demo_tr(spanish, "Oyentes", "Listeners"),
+            "demo_event_prefix -> demo_event_tag",
+        ))
+    }
+    if kind == DEMO_NOTIFICATION {
+        rows.push((
+            demo_tr(spanish, "Canales", "Channels"),
+            demo_tr(spanish,
+                "Bandeja de base de datos (notifications) + correo con la capa configurada",
+                "Database inbox (notifications table) + mail through the configured mail layer"),
+        ))
+        rows.push((
+            demo_tr(spanish, "Usuario de bandeja", "Inbox user"),
+            demo_tr(spanish,
+                "Id del usuario autenticado, o 0 para invitados",
+                "Signed-in user id, or 0 for guests"),
+        ))
+    }
+    rows.push((
+        "Log",
+        demo_tr(spanish,
+            "storage/logs/laravel.log (líneas JSON; copiadas a stderr; Log.Memory en pruebas)",
+            "storage/logs/laravel.log (JSON lines; mirrored to stderr; Log.Memory in tests)"),
+    ))
+    rows
+}
+
+fn demo_config_html(rows: Vec<(str, str)>) -> str {
+    let html: str = "<dl class=\"mt-4 text-sm\">"
+    for (label, value) in rows {
+        html.push("<div class=\"flex flex-wrap justify-between gap-2 border-b border-slate-100 py-2 dark:border-slate-800\"><dt class=\"font-medium text-slate-500 dark:text-slate-400\">")
+        html.push(laravel.escape_html(label))
+        html.push("</dt><dd class=\"font-mono text-slate-800 dark:text-slate-200\">")
+        html.push(laravel.escape_html(value))
+        html.push("</dd></div>")
+    }
+    html.push("</dl>")
+    html
+}
+
+fn demo_nav_html(current: str, spanish: bool) -> str {
+    let html: str = "<nav class=\"flex flex-wrap gap-2 text-sm\">"
+    let items: Vec<(str, str, str)> = [
+        (DEMO_MAIL.clone(), demo_tr(spanish, "Enviar correo", "Send email"), if spanish { "/docs/es/demo/mail" } else { "/docs/demo/mail" }),
+        (DEMO_EVENT.clone(), demo_tr(spanish, "Encolar evento", "Queue event"), if spanish { "/docs/es/demo/event" } else { "/docs/demo/event" }),
+        (DEMO_QUEUED_MAIL.clone(), demo_tr(spanish, "Encolar correo", "Queue email"), if spanish { "/docs/es/demo/queued-mail" } else { "/docs/demo/queued-mail" }),
+        (DEMO_NOTIFICATION.clone(), demo_tr(spanish, "Encolar notificación", "Queue notification"), if spanish { "/docs/es/demo/notification" } else { "/docs/demo/notification" }),
+    ]
+    for (nav_kind, label, href) in items {
+        if nav_kind == current {
+            html.push("<a class=\"rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 font-medium text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300\" href=\"$href\">")
+        } else {
+            html.push("<a class=\"rounded-lg border border-slate-200 px-3 py-1.5 text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800\" href=\"$href\">")
+        }
+        html.push(laravel.escape_html(label))
+        html.push("</a>")
+    }
+    html.push("</nav>")
+    html
+}
+
+fn demo_input(label: str, name: str, input_type: str, value: str, required: bool) -> str {
+    let out: str = "<label class=\"block text-sm font-medium\">"
+    out.push(laravel.escape_html(label))
+    out.push("<input class=\"mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950\" type=\"$input_type\" name=\"$name\" value=\"")
+    out.push(laravel.escape_html(value))
+    out.push("\"")
+    if required { out.push(" required") }
+    out.push("></label>")
+    out
+}
+
+fn demo_textarea(label: str, name: str, value: str, required: bool) -> str {
+    let out: str = "<label class=\"block text-sm font-medium\">"
+    out.push(laravel.escape_html(label))
+    out.push("<textarea class=\"mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950\" name=\"$name\" rows=\"4\"")
+    if required { out.push(" required") }
+    out.push(">")
+    out.push(laravel.escape_html(value))
+    out.push("</textarea></label>")
+    out
+}
+
+fn demo_mail_fields(spanish: bool, subject_default: str, body_default: str) -> str {
+    let html: str = ""
+    html.push(demo_input(demo_tr(spanish, "Destinatario", "Recipient"), "to", "email", "ada@example.test", true))
+    html.push(demo_input(demo_tr(spanish, "Asunto", "Subject"), "subject", "text", subject_default, true))
+    html.push(demo_textarea(demo_tr(spanish, "Mensaje", "Message"), "message", body_default, true))
+    html
+}
+
+fn demo_fields_html(kind: str, spanish: bool) -> str {
+    if kind == DEMO_MAIL {
+        return demo_mail_fields(spanish, "Hello from the docs demo", "This email was sent by the Laravel Bloodline docs demo.")
+    }
+    if kind == DEMO_QUEUED_MAIL {
+        return demo_mail_fields(spanish, "Queued demo email", "This email was queued and then sent by the Laravel Bloodline docs demo.")
+    }
+    if kind == DEMO_EVENT {
+        let html: str = ""
+        html.push(demo_input(demo_tr(spanish, "Nombre del evento", "Event name"), "event_name", "text", "DocsDemo.Triggered", true))
+        html.push(demo_textarea(demo_tr(spanish, "Payload (texto)", "Payload (text)"), "payload", "{\"source\":\"docs-demo\"}", true))
+        return html
+    }
+    let html: str = ""
+    html.push(demo_input(demo_tr(spanish, "Destinatario del correo", "Mail recipient"), "recipient", "email", "ada@example.test", true))
+    html.push(demo_input(demo_tr(spanish, "Título", "Title"), "title", "text", "Docs demo notification", true))
+    html.push(demo_textarea(demo_tr(spanish, "Cuerpo", "Body"), "body", "A queued notification from the Laravel Bloodline docs demo.", true))
+    html.push(demo_input(demo_tr(spanish, "Nivel (info, success, warning, error)", "Level (info, success, warning, error)"), "level", "text", "info", true))
+    html.push(demo_input(demo_tr(spanish, "URL de acción (opcional)", "Action URL (optional)"), "action_url", "text", "/", false))
+    html.push(demo_input(demo_tr(spanish, "Texto de acción (opcional)", "Action text (optional)"), "action_text", "text", "Open app", false))
+    html
+}
+
+fn demo_button_label(kind: str, spanish: bool) -> str {
+    if kind == DEMO_MAIL {
+        demo_tr(spanish, "Enviar correo", "Send email")
+    } else if kind == DEMO_EVENT {
+        demo_tr(spanish, "Encolar evento", "Queue event")
+    } else if kind == DEMO_QUEUED_MAIL {
+        demo_tr(spanish, "Encolar correo", "Queue email")
+    } else {
+        demo_tr(spanish, "Encolar notificación", "Queue notification")
+    }
+}
+
+fn demo_action_heading(spanish: bool) -> str {
+    demo_tr(spanish, "Acción", "Action")
+}
+
+fn demo_page_template() -> str {
+    r#"<section class="space-y-6">
+  <div class="flex flex-wrap items-center justify-between gap-3 text-sm">
+    <a class="font-medium text-indigo-600 hover:underline dark:text-indigo-400" href="/">{{ home_label }}</a>
+    <div class="flex items-center gap-4">
+      <a class="font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200" href="{{ index_href }}">{{ index_label }}</a>
+      <a class="font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200" href="{{ lang_href }}">{{ lang_label }}</a>
+    </div>
+  </div>
+  <div>
+    <h1 class="text-3xl font-black tracking-tight text-slate-900 dark:text-white">{{ heading }}</h1>
+    <p class="mt-2 leading-relaxed text-slate-600 dark:text-slate-300">{{ intro }}</p>
+  </div>
+  {{{ nav_html }}}
+  <section class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <h2 class="text-lg font-bold text-slate-900 dark:text-white">{{ config_heading }}</h2>
+    <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">{{ config_note }}</p>
+    {{{ config_html }}}
+  </section>
+  <section class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <h2 class="text-lg font-bold text-slate-900 dark:text-white">{{ action_heading }}</h2>
+    <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">{{ action_note }}</p>
+    <form method="post" action="{{ action_url }}" class="mt-6 space-y-4">
+      <input type="hidden" name="_token" value="{{ csrf_token }}">
+      {{{ fields_html }}}
+      <button class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white" type="submit">{{ button_label }}</button>
+    </form>
+  </section>
+  <p class="text-sm text-slate-500 dark:text-slate-400">{{ log_note }}</p>
+</section>"#
+}
+
+fn demo_page_content(settings: laravel.AppSettings, kind: str, spanish: bool, csrf: str) -> str {
+    let action_url: str = if spanish {
+        "/docs/es/demo/$kind"
+    } else {
+        "/docs/demo/$kind"
+    }
+    let index_href: str = if spanish { "/docs/es/README.md" } else { "/docs/README.md" }
+    let lang_href: str = if spanish { "/docs/demo/$kind" } else { "/docs/es/demo/$kind" }
+    let rows: Vec<(str, str)> = demo_config_rows(settings, kind, spanish)
+    let config_html: str = demo_config_html(rows)
+    let data: laravel.Input = laravel.Input.from_pairs([
+        ("home_label", demo_tr(spanish, "← Volver al inicio", "← Back to home")),
+        ("index_href", index_href),
+        ("index_label", demo_tr(spanish, "Índice de docs", "Docs index")),
+        ("lang_href", lang_href),
+        ("lang_label", demo_tr(spanish, "English", "Español")),
+        ("heading", demo_page_title(kind, spanish)),
+        ("intro", demo_page_intro(kind, spanish)),
+        ("nav_html", demo_nav_html(kind, spanish)),
+        ("config_heading", demo_tr(spanish, "Configuración", "Configuration")),
+        ("config_note", demo_tr(spanish, "Valores efectivos que usa esta demo. Los secretos se muestran solo como definidos o sin definir.", "Effective values used by this demo. Secrets are shown only as set or not set.")),
+        ("config_html", config_html),
+        ("action_heading", demo_action_heading(spanish)),
+        ("action_note", demo_tr(spanish, "El formulario está protegido con CSRF y redirige de vuelta con un mensaje flash.", "The form is CSRF-protected and redirects back with a flash message.")),
+        ("action_url", action_url),
+        ("csrf_token", csrf.clone()),
+        ("fields_html", demo_fields_html(kind, spanish)),
+        ("button_label", demo_button_label(kind, spanish)),
+        ("log_note", demo_log_note(spanish)),
+    ])
+    laravel.View.render(demo_page_template(), data)
+}
+
+fn demo_flash_redirect(req: laravel.Request, location: str, message: str) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let now: u64 = now_ms()
+    let session: laravel.Session = start_session(req, now)?
+    session.flash("flash", message)
+    let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
+    laravel.Response.see_other(location).with_cookie(cookie)
+}
+
+fn demo_try_mail(message: laravel.MailMessage) -> str needs { laravel.Mail } {
+    let outcome: Result<(), laravel.SmtpError> = try {
+        laravel.Mail.try_send(message)?
+        .Ok(())
+    } catch { err => .Err(err) }
+    match outcome {
+        .Ok(_) => "sent",
+        .Err(err) => "failed: ${laravel.SmtpError.describe(err)}",
+    }
+}
+
+fn demo_handle_mail(req: laravel.Request, settings: laravel.AppSettings, spanish: bool) -> str needs { laravel.Mail, laravel.Log } {
+    let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
+        ("to", "required|email|max:190"),
+        ("subject", "required|string|max:200"),
+        ("message", "required|string|max:2000"),
+    ])
+    if result.failed() {
+        laravel.Log.info("demo mail: rejected invalid form input")
+        return demo_tr(spanish, "Revisa el destinatario, el asunto y el mensaje.", "Please check the recipient, subject, and message.")
+    }
+    let to: str = result.string("to") ?? ""
+    let subject: str = result.string("subject") ?? ""
+    let body: str = result.string("message") ?? ""
+    let from: str = demo_effective_from(settings)
+    let message: laravel.MailMessage = laravel.MailMessage.new(from, to, subject).text(body)
+    let delivery: str = demo_try_mail(message)
+    laravel.Log.info("demo mail: email to $to subject \"$subject\" via ${settings.mail_host}:${settings.mail_port} result=$delivery")
+    if delivery == "sent" {
+        demo_tr(spanish,
+            "Correo enviado a $to (capa SMTP ${settings.mail_host}:${settings.mail_port}). Revisa el log.",
+            "Email sent to $to (SMTP layer ${settings.mail_host}:${settings.mail_port}). Check the log.")
+    } else {
+        demo_tr(spanish,
+            "No se pudo entregar el correo a $to ($delivery). El intento quedó en el log.",
+            "Email delivery to $to failed ($delivery). The attempt was logged.")
+    }
+}
+
+fn demo_handle_event(req: laravel.Request, spanish: bool) -> str needs { sql.Db, std.sys.Clock, laravel.Log } fails { sql.Error } {
+    let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
+        ("event_name", "required|string|min:2|max:120"),
+        ("payload", "required|string|max:2000"),
+    ])
+    if result.failed() {
+        laravel.Log.info("demo event: rejected invalid form input")
+        return demo_tr(spanish, "Revisa el nombre del evento y el payload.", "Please check the event name and payload.")
+    }
+    let name: str = result.string("event_name") ?? ""
+    let payload: str = result.string("payload") ?? ""
+    let now: u64 = now_ms()
+    let queue: laravel.DatabaseQueue<DemoEventJob> = laravel.DatabaseQueue.new(demo_discard_event)?
+    queue.set_max_attempts(3)
+    queue.set_backoff_ms(1_000)
+    let job_id: i64 = queue.dispatch(DemoEventJob { name: name.clone(), payload: payload.clone() }, now)?
+    laravel.Log.info("demo event: queued event $name (job #$job_id) on DatabaseQueue")
+    let report: laravel.WorkReport = queue.work(now)?
+    let dispatcher: laravel.EventDispatcher = laravel.EventDispatcher.new()
+    dispatcher.listen(name, demo_event_prefix)
+    dispatcher.listen(name, demo_event_tag)
+    let line: str = dispatcher.dispatch(name, payload)
+    laravel.Log.info("demo event: dispatched event $name -> $line (queue processed=${report.processed} succeeded=${report.succeeded})")
+    demo_tr(spanish,
+        "Evento $name encolado (job #$job_id), drenado y despachado. Revisa el log.",
+        "Event $name queued (job #$job_id), drained, and dispatched. Check the log.")
+}
+
+fn demo_handle_queued_mail(req: laravel.Request, settings: laravel.AppSettings, spanish: bool) -> str needs { sql.Db, std.sys.Clock, laravel.Mail, laravel.Log } fails { sql.Error } {
+    let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
+        ("to", "required|email|max:190"),
+        ("subject", "required|string|max:200"),
+        ("message", "required|string|max:2000"),
+    ])
+    if result.failed() {
+        laravel.Log.info("demo queued-mail: rejected invalid form input")
+        return demo_tr(spanish, "Revisa el destinatario, el asunto y el mensaje.", "Please check the recipient, subject, and message.")
+    }
+    let to: str = result.string("to") ?? ""
+    let subject: str = result.string("subject") ?? ""
+    let body: str = result.string("message") ?? ""
+    let from: str = demo_effective_from(settings)
+    let now: u64 = now_ms()
+    let queue: laravel.DatabaseQueue<DemoMailJob> = laravel.DatabaseQueue.new(demo_discard_mail)?
+    queue.set_max_attempts(3)
+    queue.set_backoff_ms(1_000)
+    let job_id: i64 = queue.dispatch(DemoMailJob { from: from.clone(), to: to.clone(), subject: subject.clone(), body: body.clone() }, now)?
+    laravel.Log.info("demo queued-mail: queued email to $to (job #$job_id) on DatabaseQueue")
+    let report: laravel.WorkReport = queue.work(now)?
+    let message: laravel.MailMessage = laravel.MailMessage.new(from, to, subject).text(body)
+    let delivery: str = demo_try_mail(message)
+    laravel.Log.info("demo queued-mail: processed job #$job_id, email to $to result=$delivery (queue processed=${report.processed} succeeded=${report.succeeded})")
+    if delivery == "sent" {
+        demo_tr(spanish,
+            "Correo a $to encolado (job #$job_id) y enviado. Revisa el log.",
+            "Email to $to queued (job #$job_id) and sent. Check the log.")
+    } else {
+        demo_tr(spanish,
+            "Correo a $to encolado (job #$job_id); la entrega falló ($delivery). El intento quedó en el log.",
+            "Email to $to queued (job #$job_id); delivery failed ($delivery). The attempt was logged.")
+    }
+}
+
+fn demo_handle_notification(req: laravel.Request, settings: laravel.AppSettings, spanish: bool) -> str needs { sql.Db, laravel.Sessions, std.sys.Clock, laravel.Mail, laravel.Log } fails { sql.Error } {
+    let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
+        ("recipient", "required|email|max:190"),
+        ("title", "required|string|max:200"),
+        ("body", "required|string|max:2000"),
+        ("level", "required|in:info,success,warning,error"),
+        ("action_url", "nullable|string|max:190"),
+        ("action_text", "nullable|string|max:120"),
+    ])
+    if result.failed() {
+        laravel.Log.info("demo notification: rejected invalid form input")
+        return demo_tr(spanish, "Revisa los campos de la notificación.", "Please check the notification fields.")
+    }
+    let recipient: str = result.string("recipient") ?? ""
+    let title: str = result.string("title") ?? ""
+    let body: str = result.string("body") ?? ""
+    let level: str = result.string("level") ?? ""
+    let action_url: str = result.string("action_url") ?? ""
+    let action_text: str = result.string("action_text") ?? ""
+    let now: u64 = now_ms()
+    let session: laravel.Session = start_session(req, now)?
+    let user_id: i64 = match laravel.Auth.id(session) {
+        .Some(id) => id.to_i64(),
+        .None => 0,
+    }
+    let queue: laravel.DatabaseQueue<DemoNotificationJob> = laravel.DatabaseQueue.new(demo_discard_notification)?
+    queue.set_max_attempts(3)
+    queue.set_backoff_ms(1_000)
+    let job: DemoNotificationJob = DemoNotificationJob {
+        user_id,
+        from: demo_effective_from(settings),
+        recipient: recipient.clone(),
+        title: title.clone(),
+        body: body.clone(),
+        level: level.clone(),
+        action_url: action_url.clone(),
+        action_text: action_text.clone(),
+    }
+    let job_id: i64 = queue.dispatch(job, now)?
+    laravel.Log.info("demo notification: queued notification \"$title\" for user #$user_id (job #$job_id) on DatabaseQueue")
+    let report: laravel.WorkReport = queue.work(now)?
+    let mut_notification: laravel.Notification = laravel.Notification.new(title, body).with_level(level)
+    if action_url.len() > 0 {
+        mut_notification = mut_notification.with_action(action_url, action_text)
+    }
+    let stored_id: i64 = laravel.Notifications.push(user_id, mut_notification, now)?
+    let message: laravel.MailMessage = mut_notification.to_mail(demo_effective_from(settings), recipient)
+    let delivery: str = demo_try_mail(message)
+    laravel.Log.info("demo notification: processed job #$job_id inbox=#$stored_id mail to $recipient result=$delivery (queue processed=${report.processed} succeeded=${report.succeeded})")
+    if delivery == "sent" {
+        demo_tr(spanish,
+            "Notificación \"$title\" encolada (job #$job_id), guardada en la bandeja (#$stored_id) y enviada a $recipient. Revisa el log.",
+            "Notification \"$title\" queued (job #$job_id), stored in the inbox (#$stored_id), and mailed to $recipient. Check the log.")
+    } else {
+        demo_tr(spanish,
+            "Notificación \"$title\" encolada (job #$job_id) y guardada en la bandeja (#$stored_id); el correo falló ($delivery). El intento quedó en el log.",
+            "Notification \"$title\" queued (job #$job_id) and stored in the inbox (#$stored_id); mail failed ($delivery). The attempt was logged.")
+    }
+}
+
+pub fn demo_dispatch(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, laravel.Mail, laravel.Log, std.sys.Clock } fails { sql.Error } {
+    if !laravel.docs_enabled(settings.app_env) {
+        return laravel.Response.html(404, "<div class=\"rounded-2xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900\"><h1 class=\"text-2xl font-bold\">Demo page not found</h1></div>")
+    }
+    let kind: str = req.param("kind") ?? ""
+    if !demo_valid_kind(kind) {
+        return laravel.Response.html(404, "<div class=\"rounded-2xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900\"><h1 class=\"text-2xl font-bold\">Demo page not found</h1></div>")
+    }
+    let spanish: bool = req.path.starts_with("/docs/es/")
+    if req.method is .Post {
+        let message: str = if kind == DEMO_MAIL {
+            demo_handle_mail(req, settings, spanish)
+        } else if kind == DEMO_EVENT {
+            demo_handle_event(req, spanish)?
+        } else if kind == DEMO_QUEUED_MAIL {
+            demo_handle_queued_mail(req, settings, spanish)?
+        } else {
+            demo_handle_notification(req, settings, spanish)?
+        }
+        let location: str = if spanish { "/docs/es/demo/$kind" } else { "/docs/demo/$kind" }
+        return demo_flash_redirect(req, location, message)?
+    }
+    let ctx: WebContext = begin_web(req, settings)?
+    let content: str = demo_page_content(settings, kind, spanish, ctx.csrf)
+    let shell: laravel.ShellPage = laravel.ShellPage {
+        title: demo_page_title(kind, spanish),
+        content,
+        flash: ctx.flash,
+        csrf: ctx.csrf,
+    }
+    let page: str = laravel.render_shell(settings, shell)
+    laravel.Response.html(200, page).with_cookie(ctx.cookie)
+}

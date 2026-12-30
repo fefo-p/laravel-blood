@@ -45,6 +45,10 @@ pub fn register_web_routes(mut application: laravel.Application<()>, settings: A
             web.name("docs.es")
             web.get_action("/docs/es/{file}", app.ACTION_DOCS)
             web.name("docs.es.page")
+            web.any_action("/docs/demo/{kind}", app.ACTION_DEMO)
+            web.name("docs.demo.page")
+            web.any_action("/docs/es/demo/{kind}", app.ACTION_DEMO)
+            web.name("docs.es.demo.page")
         }
     })
 }

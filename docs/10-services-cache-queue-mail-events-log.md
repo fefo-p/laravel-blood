@@ -167,4 +167,6 @@ Steps to add a cached page or API:
 4. Add the service(s) to the controller `needs`, to `AppActions`'s `needs`, and to every `provide` block (production and tests).
 5. Test cache hits/misses and invalidation by checking outputs before/after writes.
 
+The starter also ships interactive demo pages that exercise these services end to end and display their effective configuration: [mail](/docs/demo/mail), [queued event](/docs/demo/event), [queued email](/docs/demo/queued-mail), and [queued notification](/docs/demo/notification); see [Chapter 17](17-demo-playground.md).
+
 Next: [Chapter 11 — Testing](11-testing.md).
