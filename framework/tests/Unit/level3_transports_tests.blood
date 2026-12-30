@@ -11,6 +11,7 @@ priv fn transport_job_handler(job: TransportJob, _attempt: u64) -> JobResult {
 }
 
 test "smtp helpers render envelopes, dot-stuffing, auth, and replies" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
     let message: MailMessage = MailMessage.new("App <app@example.test>", "Ada <ada@example.test>", "Hello")
         .text("Line one\n.starts with dot\nLast")
         .cc("grace@example.test")
@@ -18,6 +19,9 @@ test "smtp helpers render envelopes, dot-stuffing, auth, and replies" {
     let envelope: SmtpEnvelope = smtp_envelope(message, "fallback@example.test")
     assert envelope.from == "app@example.test"
     assert envelope.recipients == ["ada@example.test", "grace@example.test", "hidden@example.test"]
+    assert envelope.data.contains("Date: Thu, 01 Jan 1970 00:00:00 +0000\r\n")
+    assert envelope.data.contains("Message-ID: <")
+    assert envelope.data.contains("@example.test>\r\n")
     assert envelope.data.contains("\r\n..starts with dot\r\n")
     assert envelope.data.ends_with("\r\n")
     assert !envelope.data.contains("hidden@example.test")
@@ -51,6 +55,7 @@ test "smtp helpers render envelopes, dot-stuffing, auth, and replies" {
     assert config.from == "app@example.test"
     assert SmtpConfig.new("mail", 465).with_credentials("u", "p").with_encryption(.Tls).port == 465
     assert SmtpError.Protocol { code: 550, message: "denied" }.describe().contains("550")
+    }
 }
 
 test "RESP encoding and decoding round-trip values and nested arrays" {

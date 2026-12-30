@@ -638,7 +638,7 @@ pub layer Mail.Memory: Mail {
 
 /// Log-backed mail transport: sends messages by writing their rendered RFC 5322 text through
 /// `Log.info`; useful for local/staging environments without an SMTP server. Keeps no outbox.
-pub layer Mail.Log: Mail needs { Log } {
+pub layer Mail.Log: Mail needs { Log, std.sys.Clock, std.sys.Random } {
     fn send(message: MailMessage) {
         Log.info(message.render())
     }

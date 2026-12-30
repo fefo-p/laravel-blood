@@ -12,6 +12,10 @@ pub struct MailMessage {
     pub subject: str,
     pub text_body: Option<str>,
     pub html_body: Option<str>,
+    /// Optional RFC 5322 `Date` header override; generated from UTC wall clock when `None`.
+    pub date: Option<str> = .None,
+    /// Optional RFC 5322 `Message-ID` header override; generated uniquely when `None`.
+    pub message_id: Option<str> = .None,
 }
 
 /// Starts a plain-text-ready message from `from` to `to` with `subject`.
@@ -25,6 +29,8 @@ pub fn MailMessage.new(from: str, to: str, subject: str) -> MailMessage {
         subject: subject.clone(),
         text_body: .None,
         html_body: .None,
+        date: .None,
+        message_id: .None,
     }
 }
 
@@ -58,9 +64,75 @@ pub fn MailMessage.reply_to(move m: MailMessage, address: str) -> MailMessage {
     m
 }
 
-/// Renders the message with sanitized headers and a `text/plain`, `text/html`, or
-/// `multipart/alternative` body.
-pub fn MailMessage.render(m: MailMessage) -> str {
+/// Sets an explicit RFC 5322 `Date` header for the message.
+pub fn MailMessage.with_date(move m: MailMessage, date: str) -> MailMessage {
+    m.date = .Some(date.clone())
+    m
+}
+
+/// Sets an explicit RFC 5322 `Message-ID` header for the message.
+pub fn MailMessage.with_message_id(move m: MailMessage, message_id: str) -> MailMessage {
+    m.message_id = .Some(message_id.clone())
+    m
+}
+
+priv fn rfc5322_date(ts: std.time.Timestamp) -> str {
+    let dt: std.time.DateTime = std.time.utc(ts)
+    std.time.format_civil(dt, "%a, %d %b %Y %H:%M:%S +0000")
+}
+
+priv fn message_id_domain(from: str) -> str {
+    let raw: str = from.trim().clone()
+    let lt: u64 = raw.find("<") ?? raw.len()
+    let start: u64 = if lt < raw.len() { lt + 1 } else { 0 }
+    let gt: u64 = raw.find(">") ?? raw.len()
+    let end: u64 = if gt < raw.len() && gt > start { gt } else { raw.len() }
+    let address: str = if end > start { raw[start..end].trim().clone() } else { raw.clone() }
+    let at: u64 = address.len()
+    let found: bool = false
+    for i in 0..address.len() {
+        if address.byte(i) == '@' {
+            at = i
+            found = true
+        }
+    }
+    if !found || at + 1 >= address.len() { return "localhost" }
+    let candidate: str = address[at + 1..].trim().clone()
+    if candidate.len() == 0 || candidate.contains("..") || candidate.starts_with(".") || candidate.ends_with(".") {
+        return "localhost"
+    }
+    let candidate_bytes: [u8] = candidate
+    for b in candidate_bytes {
+        let ok: bool = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.'
+        if !ok { return "localhost" }
+    }
+    std.text.ascii_lower_str(candidate)
+}
+
+priv fn generated_message_id(m: MailMessage) -> str needs { std.sys.Random } {
+    let random_bytes: Vec<u8> = try {
+        std.sys.Random.bytes(16)?
+    } catch { std.os.Errno { .. } => Vec.new<u8>() }
+    let material: str = std.enc.hex_str(random_bytes.view_of())
+    material.push("|")
+    material.push(m.from)
+    material.push("|")
+    material.push(join_addresses(m.to))
+    material.push("|")
+    material.push(m.subject)
+    material.push("|")
+    material.push(m.text_body ?? "")
+    material.push("|")
+    material.push(m.html_body ?? "")
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(material))
+    let token: str = std.enc.hex_str(digest[..24])
+    let domain: str = message_id_domain(m.from)
+    "<$token@$domain>"
+}
+
+/// Renders the message with sanitized headers (including RFC 5322 `Date` and `Message-ID`) and a
+/// `text/plain`, `text/html`, or `multipart/alternative` body.
+pub fn MailMessage.render(m: MailMessage) -> str needs { std.sys.Clock, std.sys.Random } {
     let out: str = ""
     push_header(mut out, "From", m.from)
     push_header(mut out, "To", join_addresses(m.to))
@@ -71,6 +143,16 @@ pub fn MailMessage.render(m: MailMessage) -> str {
         push_header(mut out, "Reply-To", address)
     }
     push_header(mut out, "Subject", m.subject)
+    let date: str = match m.date {
+        .Some(value) => value,
+        .None => rfc5322_date(std.sys.Clock.wall()),
+    }
+    push_header(mut out, "Date", date)
+    let message_id: str = match m.message_id {
+        .Some(value) => value,
+        .None => generated_message_id(m),
+    }
+    push_header(mut out, "Message-ID", message_id)
     let has_text: bool = m.text_body is .Some(_)
     let has_html: bool = m.html_body is .Some(_)
     if has_text && has_html {

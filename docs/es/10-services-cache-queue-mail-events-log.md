@@ -76,7 +76,7 @@ pub fn notify_task(task: Task, recipient: str) -> () needs { laravel.Mail } {
 }
 ```
 
-`MailMessage` admite `.text(body)`, `.html(body)` (ambos generan `multipart/alternative`), `.cc`, `.bcc` y `.reply_to`. Los valores de las cabeceras se sanean contra inyección por CR/LF. `send`, `len`, `is_empty`, `messages`, `last` y `clear` son operaciones del servicio.
+`MailMessage` admite `.text(body)`, `.html(body)` (ambos generan `multipart/alternative`), `.cc`, `.bcc`, `.reply_to` y overrides opcionales de cabeceras `.with_date` / `.with_message_id`. `render()` genera una cabecera `Date` UTC RFC 5322 y un `Message-ID` único `<random@from-domain>` cuando no se proporcionan. Los valores de las cabeceras se sanean contra inyección por CR/LF. `send`, `len`, `is_empty`, `messages`, `last` y `clear` son operaciones del servicio.
 
 Capas: `Mail.Memory` mantiene una bandeja de salida en memoria para las pruebas (`Mail.len()`, `Mail.last()`, `Mail.messages()`); `Mail.Log` renderiza cada mensaje mediante `Log.info` y no mantiene bandeja de salida; `Mail.Smtp(SmtpConfig)` entrega por SMTP real con TLS/STARTTLS, autenticación y `Mail.try_send` para propagar `SmtpError` (Capítulo 15).
 

@@ -76,7 +76,7 @@ pub fn notify_task(task: Task, recipient: str) -> () needs { laravel.Mail } {
 }
 ```
 
-`MailMessage` supports `.text(body)`, `.html(body)` (both render `multipart/alternative`), `.cc`, `.bcc`, `.reply_to`. Header values are sanitized against CR/LF injection. `send`, `len`, `is_empty`, `messages`, `last`, `clear` are service operations.
+`MailMessage` supports `.text(body)`, `.html(body)` (both render `multipart/alternative`), `.cc`, `.bcc`, `.reply_to`, and optional `.with_date` / `.with_message_id` header overrides. `render()` generates an RFC 5322 UTC `Date` and a unique `<random@from-domain>` `Message-ID` when not supplied. Header values are sanitized against CR/LF injection. `send`, `len`, `is_empty`, `messages`, `last`, `clear` are service operations.
 
 Layers: `Mail.Memory` keeps an in-memory outbox for tests (`Mail.len()`, `Mail.last()`, `Mail.messages()`); `Mail.Log` renders each message through `Log.info` and keeps no outbox; `Mail.Smtp(SmtpConfig)` delivers over real SMTP with TLS/STARTTLS, authentication, and `Mail.try_send` for propagating `SmtpError` (Chapter 15).
 

@@ -186,7 +186,7 @@ pub struct SmtpEnvelope {
 
 /// Builds the SMTP envelope (sender, To/Cc/Bcc recipients, and dot-stuffed DATA payload) for
 /// `message`, using `fallback_from` when the message has no sender.
-pub fn smtp_envelope(message: MailMessage, fallback_from: str) -> SmtpEnvelope {
+pub fn smtp_envelope(message: MailMessage, fallback_from: str) -> SmtpEnvelope needs { std.sys.Clock, std.sys.Random } {
     let from_raw: str = if message.from.trim().len() > 0 { message.from.clone() } else { fallback_from.clone() }
     let from: str = smtp_address(from_raw)
     let recipients: Vec<str> = []
@@ -211,7 +211,7 @@ priv fn add_recipient(mut recipients: Vec<str>, raw: str) {
 
 /// Renders `message` and dot-stuffs every line for the SMTP `DATA` phase, normalizing line
 /// endings to CRLF and always ending with a single CRLF so `\r\n.\r\n` terminates the payload.
-pub fn smtp_data(message: MailMessage) -> str {
+pub fn smtp_data(message: MailMessage) -> str needs { std.sys.Clock, std.sys.Random } {
     let rendered: str = message.render()
     let normalized: str = rendered.replace("\r\n", "\n").replace("\r", "\n")
     let out: str = ""
