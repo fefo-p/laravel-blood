@@ -584,6 +584,10 @@ pub layer CacheStore.Database: CacheStore needs { sql.Db } fails { sql.Error } {
 /// In-memory mail transport shared across requests.
 pub service Mail default Mail.Memory {
     fn send(message: MailMessage)
+    fn try_send(message: MailMessage) -> Result<(), SmtpError> fails { SmtpError } {
+        Mail.send(message)
+        .Ok(())
+    }
     fn len() -> u64
     fn is_empty() -> bool
     fn messages() -> Vec<MailMessage>

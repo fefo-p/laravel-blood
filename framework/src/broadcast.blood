@@ -1,0 +1,446 @@
+/// WebSocket broadcasting: pure RFC 6455 handshake/frame helpers plus an in-process
+/// [[BroadcastHub]]/[[Broadcast]] pub-sub service with per-connection queues. A WebSocket endpoint
+/// upgrades with [[WebSocket.upgrade_response]], calls `Broadcast.subscribe(channel, connection_id)`,
+/// broadcasts with `Broadcast.publish(channel, event, data)`, and drains frames with
+/// `Broadcast.drain(connection_id)` encoded by [[WebSocket.broadcast_frame]].
+namespace laravel
+
+/// One broadcast message queued for subscribers of `channel`.
+@derive(std.Json, Eq, Show)
+pub struct BroadcastMessage {
+    pub channel: str,
+    pub event: str,
+    pub data: str,
+}
+
+/// JSON envelope sent inside a broadcast WebSocket text frame.
+@derive(std.Json, Eq, Show)
+pub struct BroadcastEnvelope {
+    pub channel: str,
+    pub event: str,
+    pub data: str,
+}
+
+/// Builds the wire envelope for `m`.
+pub fn BroadcastMessage.envelope(m: BroadcastMessage) -> BroadcastEnvelope {
+    BroadcastEnvelope { channel: m.channel.clone(), event: m.event.clone(), data: m.data.clone() }
+}
+
+/// In-memory channel hub: subscriptions, per-connection pending queues, and bounded channel
+/// history. Pure and deterministic (wrap in `Shared<Mutex<...>>` through [[Broadcast.Memory]]).
+pub struct BroadcastHub {
+    priv channels: Map<str, Vec<str>>,
+    priv queues: Map<str, Vec<BroadcastMessage>>,
+    priv history: Map<str, Vec<BroadcastMessage>>,
+    pub history_limit: u64 = 100,
+}
+
+/// Creates an empty broadcast hub.
+pub fn BroadcastHub.new() -> BroadcastHub {
+    BroadcastHub {
+        channels: Map.new<str, Vec<str>>(),
+        queues: Map.new<str, Vec<BroadcastMessage>>(),
+        history: Map.new<str, Vec<BroadcastMessage>>(),
+    }
+}
+
+/// Subscribes `connection_id` to `channel`; returns whether it was newly subscribed.
+pub fn BroadcastHub.subscribe(mut hub: BroadcastHub, channel: str, connection_id: str) -> bool {
+    let current: Vec<str> = hub.channels.lookup(channel.clone()) ?? []
+    if current.contains(connection_id.clone()) { return false }
+    current.push(connection_id.clone())
+    hub.channels.insert(channel.clone(), current)
+    true
+}
+
+/// Removes `connection_id` from `channel`; returns whether it was subscribed.
+pub fn BroadcastHub.unsubscribe(mut hub: BroadcastHub, channel: str, connection_id: str) -> bool {
+    let .Some(current) = hub.channels.lookup(channel.clone()) else { return false }
+    let next: Vec<str> = []
+    let removed: bool = false
+    for id in current {
+        if id == connection_id {
+            removed = true
+        } else {
+            next.push(id.clone())
+        }
+    }
+    if removed {
+        if next.len() == 0 {
+            let _ = hub.channels.shift_remove(channel)
+        } else {
+            hub.channels.insert(channel.clone(), next.clone())
+        }
+    }
+    removed
+}
+
+/// Removes `connection_id` from every channel; returns how many subscriptions were removed.
+pub fn BroadcastHub.unsubscribe_all(mut hub: BroadcastHub, connection_id: str) -> u64 {
+    let names: Vec<str> = []
+    for name in hub.channels.keys_view() {
+        names.push(name.clone())
+    }
+    let removed: u64 = 0
+    for name in names {
+        if hub.unsubscribe(name, connection_id) { removed += 1 }
+    }
+    removed
+}
+
+/// Publishes `event`/`data` on `channel`, queuing it for every subscriber and appending it to the
+/// channel history. Returns the number of subscriber queues updated.
+pub fn BroadcastHub.publish(mut hub: BroadcastHub, channel: str, event: str, data: str) -> u64 {
+    let message: BroadcastMessage = BroadcastMessage { channel: channel.clone(), event: event.clone(), data: data.clone() }
+    let delivered: u64 = 0
+    let subscribers: Vec<str> = hub.channels.lookup(channel.clone()) ?? []
+    for connection_id in subscribers {
+        let queue: Vec<BroadcastMessage> = hub.queues.lookup(connection_id.clone()) ?? []
+        queue.push(message.clone())
+        hub.queues.insert(connection_id.clone(), queue)
+        delivered += 1
+    }
+    let log: Vec<BroadcastMessage> = hub.history.lookup(channel.clone()) ?? []
+    log.push(message)
+    if hub.history_limit > 0 && log.len() > hub.history_limit {
+        log = log[log.len() - hub.history_limit..].to_vec()
+    }
+    hub.history.insert(channel.clone(), log.clone())
+    delivered
+}
+
+/// Copies of messages waiting to be sent to `connection_id`.
+pub fn BroadcastHub.pending(hub: BroadcastHub, connection_id: str) -> Vec<BroadcastMessage> {
+    hub.queues.lookup(connection_id) ?? []
+}
+
+/// Removes and returns all messages waiting for `connection_id`.
+pub fn BroadcastHub.drain(mut hub: BroadcastHub, connection_id: str) -> Vec<BroadcastMessage> {
+    let .Some(queue) = hub.queues.lookup(connection_id.clone()) else { return [] }
+    let out: Vec<BroadcastMessage> = queue.clone()
+    hub.queues.insert(connection_id.clone(), Vec.new<BroadcastMessage>())
+    out
+}
+
+/// Connection ids subscribed to `channel`.
+pub fn BroadcastHub.subscribers(hub: BroadcastHub, channel: str) -> Vec<str> {
+    hub.channels.lookup(channel) ?? []
+}
+
+/// Recent messages published on `channel` (most recent last).
+pub fn BroadcastHub.history(hub: BroadcastHub, channel: str) -> Vec<BroadcastMessage> {
+    hub.history.lookup(channel) ?? []
+}
+
+/// Number of subscribers on `channel`.
+pub fn BroadcastHub.subscriber_count(hub: BroadcastHub, channel: str) -> u64 {
+    hub.subscribers(channel).len()
+}
+
+/// Number of channels with at least one subscriber.
+pub fn BroadcastHub.channel_count(hub: BroadcastHub) -> u64 {
+    hub.channels.len()
+}
+
+/// Clears all subscriptions, queues, and history.
+pub fn BroadcastHub.clear(mut hub: BroadcastHub) {
+    hub.channels.clear()
+    hub.queues.clear()
+    hub.history.clear()
+}
+
+/// Broadcast service shared across requests. The default [[Broadcast.Memory]] layer keeps
+/// subscriptions and queues in process memory.
+pub service Broadcast default Broadcast.Memory {
+    fn publish(channel: str, event: str, payload: str) -> u64
+    fn send(channel: str, event: str, payload: str) -> u64 {
+        Broadcast.publish(channel, event, payload)
+    }
+    fn subscribe(channel: str, connection_id: str) -> bool
+    fn unsubscribe(channel: str, connection_id: str) -> bool
+    fn unsubscribe_all(connection_id: str) -> u64
+    fn pending(connection_id: str) -> Vec<BroadcastMessage>
+    fn drain(connection_id: str) -> Vec<BroadcastMessage>
+    fn subscribers(channel: str) -> Vec<str>
+    fn history(channel: str) -> Vec<BroadcastMessage>
+    fn subscriber_count(channel: str) -> u64
+    fn clear()
+    fn handle_client(connection_id: str, text: str) -> bool {
+        let _ = connection_id
+        let _ = text
+        false
+    }
+}
+
+/// In-memory broadcast hub layer behind [[Broadcast]].
+pub layer Broadcast.Memory: Broadcast {
+    let hub: std.sync.Shared<std.sync.Mutex<BroadcastHub>> = std.sync.Shared.new_mutex<BroadcastHub>(BroadcastHub.new())
+
+    fn publish(channel: str, event: str, payload: str) -> u64 {
+        std.sync.Shared.with_mutex<BroadcastHub, u64>(hub, |mut data: BroadcastHub| -> u64 {
+            data.publish(channel.clone(), event.clone(), payload.clone())
+        })
+    }
+
+    fn subscribe(channel: str, connection_id: str) -> bool {
+        std.sync.Shared.with_mutex<BroadcastHub, bool>(hub, |mut data: BroadcastHub| -> bool {
+            data.subscribe(channel.clone(), connection_id.clone())
+        })
+    }
+
+    fn unsubscribe(channel: str, connection_id: str) -> bool {
+        std.sync.Shared.with_mutex<BroadcastHub, bool>(hub, |mut data: BroadcastHub| -> bool {
+            data.unsubscribe(channel.clone(), connection_id.clone())
+        })
+    }
+
+    fn unsubscribe_all(connection_id: str) -> u64 {
+        std.sync.Shared.with_mutex<BroadcastHub, u64>(hub, |mut data: BroadcastHub| -> u64 {
+            data.unsubscribe_all(connection_id.clone())
+        })
+    }
+
+    fn pending(connection_id: str) -> Vec<BroadcastMessage> {
+        std.sync.Shared.with_mutex<BroadcastHub, Vec<BroadcastMessage>>(hub, |mut data: BroadcastHub| -> Vec<BroadcastMessage> {
+            data.pending(connection_id.clone())
+        })
+    }
+
+    fn drain(connection_id: str) -> Vec<BroadcastMessage> {
+        std.sync.Shared.with_mutex<BroadcastHub, Vec<BroadcastMessage>>(hub, |mut data: BroadcastHub| -> Vec<BroadcastMessage> {
+            data.drain(connection_id.clone())
+        })
+    }
+
+    fn subscribers(channel: str) -> Vec<str> {
+        std.sync.Shared.with_mutex<BroadcastHub, Vec<str>>(hub, |mut data: BroadcastHub| -> Vec<str> {
+            data.subscribers(channel.clone())
+        })
+    }
+
+    fn history(channel: str) -> Vec<BroadcastMessage> {
+        std.sync.Shared.with_mutex<BroadcastHub, Vec<BroadcastMessage>>(hub, |mut data: BroadcastHub| -> Vec<BroadcastMessage> {
+            data.history(channel.clone())
+        })
+    }
+
+    fn subscriber_count(channel: str) -> u64 {
+        std.sync.Shared.with_mutex<BroadcastHub, u64>(hub, |mut data: BroadcastHub| -> u64 {
+            data.subscriber_count(channel.clone())
+        })
+    }
+
+    fn clear() {
+        std.sync.Shared.with_mutex<BroadcastHub, ()>(hub, |mut data: BroadcastHub| -> () {
+            data.clear()
+        })
+    }
+
+    fn handle_client(connection_id: str, text: str) -> bool {
+        std.sync.Shared.with_mutex<BroadcastHub, bool>(hub, |mut data: BroadcastHub| -> bool {
+            let command: BroadcastCommand = std.json.decode<BroadcastCommand>(text) catch {
+                std.json.Bad { .. } => return false,
+            }
+            if command.channel.len() == 0 { return false }
+            if command.action == "subscribe" {
+                data.subscribe(command.channel, connection_id.clone())
+                return true
+            }
+            if command.action == "unsubscribe" {
+                data.unsubscribe(command.channel, connection_id.clone())
+                return true
+            }
+            if command.action == "publish" {
+                let _ = data.publish(command.channel, command.event, command.data)
+                return true
+            }
+            false
+        })
+    }
+}
+
+/// JSON command a WebSocket client sends to subscribe, unsubscribe, or publish
+/// (`{"action":"subscribe","channel":"news"}` etc.).
+@derive(std.Json, Eq, Show)
+pub struct BroadcastCommand {
+    pub action: str,
+    pub channel: str,
+    pub event: str = "",
+    pub data: str = "",
+}
+
+/// RFC 6455 helpers and server-side handshake responses.
+@derive(Copy)
+pub struct WebSocket {}
+
+/// Alias for [[WebSocket.is_upgrade]].
+pub fn WebSocket.is_websocket_request(req: Request) -> bool {
+    WebSocket.is_upgrade(req)
+}
+
+/// Alias for [[WebSocket.upgrade_response]].
+pub fn WebSocket.handshake(req: Request) -> Response {
+    WebSocket.upgrade_response(req)
+}
+
+/// Alias for [[WebSocket.text_frame]].
+pub fn WebSocket.encode_text(text: str) -> Vec<u8> {
+    WebSocket.text_frame(text)
+}
+
+/// Alias for [[WebSocket.decode_frame]].
+pub fn WebSocket.decode(data: [u8], max_payload: u64) -> WebSocketDecode {
+    WebSocket.decode_frame(data, max_payload)
+}
+
+/// Whether `req` is a valid HTTP/1.1 WebSocket upgrade (`GET`, `Upgrade: websocket`,
+/// `Connection: Upgrade`, `Sec-WebSocket-Key`, and version `13`).
+pub fn WebSocket.is_upgrade(req: Request) -> bool {
+    if !(req.method is .Get) { return false }
+    let .Some(upgrade) = req.header("Upgrade") else { return false }
+    let .Some(connection) = req.header("Connection") else { return false }
+    let .Some(version) = req.header("Sec-WebSocket-Version") else { return false }
+    let .Some(key) = req.header("Sec-WebSocket-Key") else { return false }
+    if version.trim() != "13" { return false }
+    if !header_token_contains(upgrade, "websocket") { return false }
+    if !header_token_contains(connection, "upgrade") { return false }
+    WebSocket.accept_key(key).len() > 0
+}
+
+priv fn header_token_contains(value: str, token: str) -> bool {
+    for part in value.split(",") {
+        if part.trim().eq_ignore_ascii_case(token) { return true }
+    }
+    false
+}
+
+/// RFC 6455 `Sec-WebSocket-Accept` value for a client key; empty when the key is invalid.
+pub fn WebSocket.accept_key(client_key: str) -> str {
+    http.websocket_accept_key(client_key)
+}
+
+/// Builds the `101 Switching Protocols` response for a valid upgrade request, or `None` when the
+/// request is not a valid WebSocket upgrade.
+pub fn WebSocket.handshake_response(req: Request) -> Option<Response> {
+    if !WebSocket.is_upgrade(req) { return .None }
+    let .Some(key) = req.header("Sec-WebSocket-Key") else { return .None }
+    let accept: str = WebSocket.accept_key(key)
+    if accept.len() == 0 { return .None }
+    .Some(
+        Response.new(101)
+            .with_header("Upgrade", "websocket")
+            .with_header("Connection", "Upgrade")
+            .with_header("Sec-WebSocket-Accept", accept),
+    )
+}
+
+/// Returns the `101` upgrade response for a valid WebSocket request, `426 Upgrade Required` when
+/// the version header is missing/wrong, otherwise `400 Bad Request`.
+pub fn WebSocket.upgrade_response(req: Request) -> Response {
+    match WebSocket.handshake_response(req) {
+        .Some(response) => response,
+        .None => {
+            let .Some(version) = req.header("Sec-WebSocket-Version") else {
+                return Response.text(426, "Upgrade Required\n")
+                    .with_header("Upgrade", "websocket")
+                    .with_header("Connection", "Upgrade")
+            }
+            let _ = version
+            Response.text(400, "Bad WebSocket Request\n")
+        },
+    }
+}
+
+/// Encodes one unmasked server frame with `opcode` and `payload`.
+pub fn WebSocket.encode_frame(opcode: u8, payload: [u8]) -> Vec<u8> {
+    let frame: std.bytes.Bytes = http.ws_encode_frame(true, opcode, payload, .None)
+    std.bytes.Bytes.into_vec(move frame)
+}
+
+/// Encodes one client frame with a masking key.
+pub fn WebSocket.encode_client_frame(opcode: u8, payload: [u8], mask: [u8; 4]) -> Vec<u8> {
+    let frame: std.bytes.Bytes = http.ws_encode_frame(true, opcode, payload, .Some(mask))
+    std.bytes.Bytes.into_vec(move frame)
+}
+
+/// Encodes an unmasked server `TEXT` frame.
+pub fn WebSocket.text_frame(text: str) -> Vec<u8> {
+    WebSocket.encode_frame(0x1u8, std.bytes.of_str(text).view_of())
+}
+
+/// Encodes a masked client `TEXT` frame.
+pub fn WebSocket.client_text_frame(text: str, mask: [u8; 4]) -> Vec<u8> {
+    WebSocket.encode_client_frame(0x1u8, std.bytes.of_str(text).view_of(), mask)
+}
+
+/// Encodes an unmasked server `BINARY` frame.
+pub fn WebSocket.binary_frame(data: [u8]) -> Vec<u8> {
+    WebSocket.encode_frame(0x2u8, data)
+}
+
+/// Encodes a `PING` frame.
+pub fn WebSocket.ping_frame(data: [u8]) -> Vec<u8> {
+    WebSocket.encode_frame(0x9u8, data)
+}
+
+/// Encodes a `PONG` frame.
+pub fn WebSocket.pong_frame(data: [u8]) -> Vec<u8> {
+    WebSocket.encode_frame(0xau8, data)
+}
+
+/// Encodes a `CLOSE` frame with a two-byte status code (0 omits the code) and optional reason.
+pub fn WebSocket.close_frame(code: u16, reason: str) -> Vec<u8> {
+    if code == 0 { return WebSocket.encode_frame(0x8u8, []) }
+    let payload: std.bytes.Bytes = std.bytes.Bytes.with_capacity(2 + reason.len())
+    payload.push_u16_be(code)
+    payload.push_str(reason)
+    WebSocket.encode_frame(0x8u8, payload.view_of())
+}
+
+/// Result of decoding one WebSocket frame.
+@derive(Eq, Show)
+pub enum WebSocketDecode {
+    Incomplete,
+    Frame { opcode: u8, payload: Vec<u8>, consumed: u64, masked: bool },
+    TooLarge { len: u64, max: u64 },
+    Malformed,
+}
+
+/// Decodes one frame from the beginning of `data` (wrapping `pkg/http`'s RFC 6455 decoder).
+pub fn WebSocket.decode_frame(data: [u8], max_payload: u64) -> WebSocketDecode {
+    let decoded: http.WsDecoded = http.ws_decode_frame(data, max_payload)
+    match move decoded {
+        http.WsDecoded.Incomplete => WebSocketDecode.Incomplete,
+        http.WsDecoded.TooLarge { len, max } => WebSocketDecode.TooLarge { len, max },
+        http.WsDecoded.Malformed => WebSocketDecode.Malformed,
+        http.WsDecoded.Frame { frame, consumed } => WebSocketDecode.Frame {
+            opcode: frame.opcode,
+            payload: frame.payload,
+            consumed,
+            masked: frame.masked,
+        },
+    }
+}
+
+/// Encodes a [[BroadcastMessage]] as a server text frame containing JSON
+/// `{"channel":...,"event":...,"data":...}`.
+pub fn WebSocket.broadcast_frame(message: BroadcastMessage) -> Vec<u8> {
+    let envelope: BroadcastEnvelope = BroadcastEnvelope {
+        channel: message.channel.clone(),
+        event: message.event.clone(),
+        data: message.data.clone(),
+    }
+    WebSocket.text_frame(std.json.encode(envelope))
+}
+
+/// Concatenates broadcast frames for every message in `messages` (ready to write on one socket).
+pub fn WebSocket.broadcast_frames(messages: Vec<BroadcastMessage>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for message in messages {
+        let frame: Vec<u8> = WebSocket.broadcast_frame(message)
+        for b in frame {
+            out.push(b)
+        }
+    }
+    out
+}

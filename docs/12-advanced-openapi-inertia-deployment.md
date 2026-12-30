@@ -82,10 +82,12 @@ See [Chapter 13 — Deploy](13-deploy.md) for complete Nginx and Apache configur
 | Layer | Production | Tests |
 | --- | --- | --- |
 | Database | `sql.sqlite.Open`, `laravel.Mysql`, `sql.pg.Pooled` | `sql.sqlite.Memory` |
-| Sessions | `Sessions.Database` | `Sessions.Memory` |
-| Cache | `CacheStore.Database` | `CacheStore.Memory` |
-| Mail | `Mail.Log` (renders via Log) | `Mail.Memory` |
-| Queue | `DatabaseQueue` | in-memory `Queue` or `DatabaseQueue` |
+| Sessions | `Sessions.Database` or `Sessions.Redis` | `Sessions.Memory` |
+| Cache | `CacheStore.Database` or `CacheStore.Redis` | `CacheStore.Memory` |
+| Mail | `Mail.Smtp` (or `Mail.Log`) | `Mail.Memory` |
+| Queue | `DatabaseQueue`, `RedisQueue`, or `SqsQueue` | in-memory `Queue` or `DatabaseQueue` |
+| Storage | `LocalDisk` or `S3Disk` | in-memory `Storage` or `LocalDisk` |
+| Broadcasting | `Broadcast.Memory` + `WebSocket` | `BroadcastHub` / `Broadcast.Memory` |
 | Log | `Log.File("storage/logs/laravel.log")` (JSON lines file + stderr) | `Log.Memory` |
 | Web server | `app.Http` (`http.App`) + `serve_app` | `TestClient` / `http.call` |
 
@@ -111,7 +113,7 @@ Checklist before sharing/hosting:
 - SQLite/PostgreSQL/MySQL supported; MySQL adapter is plain TCP `mysql_native_password` only (no TLS, compression, caching_sha2, prepared statements, >16 MiB packets). PostgreSQL uses Blood's `crypto.Crypto`/`tls.Tls`; the starter provides the unaudited `crypto.Unaudited`/`tls.Unaudited` layers at `main`, and operators can swap in audited layers (or `tls.Disabled` to fail closed) without changing app code.
 - Query builder supports groups/aggregates/upsert, CTEs, EXISTS/IN subqueries, dialect-aware full-text search, and chunked iteration; correlated column-to-column predicates are still expressed with raw SQL.
 - Relationships cover numeric/string keys, pivots with string payloads, morph-many and typed morph-to; no dynamic model classes, so MorphTo targets are passed explicitly.
-- No background daemon for queues: run work explicitly in a loop/command. No SMTP transport (Mail.Memory/Mail.Log only). No Redis/S3/SQS drivers, no file log rotation, `.env.{APP_ENV}` cascade and config validation are available (Chapter 14), and encrypted SQL sessions plus personal API tokens are available (Chapter 15); cached config is not implemented.
+- No background daemon for queues: run work explicitly in a loop/command (`Queue.work_for`, `RedisQueue.work`, `SqsQueue.work`). SMTP, Redis/S3/SQS drivers, and WebSocket broadcasting are available (Chapter 15); file log rotation and cached config are still not implemented, while `.env.{APP_ENV}` cascade and config validation are available (Chapter 14), and encrypted SQL sessions plus personal API tokens are available (Chapter 15).
 - OpenAPI emission is route-table minimal; schemas/request bodies live in `openapi.yaml`. Inertia is a JSON/header helper without a JS adapter.
 - Tailwind CSS is compiled at development time with the CLI and embedded into `compiled.blood`; serving requires no Node, but rebuilding CSS requires Node/npm.
 

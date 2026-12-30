@@ -186,6 +186,72 @@ assert Notifications.mark_read(id, now_ms)?
 
 La tabla `notifications` usa la migración reservada `900006`; `StoredNotification.notification()` reconstruye el valor `Notification`.
 
+## Transporte SMTP real
+
+`SmtpConfig` configura host, puerto, credenciales, remitente y cifrado (`None`, `StartTls` o `Tls` implícito), y `Mail.Smtp` es la capa de correo que habla SMTP de verdad:
+
+```blood
+let smtp: SmtpConfig = SmtpConfig.from_config(config)
+    .with_credentials("user", "secret")
+    .with_encryption(.StartTls)
+    .with_from("app@example.test")
+
+provide {
+    std.sys.Host,
+    crypto.Unaudited,
+    tls.Unaudited,
+    Log.File("storage/logs/laravel.log"),
+    Mail.Smtp(smtp),
+} {
+    // Mail.send(MailMessage.new(...)) entrega por SMTP
+    let outcome: Result<(), SmtpError> = Mail.try_send(message)
+}
+```
+
+`Smtp.send(config, message)` realiza la conversación completa: saludo `220`, `EHLO`, `STARTTLS` o TLS implícito, `AUTH PLAIN`/`LOGIN`, `MAIL FROM`, un `RCPT TO` por destino de To/Cc/Bcc, `DATA` con dot-stuffing y `QUIT`; los fallos se devuelven como `SmtpError`. `Mail.send` sigue siendo infalible por compatibilidad (ignora el fallo); usa `Mail.try_send` para propagarlo. Funciones puras para pruebas: `smtp_envelope`, `smtp_data`, `smtp_parse_reply`, `smtp_parse_capabilities`, `smtp_auth_plain`, `smtp_auth_login_step` y `smtp_address`.
+
+## Drivers Redis, S3 y SQS
+
+**Redis:** `RedisConfig` (host/puerto/usuario/contraseña/base/TLS) y `Redis.command(config, args)` implementan RESP2 sobre TCP o TLS con `AUTH` y `SELECT`; `redis_encode_command`/`redis_decode_reply` codifican y decodifican respuestas (simples, errores, enteros, bulk y arrays) sin red.
+
+```blood
+let redis: RedisConfig = RedisConfig.from_config(config).with_password("default", "secret")
+provide { std.sys.Host, crypto.Unaudited, tls.Unaudited, CacheStore.Redis(redis.clone()), Sessions.Redis(redis.clone()) } { ... }
+let queue: RedisQueue<Job> = RedisQueue.new(redis, "jobs", handle_job)
+```
+
+`CacheStore.Redis` implementa `SET`/`GET`/`DEL`/`INCRBY`/`DBSIZE` y conserva los métodos avanzados (`remember`, bloqueos, etiquetas) del servicio. `Sessions.Redis` guarda sesiones en `laravel_session:<id>` con TTL y cifrado opcional. `RedisQueue<J>` persiste sobres JSON en listas `<prefijo>:jobs`/`:failed` y ofrece `dispatch`, `later`, `dispatch_priority`, `dispatch_unique`, `work`, `pending`, `failed`, `retry_failed` y `clear`.
+
+**S3:** `S3Config` + `S3Disk.new(config)` implementan almacenamiento de objetos compatible con S3. Las operaciones `put`/`put_text`, `get`/`get_text`, `exists`, `delete`, `public_url` y `presigned_get` usan `HttpTransport` (`Fake` en pruebas, `Live` en producción) con firma AWS SigV4 (`aws_sign_v4`, `aws_presign_v4`, `aws_uri_encode`, `aws_canonical_query`, `aws_dates`):
+
+```blood
+let disk: S3Disk = S3Disk.new(S3Config.from_config(config))
+provide { std.sys.Host, crypto.Unaudited, tls.Unaudited, http.Client.Host, HttpTransport.Live } {
+    disk.put_text("invoices/1.txt", "ok")?
+    let body: Option<str> = disk.get_text("invoices/1.txt")?
+    let link: Option<str> = disk.presigned_get("invoices/1.txt", 600, now_secs)
+}
+```
+
+**SQS:** `SqsConfig` y `Sqs.send`, `Sqs.receive`, `Sqs.delete`, `Sqs.change_visibility`, `Sqs.approximate_count` y `Sqs.purge` hablan el protocolo JSON de SQS (`X-Amz-Target: AmazonSQS.*`) firmado con SigV4 sobre `HttpTransport`. `SqsQueue<J>` envuelve el manejador de trabajos con reintentos/backoff y borra o reprograma mensajes; cada cuerpo es un `SqsEnvelope` con `job_json` y `attempts`.
+
+## WebSocket broadcasting
+
+`Broadcast` (`Broadcast.Memory` por defecto) mantiene suscripciones por canal y una cola de mensajes por conexión; `BroadcastHub` es la versión pura para pruebas unitarias:
+
+```blood
+provide { Broadcast.Memory } {
+    Broadcast.subscribe("chat", "conn-1")
+    Broadcast.publish("chat", "message", "hola")
+    let messages: Vec<BroadcastMessage> = Broadcast.drain("conn-1")
+    let frame: Vec<u8> = WebSocket.broadcast_frame(messages[0])
+    // el cliente puede enviar {"action":"subscribe","channel":"chat"}
+    Broadcast.handle_client("conn-1", client_text)
+}
+```
+
+`WebSocket` valida peticiones de upgrade (`is_upgrade`, `handshake_response` con `101` y `Sec-WebSocket-Accept`, `upgrade_response` con `426`/`400`), codifica frames RFC 6455 (`text_frame`, `client_text_frame`, `binary_frame`, `ping_frame`, `pong_frame`, `close_frame`, `encode_frame`, `encode_client_frame`) y decodifica frames (`decode_frame` -> `WebSocketDecode`). `Broadcast.handle_client` entiende comandos JSON `subscribe`, `unsubscribe` y `publish`. El hub no abre sockets: úsalo desde una ruta `http.Exchange`/`StreamApp` que haga el upgrade y bombee `Broadcast.drain` como frames; `WebSocket.broadcast_frames` concatena varios frames listos para escribir.
+
 ## Pendiente en la hoja de ruta
 
-SMTP, drivers Redis/S3/SQS, WebSocket broadcasting, predicados correlacionados en subconsultas y demonios de colas en segundo plano siguen pendientes; usa `Mail.Memory`/`Mail.Log`, sesiones/caché/colas SQL y `Queue.work_for`/un comando worker con `blood run` mientras tanto.
+Los predicados correlacionados en subconsultas y los demonios de colas en segundo plano siguen pendientes; usa `Queue.work_for`/`RedisQueue.work`/`SqsQueue.work` o un comando worker con `blood run` mientras tanto.

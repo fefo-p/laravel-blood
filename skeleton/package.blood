@@ -50,6 +50,11 @@ Package {
             caps: [.Fs]
         }
         Dep {
+            name: "tls.io"
+            source: .Blood
+            caps: [.Fs, .Net]
+        }
+        Dep {
             name: "schedule"
             source: .Blood
             caps: [.Clock]

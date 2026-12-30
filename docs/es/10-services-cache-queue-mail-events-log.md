@@ -20,7 +20,7 @@ let size: u64 = laravel.CacheStore.len()?
 let expired: u64 = laravel.CacheStore.gc(now)?
 ```
 
-- En producción se usa `CacheStore.Database` (tabla `cache_entries`, migración 900002 aplicada automáticamente al arrancar); las pruebas usan `CacheStore.Memory`.
+- En producción se usa `CacheStore.Database` (tabla `cache_entries`, migración 900002 aplicada automáticamente al arrancar) o `CacheStore.Redis(RedisConfig)` (Capítulo 15); las pruebas usan `CacheStore.Memory`.
 - Todas las operaciones declaran `fails { sql.Error }`; las personas que llaman usan `?` o manejan los errores.
 - Cachea JSON o cadenas simples; decodifica con `std.json.decode<T>(text)` dentro de `try`/`catch` cuando la forma en caché pueda cambiar (consulta `dashboard_stats` en Helix).
 - Invalida las claves cuando las escrituras cambien el valor calculado. No cachees secretos por usuario salvo que la clave incluya el id del usuario.
@@ -28,7 +28,7 @@ let expired: u64 = laravel.CacheStore.gc(now)?
 
 ## Colas y DatabaseQueue
 
-`laravel.Queue<J>` es una cola FIFO en memoria con despacho diferido, reintentos e inspección de trabajos fallidos. `laravel.DatabaseQueue<J>` persiste los trabajos como filas JSON en `queue_jobs` (migración 900003, aplicada automáticamente por `DatabaseQueue.new`). Usa `DatabaseQueue` en producción.
+`laravel.Queue<J>` es una cola FIFO en memoria con despacho diferido, reintentos e inspección de trabajos fallidos. `laravel.DatabaseQueue<J>` persiste los trabajos como filas JSON en `queue_jobs` (migración 900003, aplicada automáticamente por `DatabaseQueue.new`). Usa `DatabaseQueue` en producción, o `RedisQueue`/`SqsQueue` (Capítulo 15) cuando quieras Redis o SQS.
 
 ```blood
 @derive(std.Json, Eq, Show)
@@ -78,7 +78,7 @@ pub fn notify_task(task: Task, recipient: str) -> () needs { laravel.Mail } {
 
 `MailMessage` admite `.text(body)`, `.html(body)` (ambos generan `multipart/alternative`), `.cc`, `.bcc` y `.reply_to`. Los valores de las cabeceras se sanean contra inyección por CR/LF. `send`, `len`, `is_empty`, `messages`, `last` y `clear` son operaciones del servicio.
 
-Capas: `Mail.Memory` mantiene una bandeja de salida en memoria para las pruebas (`Mail.len()`, `Mail.last()`, `Mail.messages()`); `Mail.Log` renderiza cada mensaje mediante `Log.info` y no mantiene bandeja de salida (inicio de producción). Todavía no hay transporte SMTP.
+Capas: `Mail.Memory` mantiene una bandeja de salida en memoria para las pruebas (`Mail.len()`, `Mail.last()`, `Mail.messages()`); `Mail.Log` renderiza cada mensaje mediante `Log.info` y no mantiene bandeja de salida; `Mail.Smtp(SmtpConfig)` entrega por SMTP real con TLS/STARTTLS, autenticación y `Mail.try_send` para propagar `SmtpError` (Capítulo 15).
 
 ## Eventos
 

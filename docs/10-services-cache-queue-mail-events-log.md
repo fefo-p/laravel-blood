@@ -28,7 +28,7 @@ let expired: u64 = laravel.CacheStore.gc(now)?
 
 ## Queue and DatabaseQueue
 
-`laravel.Queue<J>` is an in-memory FIFO queue with delayed dispatch, retries, and failed-job inspection. `laravel.DatabaseQueue<J>` persists jobs as JSON rows in `queue_jobs` (migration 900003, auto-applied by `DatabaseQueue.new`). Use `DatabaseQueue` in production.
+`laravel.Queue<J>` is an in-memory FIFO queue with delayed dispatch, retries, and failed-job inspection. `laravel.DatabaseQueue<J>` persists jobs as JSON rows in `queue_jobs` (migration 900003, auto-applied by `DatabaseQueue.new`). Use `DatabaseQueue` in production, or `RedisQueue`/`SqsQueue` (Chapter 15) for Redis or SQS.
 
 ```blood
 @derive(std.Json, Eq, Show)
@@ -78,7 +78,7 @@ pub fn notify_task(task: Task, recipient: str) -> () needs { laravel.Mail } {
 
 `MailMessage` supports `.text(body)`, `.html(body)` (both render `multipart/alternative`), `.cc`, `.bcc`, `.reply_to`. Header values are sanitized against CR/LF injection. `send`, `len`, `is_empty`, `messages`, `last`, `clear` are service operations.
 
-Layers: `Mail.Memory` keeps an in-memory outbox for tests (`Mail.len()`, `Mail.last()`, `Mail.messages()`); `Mail.Log` renders each message through `Log.info` and keeps no outbox (production starter). There is no SMTP transport yet.
+Layers: `Mail.Memory` keeps an in-memory outbox for tests (`Mail.len()`, `Mail.last()`, `Mail.messages()`); `Mail.Log` renders each message through `Log.info` and keeps no outbox; `Mail.Smtp(SmtpConfig)` delivers over real SMTP with TLS/STARTTLS, authentication, and `Mail.try_send` for propagating `SmtpError` (Chapter 15).
 
 ## Events
 

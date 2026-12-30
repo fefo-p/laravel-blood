@@ -2,7 +2,6 @@ Workspace {
     members: [".", "vendor/*"]
     toolchain: "0.0.27"
     grants: [
-        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
         Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
 }

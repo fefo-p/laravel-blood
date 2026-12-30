@@ -1,0 +1,466 @@
+/// Amazon SQS queue driver. The client speaks the SQS JSON protocol (`X-Amz-Target:
+/// AmazonSQS.<Action>`) signed with SigV4 and sent through [[HttpTransport]], so tests can drive
+/// it with `HttpTransport.Fake` and production uses `HttpTransport.Live`. [[SqsQueue]] adapts the
+/// client to the framework's generic job-handler/retry model.
+namespace laravel
+
+/// SQS queue settings.
+@derive(Eq, Show)
+pub struct SqsConfig {
+    pub queue_url: str = "",
+    pub aws_region: str = "us-east-1",
+    pub access_key: str = "",
+    pub secret_key: str = "",
+    pub session_token: Option<str> = .None,
+    pub timeout_ms: u64 = 30_000,
+}
+
+/// Creates SQS settings for `queue_url` in `aws_region` with credentials.
+pub fn SqsConfig.new(queue_url: str, aws_region: str, access_key: str, secret_key: str) -> SqsConfig {
+    SqsConfig {
+        queue_url: queue_url.clone(),
+        aws_region: aws_region.clone(),
+        access_key: access_key.clone(),
+        secret_key: secret_key.clone(),
+    }
+}
+
+/// Attaches an STS session token.
+pub fn SqsConfig.with_session_token(move c: SqsConfig, token: str) -> SqsConfig {
+    c.session_token = .Some(token.clone())
+    c
+}
+
+/// Builds SQS settings from `SQS_QUEUE_URL`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`,
+/// `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, and `SQS_TIMEOUT_MS`.
+pub fn SqsConfig.from_config(config: Config) -> SqsConfig {
+    let token_raw: str = config.get("AWS_SESSION_TOKEN", "")
+    SqsConfig {
+        queue_url: config.get("SQS_QUEUE_URL", config.get("SQS_URL", "")),
+        aws_region: config.get("AWS_REGION", "us-east-1"),
+        access_key: config.get("AWS_ACCESS_KEY_ID", ""),
+        secret_key: config.get("AWS_SECRET_ACCESS_KEY", ""),
+        session_token: if token_raw.len() > 0 { .Some(token_raw) } else { .None },
+        timeout_ms: config.u64("SQS_TIMEOUT_MS", 30_000),
+    }
+}
+
+/// Converts these settings into signing credentials.
+pub fn SqsConfig.credentials(c: SqsConfig) -> AwsCredentials {
+    AwsCredentials {
+        access_key: c.access_key.clone(),
+        secret_key: c.secret_key.clone(),
+        session_token: c.session_token.clone(),
+    }
+}
+
+/// Failure while calling SQS or decoding its JSON answers.
+@derive(Eq, Show)
+pub enum SqsError {
+    Http { message: str },
+    Status { status: u16, message: str },
+    Protocol { message: str },
+}
+
+/// Describes `err` for logs and HTTP error pages.
+pub fn SqsError.describe(err: SqsError) -> str {
+    match err {
+        .Http { message } => "SQS transport failed: $message",
+        .Status { status, message } => "SQS answered $status: $message",
+        .Protocol { message } => "SQS protocol error: $message",
+    }
+}
+
+/// One message returned by [[Sqs.receive]].
+@derive(Eq, Show)
+pub struct SqsMessage {
+    pub message_id: str,
+    pub receipt_handle: str,
+    pub body: str,
+    pub receive_count: u64 = 1,
+}
+
+/// One received message as decoded from the SQS JSON response.
+@derive(std.Json, Eq, Show)
+priv struct SqsWireMessage {
+    @std.Json(rename: "MessageId") priv message_id: str = "",
+    @std.Json(rename: "ReceiptHandle") priv receipt_handle: str = "",
+    @std.Json(rename: "Body") priv body: str = "",
+    @std.Json(rename: "Attributes") priv attributes: Option<Map<str, str>> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+priv struct SqsReceiveResponse {
+    @std.Json(rename: "Messages") priv messages: Option<Vec<SqsWireMessage>> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+priv struct SqsSendResponse {
+    @std.Json(rename: "MessageId") priv message_id: str = "",
+}
+
+@derive(std.Json, Eq, Show)
+priv struct SqsAttributesResponse {
+    @std.Json(rename: "Attributes") priv attributes: Option<Map<str, str>> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+priv struct SqsSendRequest {
+    @std.Json(rename: "QueueUrl") priv queue_url: str,
+    @std.Json(rename: "MessageBody") priv message_body: str,
+    @std.Json(rename: "DelaySeconds") priv delay_seconds: u64 = 0,
+}
+
+@derive(std.Json, Eq, Show)
+priv struct SqsReceiveRequest {
+    @std.Json(rename: "QueueUrl") priv queue_url: str,
+    @std.Json(rename: "MaxNumberOfMessages") priv max_messages: u64,
+    @std.Json(rename: "WaitTimeSeconds") priv wait_seconds: u64,
+    @std.Json(rename: "VisibilityTimeout") priv visibility_timeout: u64,
+    @std.Json(rename: "MessageSystemAttributeNames") priv attribute_names: Vec<str>,
+    @std.Json(rename: "MessageAttributeNames") priv message_attribute_names: Vec<str>,
+}
+
+@derive(std.Json, Eq, Show)
+priv struct SqsDeleteRequest {
+    @std.Json(rename: "QueueUrl") priv queue_url: str,
+    @std.Json(rename: "ReceiptHandle") priv receipt_handle: str,
+}
+
+@derive(std.Json, Eq, Show)
+priv struct SqsVisibilityRequest {
+    @std.Json(rename: "QueueUrl") priv queue_url: str,
+    @std.Json(rename: "ReceiptHandle") priv receipt_handle: str,
+    @std.Json(rename: "VisibilityTimeout") priv visibility_timeout: u64,
+}
+
+@derive(std.Json, Eq, Show)
+priv struct SqsQueueUrlRequest {
+    @std.Json(rename: "QueueUrl") priv queue_url: str,
+}
+
+@derive(std.Json, Eq, Show)
+priv struct SqsAttributesRequest {
+    @std.Json(rename: "QueueUrl") priv queue_url: str,
+    @std.Json(rename: "AttributeNames") priv attribute_names: Vec<str>,
+}
+
+priv fn sqs_now_secs() -> i64 needs { std.sys.Clock } {
+    let ts: std.time.Timestamp = std.sys.Clock.wall()
+    let secs: i64 = ts.ns / 1_000_000_000
+    if secs < 0 { 0 } else { secs }
+}
+
+priv fn sqs_send_json(
+    config: SqsConfig,
+    target: str,
+    body: str,
+    now_secs: i64,
+) -> HttpResponse needs { HttpTransport } fails { SqsError } {
+    if config.queue_url.trim().len() == 0 {
+        fail SqsError.Protocol { message: "SQS_QUEUE_URL is empty" }
+    }
+    let content_type: str = "application/x-amz-json-1.0"
+    let amz_target: str = "AmazonSQS.$target"
+    let signed: AwsSigned = aws_sign_v4(
+        "POST",
+        config.queue_url,
+        "sqs",
+        config.aws_region,
+        std.bytes.of_str(body).view_of(),
+        [("content-type", content_type.clone()), ("x-amz-target", amz_target.clone())],
+        config.credentials(),
+        now_secs,
+    )
+    let request: HttpRequest = Http.post(config.queue_url)
+        .header("Content-Type", content_type)
+        .header("X-Amz-Target", amz_target)
+        .body(body)
+        .timeout_ms(config.timeout_ms)
+    let request: HttpRequest = sqs_apply_signed(request, signed)
+    let response: HttpResponse = request.send() catch {
+        err => fail SqsError.Http { message: std.text.show(err) },
+    }
+    if !response.is_ok() {
+        fail SqsError.Status { status: response.status, message: response.body.clone() }
+    }
+    response
+}
+
+priv fn sqs_apply_signed(move request: HttpRequest, move signed: AwsSigned) -> HttpRequest {
+    let out: HttpRequest = request
+    for pair in signed.headers {
+        out = out.header(pair.0, pair.1)
+    }
+    out
+}
+
+/// Sends `body` to the configured queue and returns the SQS `MessageId`. `delay_seconds` is
+/// clamped to SQS's 0..=900 second range.
+pub fn Sqs.send(config: SqsConfig, body: str, delay_seconds: u64) -> str needs { HttpTransport, std.sys.Clock } fails { SqsError } {
+    let delay: u64 = if delay_seconds > 900 { 900 } else { delay_seconds }
+    let payload: str = std.json.encode(SqsSendRequest {
+        queue_url: config.queue_url.clone(),
+        message_body: body.clone(),
+        delay_seconds: delay,
+    })
+    let response: HttpResponse = sqs_send_json(config, "SendMessage", payload, sqs_now_secs())?
+    let decoded: SqsSendResponse = decode_sqs_json<SqsSendResponse>(response.body)?
+    if decoded.message_id.len() == 0 {
+        fail SqsError.Protocol { message: "SendMessage returned no MessageId" }
+    }
+    decoded.message_id
+}
+
+/// Receives up to `max_messages` (1..=10) messages. `wait_seconds` is long polling (0..=20) and
+/// `visibility_timeout` hides delivered messages for that many seconds.
+pub fn Sqs.receive(
+    config: SqsConfig,
+    max_messages: u64,
+    wait_seconds: u64,
+    visibility_timeout: u64,
+) -> Vec<SqsMessage> needs { HttpTransport, std.sys.Clock } fails { SqsError } {
+    let max: u64 = if max_messages == 0 { 1 } else if max_messages > 10 { 10 } else { max_messages }
+    let wait: u64 = if wait_seconds > 20 { 20 } else { wait_seconds }
+    let visibility: u64 = if visibility_timeout > 43_200 { 43_200 } else { visibility_timeout }
+    let payload: str = std.json.encode(SqsReceiveRequest {
+        queue_url: config.queue_url.clone(),
+        max_messages: max,
+        wait_seconds: wait,
+        visibility_timeout: visibility,
+        attribute_names: ["ApproximateReceiveCount"],
+        message_attribute_names: ["All"],
+    })
+    let response: HttpResponse = sqs_send_json(config, "ReceiveMessage", payload, sqs_now_secs())?
+    let decoded: SqsReceiveResponse = decode_sqs_json<SqsReceiveResponse>(response.body)?
+    let out: Vec<SqsMessage> = []
+    let .Some(messages) = decoded.messages else { return out }
+    for raw in messages {
+        let count: u64 = match raw.attributes {
+            .Some(attrs) => match attrs.lookup("ApproximateReceiveCount") {
+                .Some(text) => std.num.parse_u64(text.trim()) catch {
+                    std.Malformed { .. } => 1,
+                    std.Overflow { .. } => 1,
+                },
+                .None => 1,
+            },
+            .None => 1,
+        }
+        out.push(SqsMessage {
+            message_id: raw.message_id.clone(),
+            receipt_handle: raw.receipt_handle.clone(),
+            body: raw.body.clone(),
+            receive_count: count,
+        })
+    }
+    out
+}
+
+/// Deletes a message by its receipt handle.
+pub fn Sqs.delete(config: SqsConfig, receipt_handle: str) -> () needs { HttpTransport, std.sys.Clock } fails { SqsError } {
+    let payload: str = std.json.encode(SqsDeleteRequest {
+        queue_url: config.queue_url.clone(),
+        receipt_handle: receipt_handle.clone(),
+    })
+    let _ = sqs_send_json(config, "DeleteMessage", payload, sqs_now_secs())?
+    ()
+}
+
+/// Changes a received message's visibility timeout (for retry backoff).
+pub fn Sqs.change_visibility(config: SqsConfig, receipt_handle: str, timeout_seconds: u64) -> () needs { HttpTransport, std.sys.Clock } fails { SqsError } {
+    let timeout: u64 = if timeout_seconds > 43_200 { 43_200 } else { timeout_seconds }
+    let payload: str = std.json.encode(SqsVisibilityRequest {
+        queue_url: config.queue_url.clone(),
+        receipt_handle: receipt_handle.clone(),
+        visibility_timeout: timeout,
+    })
+    let _ = sqs_send_json(config, "ChangeMessageVisibility", payload, sqs_now_secs())?
+    ()
+}
+
+/// Approximate number of visible + in-flight messages in the queue.
+pub fn Sqs.approximate_count(config: SqsConfig) -> u64 needs { HttpTransport, std.sys.Clock } fails { SqsError } {
+    let payload: str = std.json.encode(SqsAttributesRequest {
+        queue_url: config.queue_url.clone(),
+        attribute_names: ["ApproximateNumberOfMessages"],
+    })
+    let response: HttpResponse = sqs_send_json(config, "GetQueueAttributes", payload, sqs_now_secs())?
+    let decoded: SqsAttributesResponse = decode_sqs_json<SqsAttributesResponse>(response.body)?
+    let .Some(attrs) = decoded.attributes else { return 0 }
+    let .Some(text) = attrs.lookup("ApproximateNumberOfMessages") else { return 0 }
+    std.num.parse_u64(text.trim()) catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => 0,
+    }
+}
+
+/// Deletes every message in the queue (`PurgeQueue`).
+pub fn Sqs.purge(config: SqsConfig) -> () needs { HttpTransport, std.sys.Clock } fails { SqsError } {
+    let payload: str = std.json.encode(SqsQueueUrlRequest { queue_url: config.queue_url.clone() })
+    let _ = sqs_send_json(config, "PurgeQueue", payload, sqs_now_secs())?
+    ()
+}
+
+priv fn decode_sqs_json<T: std.Json>(text: str) -> T fails { SqsError } {
+    let value: T = try {
+        std.json.decode<T>(text)?
+    } catch {
+        _ => fail SqsError.Protocol { message: "invalid SQS JSON response" },
+    }
+    value
+}
+
+/// Envelope stored as the SQS message body so generic jobs can be decoded back to `J` with retry
+/// metadata.
+@derive(std.Json, Eq, Show)
+pub struct SqsEnvelope {
+    pub job_json: str,
+    pub attempts: u64 = 0,
+}
+
+/// SQS-backed generic job queue using the same handler contract as [[Queue]] and
+/// [[DatabaseQueue]]. Each message body is a [[SqsEnvelope]] whose `job_json` is `J`.
+pub struct SqsQueue<J: std.Storable + std.Clone + Discard + std.Json> {
+    pub handler: fn(J, u64) -> JobResult,
+    pub config: SqsConfig,
+    priv max_attempts: u64 = 3,
+    priv backoff_ms: u64 = 1000,
+    priv backoff_exponential: bool = false,
+    priv visibility_timeout: u64 = 30,
+}
+
+/// Creates an SQS queue driver bound to `config` and `handler`.
+pub fn SqsQueue.new<J: std.Storable + std.Clone + std.Json>(
+    config: SqsConfig,
+    handler: fn(J, u64) -> JobResult,
+) -> SqsQueue<J> {
+    SqsQueue { handler, config: config.clone() }
+}
+
+pub fn SqsQueue.set_max_attempts<J: std.Storable + std.Clone + std.Json>(mut q: SqsQueue<J>, attempts: u64) {
+    q.max_attempts = if attempts == 0 { 1 } else { attempts }
+}
+
+pub fn SqsQueue.set_backoff_ms<J: std.Storable + std.Clone + std.Json>(mut q: SqsQueue<J>, ms: u64) {
+    q.backoff_ms = ms
+}
+
+pub fn SqsQueue.set_backoff_exponential<J: std.Storable + std.Clone + std.Json>(mut q: SqsQueue<J>, enabled: bool) {
+    q.backoff_exponential = enabled
+}
+
+pub fn SqsQueue.set_visibility_timeout<J: std.Storable + std.Clone + std.Json>(mut q: SqsQueue<J>, seconds: u64) {
+    q.visibility_timeout = if seconds == 0 { 30 } else if seconds > 43_200 { 43_200 } else { seconds }
+}
+
+/// Dispatches `job` immediately and returns the SQS message id.
+pub fn SqsQueue.dispatch<J: std.Storable + std.Clone + std.Json>(
+    q: SqsQueue<J>,
+    job: J,
+    _now_ms: u64,
+) -> str needs { HttpTransport, std.sys.Clock } fails { sql.Error } {
+    SqsQueue.later(q, job, 0, _now_ms)?
+}
+
+/// Dispatches `job` after `delay_ms` (rounded up to SQS seconds, clamped to 900).
+pub fn SqsQueue.later<J: std.Storable + std.Clone + std.Json>(
+    q: SqsQueue<J>,
+    job: J,
+    delay_ms: u64,
+    _now_ms: u64,
+) -> str needs { HttpTransport, std.sys.Clock } fails { sql.Error } {
+    let envelope: SqsEnvelope = SqsEnvelope { job_json: std.json.encode(job), attempts: 0 }
+    let delay_seconds: u64 = if delay_ms == 0 { 0 } else { (delay_ms + 999) / 1000 }
+    Sqs.send(q.config, std.json.encode(envelope), delay_seconds) catch {
+        err => fail sqs_sql_error(err),
+    }
+}
+
+/// Receives one batch of up to 10 messages and runs the handler for each, deleting succeeded or
+/// permanently failed jobs and resending retries with their new attempt counter and backoff.
+pub fn SqsQueue.work<J: std.Storable + std.Clone + std.Json>(
+    q: SqsQueue<J>,
+    now_ms: u64,
+) -> WorkReport needs { HttpTransport, std.sys.Clock } fails { sql.Error } {
+    let messages: Vec<SqsMessage> = Sqs.receive(q.config, 10, 0, q.visibility_timeout) catch {
+        err => fail sqs_sql_error(err),
+    }
+    let report: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
+    let handler: fn(J, u64) -> JobResult = q.handler
+    for message in messages {
+        let envelope: SqsEnvelope = std.json.decode<SqsEnvelope>(message.body.clone()) catch {
+            _ => {
+                let _ = Sqs.delete(q.config, message.receipt_handle) catch { err => fail sqs_sql_error(err) }
+                fail sql.Error.Usage
+            },
+        }
+        let job: J = std.json.decode<J>(envelope.job_json.clone()) catch {
+            _ => {
+                let _ = Sqs.delete(q.config, message.receipt_handle) catch { err => fail sqs_sql_error(err) }
+                fail sql.Error.Usage
+            },
+        }
+        let attempt: u64 = envelope.attempts + 1
+        let outcome: JobResult = handler(job.clone(), attempt).clone()
+        report.processed += 1
+        match outcome {
+            .Done => {
+                report.succeeded += 1
+                let _ = Sqs.delete(q.config, message.receipt_handle) catch { err => fail sqs_sql_error(err) }
+            },
+            .Retry(reason) => {
+                if attempt >= q.max_attempts {
+                    report.failed += 1
+                    let _ = reason
+                    let _ = Sqs.delete(q.config, message.receipt_handle) catch { err => fail sqs_sql_error(err) }
+                } else {
+                    report.released += 1
+                    let delay_ms: u64 = retry_delay_ms(q.backoff_ms, attempt, q.backoff_exponential)
+                    let delay_seconds: u64 = if delay_ms == 0 { 0 } else { (delay_ms + 999) / 1000 }
+                    let next_envelope: SqsEnvelope = SqsEnvelope { job_json: std.json.encode(job), attempts: attempt }
+                    let _ = Sqs.delete(q.config, message.receipt_handle) catch { err => fail sqs_sql_error(err) }
+                    let _ = Sqs.send(q.config, std.json.encode(next_envelope), delay_seconds) catch { err => fail sqs_sql_error(err) }
+                }
+            },
+            .Fail(reason) => {
+                report.failed += 1
+                let _ = reason
+                let _ = Sqs.delete(q.config, message.receipt_handle) catch { err => fail sqs_sql_error(err) }
+            },
+        }
+    }
+    let _ = now_ms
+    report
+}
+
+/// Approximate number of pending messages in the SQS queue.
+pub fn SqsQueue.pending<J: std.Storable + std.Clone + std.Json>(q: SqsQueue<J>) -> u64 needs { HttpTransport, std.sys.Clock } fails { sql.Error } {
+    Sqs.approximate_count(q.config) catch {
+        err => fail sqs_sql_error(err),
+    }
+}
+
+/// Purges the SQS queue.
+pub fn SqsQueue.clear<J: std.Storable + std.Clone + std.Json>(q: SqsQueue<J>) needs { HttpTransport, std.sys.Clock } fails { sql.Error } {
+    Sqs.purge(q.config) catch {
+        err => fail sqs_sql_error(err),
+    }
+}
+
+priv fn sqs_sql_error(err: SqsError) -> sql.Error {
+    match err {
+        .Http { message } => {
+            let _ = message
+            sql.Error.Connection
+        },
+        .Status { status, message } => {
+            let _ = status
+            let _ = message
+            sql.Error.Connection
+        },
+        .Protocol { message } => {
+            let _ = message
+            sql.Error.Usage
+        },
+    }
+}

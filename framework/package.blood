@@ -1,6 +1,6 @@
 Package {
     name: "laravel_bloodline"
-    version: "0.29.0"
+    version: "0.30.0"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: [.Env]
     deps: [
@@ -33,6 +33,16 @@ Package {
             name: "schedule"
             source: .Blood
             caps: [.Clock]
+        }
+        Dep {
+            name: "tls"
+            source: .Blood
+            caps: [.Fs]
+        }
+        Dep {
+            name: "tls.io"
+            source: .Blood
+            caps: [.Fs, .Net]
         }
     ]
 }

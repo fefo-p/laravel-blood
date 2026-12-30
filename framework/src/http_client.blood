@@ -18,6 +18,7 @@ pub struct HttpResponse {
     pub status: u16,
     pub headers: Vec<(str, str)> = [],
     pub body: str = "",
+    pub raw_body: Vec<u8> = [],
 }
 
 /// A fluent outbound request description.
@@ -27,6 +28,7 @@ pub struct HttpRequest {
     pub url: str,
     pub headers: Vec<(str, str)> = [],
     pub body: Option<str> = .None,
+    pub body_bytes: Option<Vec<u8>> = .None,
     pub bearer: Option<str> = .None,
     pub timeout_ms: u64 = 30_000,
     pub retries: u64 = 0,
@@ -112,6 +114,14 @@ pub fn HttpRequest.form(move r: HttpRequest, body: str) -> HttpRequest {
 /// Sets a raw text request body.
 pub fn HttpRequest.body(move r: HttpRequest, body: str) -> HttpRequest {
     r.body = .Some(body.clone())
+    r.body_bytes = .None
+    r
+}
+
+/// Sets a raw binary request body (for example an S3 object upload).
+pub fn HttpRequest.bytes_body(move r: HttpRequest, move data: Vec<u8>) -> HttpRequest {
+    r.body_bytes = .Some(move data)
+    r.body = .None
     r
 }
 
@@ -151,6 +161,14 @@ pub fn HttpResponse.header(r: HttpResponse, name: str) -> Option<str> {
 /// Whether the response status is 2xx.
 pub fn HttpResponse.is_ok(r: HttpResponse) -> bool {
     r.status >= 200 && r.status < 300
+}
+
+/// Raw response bytes (preferring `raw_body` when the transport captured binary data).
+pub fn HttpResponse.bytes(r: HttpResponse) -> Vec<u8> {
+    if r.raw_body.len() > 0 {
+        return r.raw_body.clone()
+    }
+    std.bytes.of_str(r.body)
 }
 
 /// Decodes the response body as JSON.
@@ -285,7 +303,9 @@ priv fn http_client_execute(req: HttpRequest) -> HttpResponse needs { http.Clien
             idle_ms: if req.timeout_ms < 30_000 { req.timeout_ms } else { 30_000 },
         })
     }
-    if req.body is .Some(body) {
+    if req.body_bytes is .Some(data) {
+        current = current.with_bytes_body(data.clone())
+    } else if req.body is .Some(body) {
         let is_json: bool = match req.header_value("Content-Type") {
             .Some(value) => std.text.ascii_lower_str(value.trim().clone()).contains("json"),
             .None => false,
@@ -312,10 +332,12 @@ priv fn http_client_execute(req: HttpRequest) -> HttpResponse needs { http.Clien
             headers.push((entry.name.clone(), value))
         }
     }
-    let text: str = try {
-        std.bytes.to_str(response.body.view_of())?
+    let raw_body: Vec<u8> = response.body.view_of().to_vec()
+    let decoded: Option<str> = try {
+        .Some(std.bytes.to_str(response.body.view_of())?)
     } catch {
-        std.Malformed { .. } => fail HttpError.Transport { message: "response body is not valid UTF-8" },
+        std.Malformed { .. } => .None,
     }
-    HttpResponse { status: response.status, headers, body: text }
+    let text: str = decoded ?? ""
+    HttpResponse { status: response.status, headers, body: text, raw_body }
 }

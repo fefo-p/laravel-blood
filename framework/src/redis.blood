@@ -1,0 +1,1153 @@
+/// Redis support: a small RESP client over `std.sys.Net`/TLS, plus `CacheStore.Redis`,
+/// `Sessions.Redis`, and `RedisQueue` drivers. Commands are encoded/decoded by pure helpers so the
+/// wire protocol is testable without a server; the live client opens one connection per command.
+namespace laravel
+
+/// Failure from Redis encoding, transport, or a server error reply.
+@derive(Eq, Show)
+pub enum RedisError {
+    Connection,
+    Protocol { message: str },
+    Server { message: str },
+    Io { message: str },
+    Tls { message: str },
+}
+
+/// Describes `err` for logs and HTTP error pages.
+pub fn RedisError.describe(err: RedisError) -> str {
+    match err {
+        .Connection => "Redis connection failed",
+        .Protocol { message } => "Redis protocol error: $message",
+        .Server { message } => "Redis error: $message",
+        .Io { message } => "Redis I/O failed: $message",
+        .Tls { message } => "Redis TLS failed: $message",
+    }
+}
+
+/// A decoded RESP2 reply.
+@derive(Eq, Show)
+pub enum RedisReply {
+    Simple(str),
+    Error(str),
+    Integer(i64),
+    Bulk(Option<str>),
+    Array(Vec<RedisReply>),
+}
+
+/// One decoded RESP value and the number of input bytes it consumed.
+@derive(Eq, Show)
+pub struct RedisDecoded {
+    pub value: RedisReply,
+    pub consumed: u64,
+}
+
+/// Encodes one RESP command array (`*N\r\n$len\r\narg\r\n...`).
+pub fn redis_encode_command(args: Vec<str>) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32)
+    out.push_byte('*')
+    out.push_u64(args.len())
+    out.push_str("\r\n")
+    for arg in args {
+        out.push_byte('$')
+        out.push_u64(arg.len())
+        out.push_str("\r\n")
+        out.push_str(arg)
+        out.push_str("\r\n")
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn redis_find_crlf(input: [u8], at: u64) -> Option<u64> {
+    if at + 1 >= input.len() { return .None }
+    let i: u64 = at
+    while i + 1 < input.len() {
+        if input[i] == '\r' && input[i + 1] == '\n' { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn redis_parse_i64(text: str) -> i64 fails { RedisError } {
+    let value: i64 = std.num.parse_i64(text.trim()) catch {
+        std.Malformed { .. } => fail RedisError.Protocol { message: "invalid RESP integer" },
+        std.Overflow { .. } => fail RedisError.Protocol { message: "RESP integer overflow" },
+    }
+    value
+}
+
+/// Decodes one complete RESP value from the start of `input`, returning `None` when more bytes
+/// are needed.
+pub fn redis_try_decode(input: [u8]) -> Option<RedisDecoded> fails { RedisError } {
+    redis_parse_at(input, 0, 0)?
+}
+
+/// Decodes one complete RESP value from the start of `input`, failing [[RedisError.Protocol]] if
+/// the input is truncated or malformed.
+pub fn redis_decode_reply(input: [u8]) -> RedisDecoded fails { RedisError } {
+    let decoded: Option<RedisDecoded> = redis_parse_at(input, 0, 0)?
+    match decoded {
+        .Some(value) => value,
+        .None => fail RedisError.Protocol { message: "incomplete RESP reply" },
+    }
+}
+
+priv fn redis_parse_at(input: [u8], at: u64, depth: u64) -> Option<RedisDecoded> fails { RedisError } {
+    if depth > 64 { fail RedisError.Protocol { message: "RESP nesting too deep" } }
+    if at >= input.len() { return .None }
+    let kind: u8 = input[at]
+    if kind == '+' || kind == '-' || kind == ':' {
+        let end: u64 = match redis_find_crlf(input, at + 1) {
+            .Some(e) => e,
+            .None => return .None,
+        }
+        let text: str = std.bytes.to_str(input[at + 1..end]) catch {
+            std.Malformed { .. } => fail RedisError.Protocol { message: "non-UTF-8 RESP line" },
+        }
+        let value: RedisReply = if kind == '+' {
+            .Simple(text)
+        } else if kind == '-' {
+            .Error(text)
+        } else {
+            .Integer(redis_parse_i64(text)?)
+        }
+        return .Some(RedisDecoded { value, consumed: end + 2 })
+    }
+    if kind == '$' {
+        let end: u64 = match redis_find_crlf(input, at + 1) {
+            .Some(e) => e,
+            .None => return .None,
+        }
+        let length_text: str = std.bytes.to_str(input[at + 1..end]) catch {
+            std.Malformed { .. } => fail RedisError.Protocol { message: "non-UTF-8 RESP length" },
+        }
+        let length: i64 = redis_parse_i64(length_text)?
+        if length < 0 {
+            return .Some(RedisDecoded { value: .Bulk(.None), consumed: end + 2 })
+        }
+        let size: u64 = length.to_u64()
+        let data_start: u64 = end + 2
+        if data_start > input.len() || input.len() - data_start < size + 2 { return .None }
+        let text: str = std.bytes.to_str(input[data_start..data_start + size]) catch {
+            std.Malformed { .. } => fail RedisError.Protocol { message: "non-UTF-8 RESP bulk string" },
+        }
+        return .Some(RedisDecoded {
+            value: .Bulk(.Some(text)),
+            consumed: data_start + size + 2,
+        })
+    }
+    if kind == '*' {
+        let end: u64 = match redis_find_crlf(input, at + 1) {
+            .Some(e) => e,
+            .None => return .None,
+        }
+        let count_text: str = std.bytes.to_str(input[at + 1..end]) catch {
+            std.Malformed { .. } => fail RedisError.Protocol { message: "non-UTF-8 RESP length" },
+        }
+        let count: i64 = redis_parse_i64(count_text)?
+        if count < 0 {
+            return .Some(RedisDecoded { value: .Array([]), consumed: end + 2 })
+        }
+        let values: Vec<RedisReply> = []
+        let cursor: u64 = end + 2
+        let i: u64 = 0
+        while i < count.to_u64() {
+            let next: Option<RedisDecoded> = redis_parse_at(input, cursor, depth + 1)?
+            let .Some(decoded) = next else { return .None }
+            values.push(decoded.value)
+            cursor = decoded.consumed
+            i += 1
+        }
+        return .Some(RedisDecoded { value: .Array(values), consumed: cursor })
+    }
+    fail RedisError.Protocol { message: "unknown RESP type byte" }
+}
+
+/// Redis connection settings.
+@derive(Eq, Show)
+pub struct RedisConfig {
+    pub host: str = "127.0.0.1",
+    pub port: u16 = 6379,
+    pub username: str = "",
+    pub password: str = "",
+    pub database: u16 = 0,
+    pub tls: bool = false,
+    pub timeout_ms: u64 = 5_000,
+}
+
+/// Creates Redis settings for `host:port`.
+pub fn RedisConfig.new(host: str, port: u16) -> RedisConfig {
+    RedisConfig { host: host.clone(), port }
+}
+
+/// Sets `username`/`password` used for `AUTH`.
+pub fn RedisConfig.with_password(move c: RedisConfig, username: str, password: str) -> RedisConfig {
+    c.username = username.clone()
+    c.password = password.clone()
+    c
+}
+
+/// Selects a logical database (`SELECT database`).
+pub fn RedisConfig.with_database(move c: RedisConfig, database: u16) -> RedisConfig {
+    c.database = database
+    c
+}
+
+/// Enables implicit TLS for the connection.
+pub fn RedisConfig.with_tls(move c: RedisConfig, enabled: bool) -> RedisConfig {
+    c.tls = enabled
+    c
+}
+
+/// Builds Redis settings from `REDIS_HOST`, `REDIS_PORT`, `REDIS_USERNAME`, `REDIS_PASSWORD`,
+/// `REDIS_DB`, `REDIS_TLS`, and `REDIS_TIMEOUT_MS`.
+pub fn RedisConfig.from_config(config: Config) -> RedisConfig {
+    RedisConfig {
+        host: config.get("REDIS_HOST", "127.0.0.1"),
+        port: config.u16("REDIS_PORT", 6379),
+        username: config.get("REDIS_USERNAME", ""),
+        password: config.get("REDIS_PASSWORD", ""),
+        database: config.u16("REDIS_DB", 0),
+        tls: config.bool("REDIS_TLS", false),
+        timeout_ms: config.u64("REDIS_TIMEOUT_MS", 5_000),
+    }
+}
+
+priv fn redis_resolve_fd(config: RedisConfig) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Dns } fails { RedisError } {
+    let host: str = config.host.trim().clone()
+    let addrs: Vec<str> = []
+    if host == "localhost" {
+        addrs.push("127.0.0.1")
+    } else {
+        let literal: bool = try {
+            let _ = std.sys.SocketAddr.parse_ip(host, config.port)?
+            true
+        } catch { std.Malformed { .. } => false }
+        if literal {
+            addrs.push(host)
+        } else {
+            let resolved: Vec<str> = try {
+                std.sys.Dns.resolve(host)?
+            } catch {
+                _ => fail RedisError.Connection,
+            }
+            for address in resolved {
+                addrs.push(address.clone())
+            }
+        }
+    }
+    let timeout: Option<std.os.Timespec> = if config.timeout_ms == 0 {
+        .None
+    } else {
+        .Some(std.os.Timespec {
+            sec: (config.timeout_ms / 1000).to_i64(),
+            nsec: ((config.timeout_ms % 1000) * 1_000_000).to_i64(),
+        })
+    }
+    for address in addrs {
+        let parsed: std.sys.SocketAddr = std.sys.SocketAddr.parse_ip(address, config.port) catch {
+            std.Malformed { .. } => continue,
+        }
+        let connected: Result<std.os.Fd, std.sys.IoError> = try {
+            .Ok(std.sys.Net.connect(parsed, timeout)?)
+        } catch { err => .Err(err) }
+        match connected {
+            .Ok(fd) => return fd,
+            .Err(err) => {
+                if err.kind is std.sys.IoKind.TimedOut { fail RedisError.Connection }
+            },
+        }
+    }
+    fail RedisError.Connection
+}
+
+priv fn redis_tls_wrap(move fd: std.os.Fd, host: str, deadline: u64) -> http.Socket
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { RedisError } {
+    let name: tls.ServerName = tls.ServerName.parse(host) catch {
+        _ => {
+            std.sys.Net.close_quiet(move fd)
+            fail RedisError.Tls { message: "invalid TLS server name" }
+        },
+    }
+    let roots: tls.TrustStore = tls.TrustStore.system() catch {
+        _ => {
+            std.sys.Net.close_quiet(move fd)
+            fail RedisError.Tls { message: "could not load trust roots" }
+        },
+    }
+    let seed_bytes: Vec<u8> = std.sys.Random.bytes(32) catch {
+        _ => {
+            std.sys.Net.close_quiet(move fd)
+            fail RedisError.Connection
+        },
+    }
+    if seed_bytes.len() != 32 {
+        std.sys.Net.close_quiet(move fd)
+        fail RedisError.Connection
+    }
+    let seed: [u8; 32] = tls.array32(seed_bytes.view_of())
+    let now: std.time.Timestamp = std.sys.Clock.wall()
+    let hs: tls.io.Handshake = tls.io.Handshake.client_manual(
+        tls.ClientConfig { server_name: name, roots },
+        move fd,
+        seed,
+        now,
+    ) catch {
+        _ => fail RedisError.Tls { message: "TLS handshake setup failed" },
+    }
+    http.Socket.handshake(move hs, deadline) catch {
+        _ => fail RedisError.Tls { message: "TLS handshake failed" },
+    }
+}
+
+priv fn redis_connect(config: RedisConfig) -> http.Socket
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { RedisError } {
+    let deadline: u64 = http.read_deadline(std.sys.Clock.now(), config.timeout_ms)
+    let fd: std.os.Fd = redis_resolve_fd(config)?
+    if config.tls {
+        return redis_tls_wrap(move fd, config.host, deadline)?
+    }
+    let sock: http.Socket = http.Socket.from_fd(move fd) catch {
+        _ => fail RedisError.Connection,
+    }
+    sock
+}
+
+priv fn redis_roundtrip(mut sock: http.Socket, args: Vec<str>, deadline: u64) -> RedisReply
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { RedisError } {
+    let encoded: Vec<u8> = redis_encode_command(args)
+    sock.write_all(encoded.view_of(), deadline) catch {
+        _ => fail RedisError.Io { message: "command write failed" },
+    }
+    let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(256)
+    let guard: u64 = 0
+    while guard < 1_000_000 {
+        let decoded: Option<RedisDecoded> = redis_try_decode(rx.view_of())?
+        match decoded {
+            .Some(value) => return value.value,
+            .None => (),
+        }
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+        let n: u64 = sock.read(mut chunk, 4096, deadline) catch {
+            _ => fail RedisError.Io { message: "reply read failed" },
+        }
+        if n == 0 { fail RedisError.Connection }
+        rx.push_bytes(chunk.view_of())
+    }
+    fail RedisError.Protocol { message: "Redis reply exceeded limit" }
+}
+
+priv fn redis_expect_ok(move reply: RedisReply) -> () fails { RedisError } {
+    match move reply {
+        .Error(message) => fail RedisError.Server { message },
+        .Simple(text) => if text == "OK" || text == "PONG" { () } else { fail RedisError.Protocol { message: "unexpected Redis reply `$text`" } },
+        .Bulk(.Some(text)) => if text == "OK" || text == "PONG" { () } else { fail RedisError.Protocol { message: "unexpected Redis reply `$text`" } },
+        _ => fail RedisError.Protocol { message: "unexpected Redis reply type" },
+    }
+}
+
+/// Redis command helpers. Every call opens a short-lived connection (TLS when configured),
+/// authenticates/selects the database, sends one command, and decodes the reply.
+@derive(Copy)
+pub struct Redis {}
+
+/// Sends one RESP command and returns its decoded reply.
+pub fn Redis.command(config: RedisConfig, args: Vec<str>) -> RedisReply needs {
+    std.sys.Net,
+    std.sys.Dns,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.TlsRoots,
+    tls.Tls,
+} fails { RedisError } {
+    let deadline: u64 = http.read_deadline(std.sys.Clock.now(), config.timeout_ms)
+    let sock: http.Socket = redis_connect(config)?
+    let outcome: Result<RedisReply, RedisError> = try {
+        if config.password.len() > 0 {
+            let auth_args: Vec<str> = if config.username.len() > 0 {
+                ["AUTH", config.username.clone(), config.password.clone()]
+            } else {
+                ["AUTH", config.password.clone()]
+            }
+            let auth_reply: RedisReply = redis_roundtrip(mut sock, auth_args, deadline)?
+            redis_expect_ok(auth_reply)?
+        }
+        if config.database != 0 {
+            let db: str = ""
+            db.push_u64(config.database.to_u64())
+            let select_reply: RedisReply = redis_roundtrip(mut sock, ["SELECT", db], deadline)?
+            redis_expect_ok(select_reply)?
+        }
+        let reply: RedisReply = redis_roundtrip(mut sock, args, deadline)?
+        .Ok(reply)
+    } catch { err => .Err(err) }
+    sock.close_before(deadline)
+    match outcome {
+        .Ok(reply) => reply,
+        .Err(err) => fail err,
+    }
+}
+
+/// Sends `PING` and returns whether the server answered `PONG`.
+pub fn Redis.ping(config: RedisConfig) -> bool needs {
+    std.sys.Net,
+    std.sys.Dns,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.TlsRoots,
+    tls.Tls,
+} fails { RedisError } {
+    let reply: RedisReply = Redis.command(config, ["PING"])?
+    match reply {
+        .Simple(text) => text == "PONG",
+        .Bulk(.Some(text)) => text == "PONG",
+        .Error(message) => fail RedisError.Server { message },
+        _ => false,
+    }
+}
+
+priv fn redis_sql_error(err: RedisError) -> sql.Error {
+    match err {
+        .Connection | .Io { .. } | .Tls { .. } => sql.Error.Connection,
+        .Protocol { .. } | .Server { .. } => sql.Error.Usage,
+    }
+}
+
+priv fn redis_reply_ok(reply: RedisReply) -> Result<(), sql.Error> {
+    match reply {
+        .Error(_) => .Err(sql.Error.Usage),
+        _ => .Ok(()),
+    }
+}
+
+priv fn redis_reply_integer(move reply: RedisReply) -> Result<i64, sql.Error> {
+    match move reply {
+        .Integer(n) => .Ok(n),
+        .Bulk(.Some(text)) => .Ok(std.num.parse_i64(text.trim()) catch {
+            std.Malformed { .. } => return .Err(sql.Error.Usage),
+            std.Overflow { .. } => return .Err(sql.Error.Usage),
+        }),
+        .Error { .. } => .Err(sql.Error.Usage),
+        _ => .Err(sql.Error.Usage),
+    }
+}
+
+priv fn redis_reply_bulk_opt(move reply: RedisReply) -> Result<Option<str>, sql.Error> {
+    match move reply {
+        .Bulk(value) => .Ok(value),
+        .Simple(text) => .Ok(.Some(text)),
+        .Error { .. } => .Err(sql.Error.Usage),
+        _ => .Err(sql.Error.Usage),
+    }
+}
+
+/// `CacheStore` layer backed by Redis (`SET`/`GET`/`DEL`/`INCRBY`/`DBSIZE`). Redis expires entries
+/// natively; the service's default `remember`/`add`/lock/tag methods compose over these primitives.
+pub layer CacheStore.Redis(config: RedisConfig): CacheStore needs {
+    std.sys.Net,
+    std.sys.Dns,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.TlsRoots,
+    tls.Tls,
+} {
+    fn put(key: str, value: str, ttl_ms: Option<u64>, _now_ms: u64) fails { sql.Error } {
+        let args: Vec<str> = match ttl_ms {
+            .Some(ms) => {
+                let px: str = ""
+                px.push_u64(ms)
+                ["SET", key.clone(), value.clone(), "PX", px]
+            },
+            .None => ["SET", key.clone(), value.clone()],
+        }
+        let reply: RedisReply = Redis.command(config, args) catch { err => fail redis_sql_error(err) }
+        match redis_reply_ok(reply) {
+            .Ok(_) => (),
+            .Err(err) => fail err,
+        }
+    }
+
+    fn forever(key: str, value: str) fails { sql.Error } {
+        let reply: RedisReply = Redis.command(config, ["SET", key.clone(), value.clone()]) catch { err => fail redis_sql_error(err) }
+        match redis_reply_ok(reply) {
+            .Ok(_) => (),
+            .Err(err) => fail err,
+        }
+    }
+
+    fn get(key: str, _now_ms: u64) -> Option<str> fails { sql.Error } {
+        let reply: RedisReply = Redis.command(config, ["GET", key.clone()]) catch { err => fail redis_sql_error(err) }
+        match redis_reply_bulk_opt(reply) {
+            .Ok(value) => value,
+            .Err(err) => fail err,
+        }
+    }
+
+    fn has(key: str, _now_ms: u64) -> bool fails { sql.Error } {
+        let reply: RedisReply = Redis.command(config, ["EXISTS", key.clone()]) catch { err => fail redis_sql_error(err) }
+        match redis_reply_integer(reply) {
+            .Ok(n) => n > 0,
+            .Err(err) => fail err,
+        }
+    }
+
+    fn forget(key: str) -> bool fails { sql.Error } {
+        let reply: RedisReply = Redis.command(config, ["DEL", key.clone()]) catch { err => fail redis_sql_error(err) }
+        match redis_reply_integer(reply) {
+            .Ok(n) => n > 0,
+            .Err(err) => fail err,
+        }
+    }
+
+    fn flush() fails { sql.Error } {
+        let reply: RedisReply = Redis.command(config, ["FLUSHDB"]) catch { err => fail redis_sql_error(err) }
+        match redis_reply_ok(reply) {
+            .Ok(_) => (),
+            .Err(err) => fail err,
+        }
+    }
+
+    fn len() -> u64 fails { sql.Error } {
+        let reply: RedisReply = Redis.command(config, ["DBSIZE"]) catch { err => fail redis_sql_error(err) }
+        match redis_reply_integer(reply) {
+            .Ok(n) => if n < 0 { 0 } else { n.to_u64() },
+            .Err(err) => fail err,
+        }
+    }
+
+    fn gc(_now_ms: u64) -> u64 fails { sql.Error } {
+        0
+    }
+
+    fn increment(key: str, delta: i64, _now_ms: u64) -> i64 fails { sql.Error } {
+        let delta_text: str = ""
+        delta_text.push_i64(delta)
+        let reply: RedisReply = Redis.command(config, ["INCRBY", key.clone(), delta_text]) catch { err => fail redis_sql_error(err) }
+        match redis_reply_integer(reply) {
+            .Ok(n) => n,
+            .Err(err) => fail err,
+        }
+    }
+}
+
+@derive(Eq, Show)
+priv struct RedisSessionConfig {
+    priv cookie_name: str = "laravel_session",
+    priv ttl_ms: u64 = 86_400_000,
+    priv cookie_secure: bool = false,
+    priv same_site: str = "Lax",
+    priv encryption_key: str = "",
+}
+
+priv fn redis_session_shared() -> std.sync.Shared<std.sync.Mutex<RedisSessionConfig>> {
+    std.sync.Shared.new_mutex<RedisSessionConfig>(RedisSessionConfig {})
+}
+
+priv fn redis_session_counter() -> std.sync.Shared<std.sync.Mutex<u64>> {
+    std.sync.Shared.new_mutex<u64>(1)
+}
+
+priv fn redis_read_session_config(shared: std.sync.Shared<std.sync.Mutex<RedisSessionConfig>>) -> RedisSessionConfig {
+    std.sync.Shared.with_mutex<RedisSessionConfig, RedisSessionConfig>(shared, |mut data: RedisSessionConfig| -> RedisSessionConfig {
+        data.clone()
+    })
+}
+
+priv fn redis_random_secret() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes: Vec<u8> = std.sys.Random.bytes(32)?
+    std.enc.hex_str(bytes.view_of())
+}
+
+priv fn redis_session_cookie(cfg: RedisSessionConfig, id: str) -> Cookie {
+    let ttl_secs: u64 = cfg.ttl_ms / 1000
+    let c: Cookie = Cookie.new(cfg.cookie_name, id).max_age(ttl_secs).same_site(cfg.same_site)
+    if cfg.cookie_secure { c.secure() } else { c }
+}
+
+priv fn redis_next_session_id(secret: str, counter: std.sync.Shared<std.sync.Mutex<u64>>) -> str {
+    let current: u64 = std.sync.Shared.with_mutex<u64, u64>(counter, |mut data: u64| -> u64 {
+        let n: u64 = data
+        data += 1
+        n
+    })
+    SessionStore.derive_id(secret, current)
+}
+
+priv fn redis_decode_map_text(text: str) -> Map<str, str> {
+    let parsed: Option<Map<str, str>> = try {
+        .Some(std.json.decode<Map<str, str>>(text)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    parsed ?? Map.new<str, str>()
+}
+
+priv fn redis_decode_map_keyed(key: str, text: str) -> Map<str, str> {
+    if key.len() == 0 { return redis_decode_map_text(text) }
+    let enc: Encrypter = try { Encrypter.from_app_key(key)? } catch {
+        CryptoError.InvalidKey => return Map.new<str, str>(),
+        CryptoError.InvalidPayload => return Map.new<str, str>(),
+        CryptoError.EncryptFailed => return Map.new<str, str>(),
+    }
+    match enc.decrypt(text) {
+        .Some(value) => redis_decode_map_text(value),
+        .None => Map.new<str, str>(),
+    }
+}
+
+priv fn redis_encode_map_keyed(key: str, values: Map<str, str>) -> str needs { std.sys.Random } fails { sql.Error } {
+    let plain: str = std.json.encode(values.clone())
+    if key.len() == 0 { return plain }
+    let enc: Encrypter = try { Encrypter.from_app_key(key)? } catch {
+        CryptoError.InvalidKey => fail sql.Error.Usage,
+        CryptoError.InvalidPayload => fail sql.Error.Usage,
+        CryptoError.EncryptFailed => fail sql.Error.Usage,
+    }
+    try { enc.encrypt(plain)? } catch {
+        CryptoError.InvalidKey => fail sql.Error.Usage,
+        CryptoError.InvalidPayload => fail sql.Error.Usage,
+        CryptoError.EncryptFailed => fail sql.Error.Usage,
+    }
+}
+
+@derive(std.Json, Eq, Show)
+priv struct RedisSessionPayload {
+    priv values_json: str,
+    priv flash_json: str,
+    priv last_seen_ms: i64,
+}
+
+priv fn redis_session_key(id: str) -> str {
+    "laravel_session:$id"
+}
+
+priv fn redis_session_get_raw(config: RedisConfig, id: str) -> Option<str> needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let reply: RedisReply = Redis.command(config, ["GET", redis_session_key(id)]) catch { err => fail redis_sql_error(err) }
+    match redis_reply_bulk_opt(reply) {
+        .Ok(value) => value,
+        .Err(err) => fail err,
+    }
+}
+
+priv fn redis_session_set_raw(config: RedisConfig, id: str, payload: str, ttl_ms: u64) needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let args: Vec<str> = if ttl_ms > 0 {
+        let px: str = ""
+        px.push_u64(ttl_ms)
+        ["SET", redis_session_key(id), payload.clone(), "PX", px]
+    } else {
+        ["SET", redis_session_key(id), payload.clone()]
+    }
+    let reply: RedisReply = Redis.command(config, args) catch { err => fail redis_sql_error(err) }
+    match redis_reply_ok(reply) {
+        .Ok(_) => (),
+        .Err(err) => fail err,
+    }
+}
+
+priv fn redis_session_exists(config: RedisConfig, id: str) -> bool needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let reply: RedisReply = Redis.command(config, ["EXISTS", redis_session_key(id)]) catch { err => fail redis_sql_error(err) }
+    match redis_reply_integer(reply) {
+        .Ok(n) => n > 0,
+        .Err(err) => fail err,
+    }
+}
+
+priv fn redis_fresh_session_id(
+    config: RedisConfig,
+    secret: str,
+    counter: std.sync.Shared<std.sync.Mutex<u64>>,
+) -> str needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let attempts: u64 = 0
+    while attempts < 8 {
+        let candidate: str = redis_next_session_id(secret, counter)
+        if !redis_session_exists(config, candidate)? {
+            return candidate
+        }
+        attempts += 1
+    }
+    redis_next_session_id(secret, counter)
+}
+
+/// Session layer stored in Redis under `laravel_session:<id>` with a sliding TTL. Payloads are
+/// JSON (and AES-GCM encrypted when `use_encryption` is configured).
+pub layer Sessions.Redis(config: RedisConfig): Sessions needs {
+    std.sys.Net,
+    std.sys.Dns,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.TlsRoots,
+    tls.Tls,
+} fails { sql.Error, std.os.Errno } {
+    let secret: str = redis_random_secret()?
+    let cfg_store: std.sync.Shared<std.sync.Mutex<RedisSessionConfig>> = redis_session_shared()
+    let counter: std.sync.Shared<std.sync.Mutex<u64>> = redis_session_counter()
+
+    fn configure(cookie_name: str, ttl_ms: u64, cookie_secure: bool, same_site: str) {
+        std.sync.Shared.with_mutex<RedisSessionConfig, ()>(cfg_store, |mut data: RedisSessionConfig| -> () {
+            data.cookie_name = cookie_name.clone()
+            data.ttl_ms = ttl_ms
+            data.cookie_secure = cookie_secure
+            data.same_site = same_site.clone()
+        })
+    }
+
+    fn use_encryption(key: str) {
+        std.sync.Shared.with_mutex<RedisSessionConfig, ()>(cfg_store, |mut data: RedisSessionConfig| -> () {
+            data.encryption_key = key.clone()
+        })
+    }
+
+    fn begin(req: Request, now_ms: u64) -> Session fails { sql.Error } {
+        let cfg: RedisSessionConfig = redis_read_session_config(cfg_store)
+        let .Some(cookie_id) = req.cookie(cfg.cookie_name) else {
+            let id: str = redis_fresh_session_id(config, secret, counter)?
+            return Session.from_parts(id, Map.new<str, str>(), Map.new<str, str>())
+        }
+        let raw: Option<str> = redis_session_get_raw(config, cookie_id)?
+        let .Some(text) = raw else {
+            let id: str = redis_fresh_session_id(config, secret, counter)?
+            return Session.from_parts(id, Map.new<str, str>(), Map.new<str, str>())
+        }
+        let payload: Option<RedisSessionPayload> = try {
+            .Some(std.json.decode<RedisSessionPayload>(text)?)
+        } catch {
+            std.json.Bad { .. } => .None,
+        }
+        let .Some(stored) = payload else {
+            let id: str = redis_fresh_session_id(config, secret, counter)?
+            return Session.from_parts(id, Map.new<str, str>(), Map.new<str, str>())
+        }
+        let last: u64 = if stored.last_seen_ms < 0 { 0 } else { stored.last_seen_ms.to_u64() }
+        if now_ms > last && now_ms - last > cfg.ttl_ms {
+            let id: str = redis_fresh_session_id(config, secret, counter)?
+            return Session.from_parts(id, Map.new<str, str>(), Map.new<str, str>())
+        }
+        let values: Map<str, str> = redis_decode_map_keyed(cfg.encryption_key, stored.values_json)
+        let flash: Map<str, str> = redis_decode_map_keyed(cfg.encryption_key, stored.flash_json)
+        Session.from_parts(cookie_id, values, flash)
+    }
+
+    fn commit(session: Session, now_ms: u64) -> Cookie fails { sql.Error } {
+        let cfg: RedisSessionConfig = redis_read_session_config(cfg_store)
+        let old_id: str = session.id.clone()
+        let id: str = if session.rotates_id() { redis_fresh_session_id(config, secret, counter)? } else { old_id.clone() }
+        if id != old_id {
+            let reply: RedisReply = Redis.command(config, ["DEL", redis_session_key(old_id)]) catch { err => fail redis_sql_error(err) }
+            match redis_reply_ok(reply) {
+                .Ok(_) => (),
+                .Err(err) => fail err,
+            }
+        }
+        let values_json: str = redis_encode_map_keyed(cfg.encryption_key, session.values)?
+        let flash_json: str = redis_encode_map_keyed(cfg.encryption_key, session.flash_next)?
+        let stamp: i64 = if now_ms > std.i64.MAX.to_u64() { std.i64.MAX } else { now_ms.to_i64() }
+        let payload: RedisSessionPayload = RedisSessionPayload { values_json, flash_json, last_seen_ms: stamp }
+        redis_session_set_raw(config, id, std.json.encode(payload), cfg.ttl_ms)?
+        redis_session_cookie(cfg, id)
+    }
+
+    fn has(id: str) -> bool fails { sql.Error } {
+        redis_session_exists(config, id)?
+    }
+
+    fn destroy(id: str) -> bool fails { sql.Error } {
+        let reply: RedisReply = Redis.command(config, ["DEL", redis_session_key(id)]) catch { err => fail redis_sql_error(err) }
+        match redis_reply_integer(reply) {
+            .Ok(n) => n > 0,
+            .Err(err) => fail err,
+        }
+    }
+
+    fn gc(_now_ms: u64) -> u64 fails { sql.Error } {
+        0
+    }
+
+    fn len() -> u64 fails { sql.Error } {
+        let reply: RedisReply = Redis.command(config, ["KEYS", "laravel_session:*"]) catch { err => fail redis_sql_error(err) }
+        match reply {
+            .Array(values) => values.len(),
+            .Error { .. } => fail sql.Error.Usage,
+            _ => 0,
+        }
+    }
+}
+
+/// Envelope for one [[RedisQueue]] job persisted in a Redis list.
+@derive(std.Json, Eq, Show)
+pub struct RedisQueueJob {
+    pub id: i64,
+    pub job_json: str,
+    pub attempts: u64,
+    pub available_at_ms: i64,
+    pub priority: i64 = 0,
+    pub unique_key: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RedisFailedJob {
+    pub id: i64,
+    pub job_json: str,
+    pub attempts: u64,
+    pub error: str,
+}
+
+/// Redis-list-backed generic job queue using the same handler/retry contract as [[Queue]] and
+/// [[DatabaseQueue]]. Jobs are JSON envelopes stored in `<prefix>:jobs` and failures in
+/// `<prefix>:failed`; each operation opens a short-lived connection via [[Redis.command]].
+pub struct RedisQueue<J: std.Storable + std.Clone + Discard + std.Json> {
+    pub handler: fn(J, u64) -> JobResult,
+    pub config: RedisConfig,
+    pub prefix: str = "laravel_queue",
+    priv max_attempts: u64 = 3,
+    priv backoff_ms: u64 = 1000,
+    priv backoff_exponential: bool = false,
+}
+
+/// Creates a Redis queue using `prefix` as its key namespace.
+pub fn RedisQueue.new<J: std.Storable + std.Clone + std.Json>(
+    config: RedisConfig,
+    prefix: str,
+    handler: fn(J, u64) -> JobResult,
+) -> RedisQueue<J> {
+    RedisQueue { handler, config: config.clone(), prefix: prefix.clone() }
+}
+
+pub fn RedisQueue.set_max_attempts<J: std.Storable + std.Clone + std.Json>(mut q: RedisQueue<J>, attempts: u64) {
+    q.max_attempts = if attempts == 0 { 1 } else { attempts }
+}
+
+pub fn RedisQueue.set_backoff_ms<J: std.Storable + std.Clone + std.Json>(mut q: RedisQueue<J>, ms: u64) {
+    q.backoff_ms = ms
+}
+
+pub fn RedisQueue.set_backoff_exponential<J: std.Storable + std.Clone + std.Json>(mut q: RedisQueue<J>, enabled: bool) {
+    q.backoff_exponential = enabled
+}
+
+priv fn rq_jobs_key(q_prefix: str) -> str {
+    "$q_prefix:jobs"
+}
+
+priv fn rq_failed_key(q_prefix: str) -> str {
+    "$q_prefix:failed"
+}
+
+priv fn rq_seq_key(q_prefix: str) -> str {
+    "$q_prefix:seq"
+}
+
+priv fn rq_list(config: RedisConfig, key: str) -> Vec<RedisQueueJob> needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let reply: RedisReply = Redis.command(config, ["LRANGE", key.clone(), "0", "-1"]) catch { err => fail redis_sql_error(err) }
+    let out: Vec<RedisQueueJob> = []
+    match reply {
+        .Array(items) => {
+            for item in items {
+                match item {
+                    .Bulk(.Some(text)) => {
+                        let decoded: Option<RedisQueueJob> = try {
+                            .Some(std.json.decode<RedisQueueJob>(text)?)
+                        } catch {
+                            std.json.Bad { .. } => .None,
+                        }
+                        let .Some(job) = decoded else { fail sql.Error.Usage }
+                        out.push(job)
+                    },
+                    .Error { .. } => fail sql.Error.Usage,
+                    _ => (),
+                }
+            }
+        },
+        .Error { .. } => fail sql.Error.Usage,
+        _ => (),
+    }
+    out
+}
+
+priv fn rq_push_list(config: RedisConfig, key: str, job: RedisQueueJob) needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let reply: RedisReply = Redis.command(config, ["RPUSH", key.clone(), std.json.encode(job)]) catch { err => fail redis_sql_error(err) }
+    match redis_reply_ok(reply) {
+        .Ok(_) => (),
+        .Err(err) => fail err,
+    }
+}
+
+priv fn rq_delete_key(config: RedisConfig, key: str) needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let reply: RedisReply = Redis.command(config, ["DEL", key.clone()]) catch { err => fail redis_sql_error(err) }
+    match redis_reply_ok(reply) {
+        .Ok(_) => (),
+        .Err(err) => fail err,
+    }
+}
+
+priv fn rq_next_id(config: RedisConfig, prefix: str) -> i64 needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let reply: RedisReply = Redis.command(config, ["INCR", rq_seq_key(prefix)]) catch { err => fail redis_sql_error(err) }
+    match redis_reply_integer(reply) {
+        .Ok(n) => n,
+        .Err(err) => fail err,
+    }
+}
+
+fn redis_queue_now_i64(now_ms: u64) -> i64 {
+    if now_ms > std.i64.MAX.to_u64() { std.i64.MAX } else { now_ms.to_i64() }
+}
+
+pub fn RedisQueue.dispatch<J: std.Storable + std.Clone + std.Json>(
+    q: RedisQueue<J>,
+    job: J,
+    now_ms: u64,
+) -> i64 needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    RedisQueue.later(q, job, 0, now_ms)?
+}
+
+pub fn RedisQueue.later<J: std.Storable + std.Clone + std.Json>(
+    q: RedisQueue<J>,
+    job: J,
+    delay_ms: u64,
+    now_ms: u64,
+) -> i64 needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let id: i64 = rq_next_id(q.config, q.prefix)?
+    let available: u64 = saturating_add_redis(now_ms, delay_ms)
+    let entry: RedisQueueJob = RedisQueueJob {
+        id,
+        job_json: std.json.encode(job),
+        attempts: 0,
+        available_at_ms: redis_queue_now_i64(available),
+        priority: 0,
+        unique_key: .None,
+    }
+    rq_push_list(q.config, rq_jobs_key(q.prefix), entry)?
+    id
+}
+
+pub fn RedisQueue.dispatch_priority<J: std.Storable + std.Clone + std.Json>(
+    q: RedisQueue<J>,
+    job: J,
+    priority: i64,
+    now_ms: u64,
+) -> i64 needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let id: i64 = rq_next_id(q.config, q.prefix)?
+    let entry: RedisQueueJob = RedisQueueJob {
+        id,
+        job_json: std.json.encode(job),
+        attempts: 0,
+        available_at_ms: redis_queue_now_i64(now_ms),
+        priority,
+        unique_key: .None,
+    }
+    rq_push_list(q.config, rq_jobs_key(q.prefix), entry)?
+    id
+}
+
+pub fn RedisQueue.dispatch_unique<J: std.Storable + std.Clone + std.Json>(
+    q: RedisQueue<J>,
+    job: J,
+    key: str,
+    now_ms: u64,
+) -> Option<i64> needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let jobs: Vec<RedisQueueJob> = rq_list(q.config, rq_jobs_key(q.prefix))?
+    for existing in jobs {
+        if existing.unique_key is .Some(existing_key) {
+            if existing_key == key { return .None }
+        }
+    }
+    let id: i64 = rq_next_id(q.config, q.prefix)?
+    let entry: RedisQueueJob = RedisQueueJob {
+        id,
+        job_json: std.json.encode(job),
+        attempts: 0,
+        available_at_ms: redis_queue_now_i64(now_ms),
+        priority: 0,
+        unique_key: .Some(key.clone()),
+    }
+    rq_push_list(q.config, rq_jobs_key(q.prefix), entry)?
+    .Some(id)
+}
+
+pub fn RedisQueue.pending<J: std.Storable + std.Clone + std.Json>(q: RedisQueue<J>) -> u64 needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let reply: RedisReply = Redis.command(q.config, ["LLEN", rq_jobs_key(q.prefix)]) catch { err => fail redis_sql_error(err) }
+    match redis_reply_integer(reply) {
+        .Ok(n) => if n < 0 { 0 } else { n.to_u64() },
+        .Err(err) => fail err,
+    }
+}
+
+priv fn rq_failed_list(config: RedisConfig, prefix: str) -> Vec<RedisFailedJob> needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let reply: RedisReply = Redis.command(config, ["LRANGE", rq_failed_key(prefix), "0", "-1"]) catch { err => fail redis_sql_error(err) }
+    let out: Vec<RedisFailedJob> = []
+    match reply {
+        .Array(items) => {
+            for item in items {
+                match item {
+                    .Bulk(.Some(text)) => {
+                        let decoded: Option<RedisFailedJob> = try {
+                            .Some(std.json.decode<RedisFailedJob>(text)?)
+                        } catch {
+                            std.json.Bad { .. } => .None,
+                        }
+                        let .Some(job) = decoded else { fail sql.Error.Usage }
+                        out.push(job)
+                    },
+                    .Error { .. } => fail sql.Error.Usage,
+                    _ => (),
+                }
+            }
+        },
+        .Error { .. } => fail sql.Error.Usage,
+        _ => (),
+    }
+    out
+}
+
+pub fn RedisQueue.failed_count<J: std.Storable + std.Clone + std.Json>(q: RedisQueue<J>) -> u64 needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let reply: RedisReply = Redis.command(q.config, ["LLEN", rq_failed_key(q.prefix)]) catch { err => fail redis_sql_error(err) }
+    match redis_reply_integer(reply) {
+        .Ok(n) => if n < 0 { 0 } else { n.to_u64() },
+        .Err(err) => fail err,
+    }
+}
+
+pub fn RedisQueue.failed<J: std.Storable + std.Clone + std.Json>(q: RedisQueue<J>) -> Vec<FailedJob<J>> needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let items: Vec<RedisFailedJob> = rq_failed_list(q.config, q.prefix)?
+    let out: Vec<FailedJob<J>> = []
+    for item in items {
+        let job: J = try { std.json.decode<J>(item.job_json)? } catch { _ => fail sql.Error.Usage }
+        let id: u64 = if item.id < 0 { 0 } else { item.id.to_u64() }
+        out.push(FailedJob { id, job, attempts: item.attempts, error: item.error.clone() })
+    }
+    out
+}
+
+pub fn RedisQueue.work<J: std.Storable + std.Clone + std.Json>(q: RedisQueue<J>, now_ms: u64) -> WorkReport needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let jobs: Vec<RedisQueueJob> = rq_list(q.config, rq_jobs_key(q.prefix))?
+    let now_i: i64 = redis_queue_now_i64(now_ms)
+    let due: Vec<RedisQueueJob> = []
+    let waiting: Vec<RedisQueueJob> = []
+    for item in move jobs {
+        if item.available_at_ms <= now_i { due.push(item) } else { waiting.push(item) }
+    }
+    due.sort_by { a, b => if a.priority > b.priority { .Less } else if a.priority < b.priority { .Greater } else if a.id < b.id { .Less } else if a.id > b.id { .Greater } else { .Equal } }
+    let report: WorkReport = WorkReport { processed: 0, succeeded: 0, released: 0, failed: 0 }
+    let remaining: Vec<RedisQueueJob> = waiting.clone()
+    let handler: fn(J, u64) -> JobResult = q.handler
+    for item in move due {
+        let job: J = try { std.json.decode<J>(item.job_json.clone())? } catch { _ => fail sql.Error.Usage }
+        let attempt: u64 = item.attempts + 1
+        let outcome: JobResult = handler(job.clone(), attempt).clone()
+        report.processed += 1
+        match outcome {
+            .Done => report.succeeded += 1,
+            .Retry(reason) => {
+                if attempt >= q.max_attempts {
+                    report.failed += 1
+                    let failed_entry: RedisFailedJob = RedisFailedJob {
+                        id: item.id,
+                        job_json: item.job_json.clone(),
+                        attempts: attempt,
+                        error: reason,
+                    }
+                    let encoded: str = std.json.encode(failed_entry)
+                    let reply: RedisReply = Redis.command(q.config, ["RPUSH", rq_failed_key(q.prefix), encoded]) catch { err => fail redis_sql_error(err) }
+                    match redis_reply_ok(reply) { .Ok(_) => (), .Err(err) => fail err }
+                } else {
+                    report.released += 1
+                    let delay: u64 = retry_delay_ms(q.backoff_ms, attempt, q.backoff_exponential)
+                    let next_available: u64 = saturating_add_redis(now_ms, delay)
+                    remaining.push(RedisQueueJob {
+                        id: item.id,
+                        job_json: item.job_json,
+                        attempts: attempt,
+                        available_at_ms: redis_queue_now_i64(next_available),
+                        priority: item.priority,
+                        unique_key: item.unique_key,
+                    })
+                }
+            },
+            .Fail(reason) => {
+                report.failed += 1
+                let failed_entry: RedisFailedJob = RedisFailedJob {
+                    id: item.id,
+                    job_json: item.job_json.clone(),
+                    attempts: attempt,
+                    error: reason,
+                }
+                let encoded: str = std.json.encode(failed_entry)
+                let reply: RedisReply = Redis.command(q.config, ["RPUSH", rq_failed_key(q.prefix), encoded]) catch { err => fail redis_sql_error(err) }
+                match redis_reply_ok(reply) { .Ok(_) => (), .Err(err) => fail err }
+            },
+        }
+    }
+    rq_delete_key(q.config, rq_jobs_key(q.prefix))?
+    for item in remaining {
+        rq_push_list(q.config, rq_jobs_key(q.prefix), item)?
+    }
+    report
+}
+
+pub fn RedisQueue.retry_failed<J: std.Storable + std.Clone + std.Json>(q: RedisQueue<J>, now_ms: u64) -> u64 needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    let items: Vec<RedisFailedJob> = rq_failed_list(q.config, q.prefix)?
+    let count: u64 = items.len()
+    for item in move items {
+        let entry: RedisQueueJob = RedisQueueJob {
+            id: item.id,
+            job_json: item.job_json,
+            attempts: 0,
+            available_at_ms: redis_queue_now_i64(now_ms),
+            priority: 0,
+            unique_key: .None,
+        }
+        rq_push_list(q.config, rq_jobs_key(q.prefix), entry)?
+    }
+    rq_delete_key(q.config, rq_failed_key(q.prefix))?
+    count
+}
+
+pub fn RedisQueue.clear<J: std.Storable + std.Clone + std.Json>(q: RedisQueue<J>) needs {
+    std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls,
+} fails { sql.Error } {
+    rq_delete_key(q.config, rq_jobs_key(q.prefix))?
+    rq_delete_key(q.config, rq_failed_key(q.prefix))?
+}
+
+priv fn saturating_add_redis(a: u64, b: u64) -> u64 {
+    if std.u64.MAX - a < b { std.u64.MAX } else { a + b }
+}

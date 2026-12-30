@@ -1,0 +1,708 @@
+/// Real SMTP delivery: [[SmtpConfig]] plus the [[Mail.Smtp]] layer. The client speaks enough of
+/// RFC 5321 for transactional delivery: `EHLO`, implicit TLS or `STARTTLS`, `AUTH PLAIN`/`LOGIN`,
+/// one envelope per message (`MAIL FROM`, `RCPT TO` for To/Cc/Bcc), dot-stuffed `DATA`, and `QUIT`.
+/// Message bytes are rendered by [[MailMessage.render]] and headers are sanitized against CR/LF
+/// injection before they reach the wire.
+namespace laravel
+
+/// How [[Mail.Smtp]] protects the connection to the SMTP server.
+@derive(Eq, Show, Copy)
+pub enum SmtpEncryption {
+    /// Plain TCP (usually only for a local relay or a test server).
+    None,
+    /// Connect in plaintext, run `EHLO`, then upgrade with `STARTTLS` before authenticating.
+    StartTls,
+    /// Implicit TLS from the first byte (SMTPS, normally port 465).
+    Tls,
+}
+
+/// Failure from the SMTP transport or server.
+@derive(Eq, Show)
+pub enum SmtpError {
+    Connection,
+    Timeout,
+    Protocol { code: u16, message: str },
+    Authentication { message: str },
+    Tls { message: str },
+    Io { message: str },
+}
+
+/// Describes `err` for logs and HTTP error pages.
+pub fn SmtpError.describe(err: SmtpError) -> str {
+    match err {
+        .Connection => "SMTP connection failed",
+        .Timeout => "SMTP connection timed out",
+        .Protocol { code, message } => "SMTP server answered $code: $message",
+        .Authentication { message } => "SMTP authentication failed: $message",
+        .Tls { message } => "SMTP TLS failed: $message",
+        .Io { message } => "SMTP I/O failed: $message",
+    }
+}
+
+/// SMTP server settings used by [[Mail.Smtp]] and [[Smtp.send]].
+@derive(Eq, Show)
+pub struct SmtpConfig {
+    pub host: str = "127.0.0.1",
+    pub port: u16 = 25,
+    pub username: str = "",
+    pub password: str = "",
+    pub from: str = "",
+    pub encryption: SmtpEncryption = .None,
+    pub helo_domain: str = "localhost",
+    pub timeout_ms: u64 = 10_000,
+}
+
+/// Creates a plaintext SMTP configuration for `host:port`.
+pub fn SmtpConfig.new(host: str, port: u16) -> SmtpConfig {
+    SmtpConfig { host: host.clone(), port }
+}
+
+/// Sets `username`/`password` used for `AUTH PLAIN` or `AUTH LOGIN`.
+pub fn SmtpConfig.with_credentials(move config: SmtpConfig, username: str, password: str) -> SmtpConfig {
+    config.username = username.clone()
+    config.password = password.clone()
+    config
+}
+
+/// Sets the connection security mode.
+pub fn SmtpConfig.with_encryption(move config: SmtpConfig, encryption: SmtpEncryption) -> SmtpConfig {
+    config.encryption = encryption
+    config
+}
+
+/// Sets the fallback envelope sender used when a message was created without a `From` address.
+pub fn SmtpConfig.with_from(move config: SmtpConfig, from: str) -> SmtpConfig {
+    config.from = from.clone()
+    config
+}
+
+/// Sets the `EHLO` greeting domain.
+pub fn SmtpConfig.with_helo_domain(move config: SmtpConfig, domain: str) -> SmtpConfig {
+    config.helo_domain = domain.clone()
+    config
+}
+
+/// Sets the connect/TLS/read budget in milliseconds.
+pub fn SmtpConfig.with_timeout_ms(move config: SmtpConfig, ms: u64) -> SmtpConfig {
+    config.timeout_ms = ms
+    config
+}
+
+/// Builds SMTP settings from `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`,
+/// `MAIL_FROM_ADDRESS`, `MAIL_ENCRYPTION`, `MAIL_HELO_DOMAIN`, and `MAIL_TIMEOUT_MS`.
+pub fn SmtpConfig.from_config(config: Config) -> SmtpConfig {
+    let raw_enc: str = std.text.ascii_lower_str(config.get("MAIL_ENCRYPTION", "none").trim().clone())
+    let encryption: SmtpEncryption = if raw_enc == "tls" || raw_enc == "ssl" || raw_enc == "smtps" {
+        .Tls
+    } else if raw_enc == "starttls" {
+        .StartTls
+    } else {
+        .None
+    }
+    SmtpConfig {
+        host: config.get("MAIL_HOST", "127.0.0.1"),
+        port: config.u16("MAIL_PORT", 25),
+        username: config.get("MAIL_USERNAME", ""),
+        password: config.get("MAIL_PASSWORD", ""),
+        from: config.get("MAIL_FROM_ADDRESS", ""),
+        encryption,
+        helo_domain: config.get("MAIL_HELO_DOMAIN", "localhost"),
+        timeout_ms: config.u64("MAIL_TIMEOUT_MS", 10_000),
+    }
+}
+
+/// Parsed `EHLO` capabilities advertised by the server.
+@derive(Eq, Show)
+pub struct SmtpCapabilities {
+    pub starttls: bool,
+    pub auth: Vec<str>,
+    pub extensions: Vec<str>,
+}
+
+/// Extracts `STARTTLS` and `AUTH` mechanisms from an `EHLO` response text (one line per entry).
+pub fn smtp_parse_capabilities(text: str) -> SmtpCapabilities {
+    let starttls: bool = false
+    let auth: Vec<str> = []
+    let extensions: Vec<str> = []
+    let lines: Vec<str> = text.split("\n")
+    let index: u64 = 0
+    for raw in lines {
+        let line: str = raw.trim().clone()
+        if line.len() == 0 { continue }
+        index += 1
+        if index == 1 && line.len() >= 4 && line[..4].eq_ignore_ascii_case("250 ") { continue }
+        let upper: str = std.text.ascii_upper_str(line)
+        if upper == "STARTTLS" || upper.starts_with("STARTTLS ") {
+            starttls = true
+        }
+        if upper.starts_with("AUTH ") || upper.starts_with("AUTH=") {
+            let rest: str = if upper.starts_with("AUTH=") { upper[5..].clone() } else { upper[5..].clone() }
+            for part in rest.split(" ") {
+                let mechanism: str = part.trim().clone()
+                if mechanism.len() > 0 && !auth.contains(mechanism.clone()) {
+                    auth.push(mechanism)
+                }
+            }
+        }
+        extensions.push(upper)
+    }
+    SmtpCapabilities { starttls, auth, extensions }
+}
+
+/// Percent-free base64 `AUTH PLAIN` argument: `base64("\0username\0password")`.
+pub fn smtp_auth_plain(username: str, password: str) -> str {
+    let raw: str = "\u{0}"
+    raw.push(username)
+    raw.push("\u{0}")
+    raw.push(password)
+    std.enc.base64_str(std.bytes.of_str(raw).view_of(), .Standard)
+}
+
+/// Base64 argument for one step of `AUTH LOGIN`.
+pub fn smtp_auth_login_step(value: str) -> str {
+    std.enc.base64_str(std.bytes.of_str(value).view_of(), .Standard)
+}
+
+/// Extracts the bare address from `"Ada <ada@example.com>"` or `"ada@example.com"`, stripping
+/// CR/LF and surrounding whitespace.
+pub fn smtp_address(value: str) -> str {
+    let clean: str = mail_header_safe(value).trim().clone()
+    let open: u64 = clean.find("<") ?? clean.len()
+    if open < clean.len() {
+        let rest: str = clean[open + 1..].clone()
+        let close: u64 = rest.find(">") ?? rest.len()
+        return rest[..close].trim().clone()
+    }
+    clean
+}
+
+/// Envelope sender and deduplicated recipients for one message.
+@derive(Eq, Show)
+pub struct SmtpEnvelope {
+    pub from: str,
+    pub recipients: Vec<str>,
+    pub data: str,
+}
+
+/// Builds the SMTP envelope (sender, To/Cc/Bcc recipients, and dot-stuffed DATA payload) for
+/// `message`, using `fallback_from` when the message has no sender.
+pub fn smtp_envelope(message: MailMessage, fallback_from: str) -> SmtpEnvelope {
+    let from_raw: str = if message.from.trim().len() > 0 { message.from.clone() } else { fallback_from.clone() }
+    let from: str = smtp_address(from_raw)
+    let recipients: Vec<str> = []
+    for address in message.to {
+        add_recipient(mut recipients, address)
+    }
+    for address in message.cc {
+        add_recipient(mut recipients, address)
+    }
+    for address in message.bcc {
+        add_recipient(mut recipients, address)
+    }
+    SmtpEnvelope { from, recipients, data: smtp_data(message) }
+}
+
+priv fn add_recipient(mut recipients: Vec<str>, raw: str) {
+    let address: str = smtp_address(raw)
+    if address.len() > 0 && !recipients.contains(address.clone()) {
+        recipients.push(address)
+    }
+}
+
+/// Renders `message` and dot-stuffs every line for the SMTP `DATA` phase, normalizing line
+/// endings to CRLF and always ending with a single CRLF so `\r\n.\r\n` terminates the payload.
+pub fn smtp_data(message: MailMessage) -> str {
+    let rendered: str = message.render()
+    let normalized: str = rendered.replace("\r\n", "\n").replace("\r", "\n")
+    let out: str = ""
+    loop (i: u64 = 0) {
+        if i >= normalized.len() { break }
+        let nl: u64 = normalized.find_from("\n", i) ?? normalized.len()
+        let line: str = normalized[i..nl].clone()
+        if line.starts_with(".") { out.push(".") }
+        out.push(line)
+        out.push("\r\n")
+        if nl >= normalized.len() { break }
+        continue(nl + 1)
+    }
+    out
+}
+
+/// SMTP status reply: numeric `code` and the joined text lines.
+@derive(Eq, Show)
+pub struct SmtpReply {
+    pub code: u16,
+    pub message: str,
+}
+
+/// Parses one or more SMTP response lines (`250-first`, `250 last`) into a [[SmtpReply]].
+pub fn smtp_parse_reply(lines: Vec<str>) -> Result<SmtpReply, SmtpError> {
+    if lines.len() == 0 {
+        return .Err(SmtpError.Protocol { code: 0, message: "empty SMTP reply" })
+    }
+    let code: u16 = 0
+    let text: str = ""
+    let first: bool = true
+    for raw in lines {
+        let line: str = raw.replace("\r", "")
+        if line.len() < 3 { return .Err(SmtpError.Protocol { code: 0, message: "malformed SMTP reply" }) }
+        let parsed: u16 = 0
+        for i in 0..3 {
+            let b: u8 = line.byte(i)
+            if b < '0' || b > '9' {
+                return .Err(SmtpError.Protocol { code: 0, message: "malformed SMTP status" })
+            }
+            parsed = parsed * 10 + (b - '0').to_u16()
+        }
+        if first {
+            code = parsed
+            first = false
+        } else if parsed != code {
+            return .Err(SmtpError.Protocol { code: parsed, message: "mismatched multiline reply" })
+        }
+        if line.len() > 4 {
+            if text.len() > 0 { text.push("\n") }
+            text.push(line[4..].clone())
+        }
+    }
+    .Ok(SmtpReply { code, message: text })
+}
+
+priv enum SmtpIo {
+    Plain { fd: std.os.Fd },
+    Tls { sock: http.Socket },
+    Closed,
+}
+
+priv struct SmtpConnection {
+    priv io: SmtpIo,
+    priv rx: std.bytes.Bytes,
+    priv rx_at: u64 = 0,
+    priv deadline: u64,
+}
+
+priv fn smtp_close(move conn: SmtpConnection) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    match move conn.io {
+        .Plain { fd } => std.sys.Net.close_quiet(move fd),
+        .Tls { sock } => sock.close_before(conn.deadline),
+        .Closed => (),
+    }
+}
+
+priv fn smtp_dispose_io(move io: SmtpIo, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    match move io {
+        .Plain { fd } => std.sys.Net.close_quiet(move fd),
+        .Tls { sock } => sock.close_before(deadline),
+        .Closed => (),
+    }
+}
+
+priv fn smtp_put_io(mut conn: SmtpConnection, move io: SmtpIo) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    let old: SmtpIo = std.mem.replace(mut conn.io, io)
+    smtp_dispose_io(move old, conn.deadline)
+}
+
+priv fn smtp_io_write(mut conn: SmtpConnection, data: [u8]) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { SmtpError } {
+    let io: SmtpIo = std.mem.replace(mut conn.io, SmtpIo.Closed)
+    match move io {
+        .Plain { fd } => {
+            std.sys.Net.send(fd, data) catch {
+                _ => {
+                    smtp_put_io(mut conn, .Plain { fd })
+                    fail SmtpError.Io { message: "socket write failed" }
+                },
+            }
+            smtp_put_io(mut conn, .Plain { fd })
+        },
+        .Tls { sock } => {
+            let current = sock
+            current.write_all(data, conn.deadline) catch {
+                _ => {
+                    smtp_put_io(mut conn, .Tls { sock: current })
+                    fail SmtpError.Io { message: "socket write failed" }
+                },
+            }
+            smtp_put_io(mut conn, .Tls { sock: current })
+        },
+        .Closed => fail SmtpError.Connection,
+    }
+}
+
+priv fn smtp_io_read_line(mut conn: SmtpConnection, max_bytes: u64) -> Option<str>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { SmtpError } {
+    let io: SmtpIo = std.mem.replace(mut conn.io, SmtpIo.Closed)
+    match move io {
+        .Plain { fd } => {
+            let line: Option<str> = smtp_plain_read_line(mut conn, fd, max_bytes) catch {
+                err => {
+                    smtp_put_io(mut conn, .Plain { fd })
+                    fail err
+                },
+            }
+            smtp_put_io(mut conn, .Plain { fd })
+            line
+        },
+        .Tls { sock } => {
+            let current = sock
+            let line: Option<str> = current.read_line_str(max_bytes, conn.deadline) catch {
+                std.sys.IoError { .. } => {
+                    smtp_put_io(mut conn, .Tls { sock: current })
+                    fail SmtpError.Io { message: "socket read failed" }
+                },
+                std.io.TooLong { .. } => {
+                    smtp_put_io(mut conn, .Tls { sock: current })
+                    fail SmtpError.Protocol { code: 0, message: "SMTP line too long" }
+                },
+                std.Malformed { .. } => {
+                    smtp_put_io(mut conn, .Tls { sock: current })
+                    fail SmtpError.Protocol { code: 0, message: "non-UTF-8 SMTP line" }
+                },
+                err => {
+                    smtp_put_io(mut conn, .Tls { sock: current })
+                    fail SmtpError.Tls { message: std.text.show(err) }
+                },
+            }
+            smtp_put_io(mut conn, .Tls { sock: current })
+            line
+        },
+        .Closed => fail SmtpError.Connection,
+    }
+}
+
+priv fn smtp_plain_read_line(mut conn: SmtpConnection, fd: std.os.Fd, max_bytes: u64) -> Option<str>
+    needs { std.sys.Net } fails { SmtpError } {
+    loop {
+        let avail: u64 = conn.rx.len()
+        if conn.rx_at < avail {
+            let nl: u64 = std.bytes.find_byte(conn.rx.view_of(), conn.rx_at, avail, '\n')
+            if nl < avail {
+                let end: u64 = nl
+                if end > conn.rx_at && conn.rx.byte(end - 1) == '\r' { end -= 1 }
+                let line: str = try {
+                    std.bytes.to_str(conn.rx.view_range(conn.rx_at, end))?
+                } catch {
+                    std.Malformed { .. } => fail SmtpError.Protocol { code: 0, message: "non-UTF-8 SMTP line" },
+                }
+                conn.rx_at = nl + 1
+                if conn.rx_at >= conn.rx.len() {
+                    conn.rx = std.bytes.Bytes.new()
+                    conn.rx_at = 0
+                }
+                return .Some(line)
+            }
+            if avail - conn.rx_at > max_bytes {
+                fail SmtpError.Protocol { code: 0, message: "SMTP line too long" }
+            }
+        }
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
+        let got: u64 = try {
+            std.sys.Net.recv(fd, mut chunk)?
+        } catch {
+            std.sys.IoError { .. } => fail SmtpError.Io { message: "socket read failed" },
+        }
+        if got == 0 {
+            if conn.rx.len() == conn.rx_at { return .None }
+            let line: str = try {
+                std.bytes.to_str(conn.rx.view_range(conn.rx_at, conn.rx.len()))?
+            } catch {
+                std.Malformed { .. } => fail SmtpError.Protocol { code: 0, message: "non-UTF-8 SMTP line" },
+            }
+            conn.rx = std.bytes.Bytes.new()
+            conn.rx_at = 0
+            return .Some(line)
+        }
+        conn.rx.push_bytes(chunk.view_of())
+    }
+}
+
+priv fn smtp_read_reply(mut conn: SmtpConnection) -> SmtpReply
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { SmtpError } {
+    let lines: Vec<str> = []
+    let count: u64 = 0
+    while count < 100 {
+        let .Some(line) = smtp_io_read_line(mut conn, 8192)? else {
+            fail SmtpError.Connection
+        }
+        lines.push(line.clone())
+        if line.len() < 4 || line.byte(3) != '-' {
+            break
+        }
+        count += 1
+    }
+    let reply: SmtpReply = smtp_parse_reply(lines) catch { err => fail err }
+    reply
+}
+
+priv fn smtp_expect(mut conn: SmtpConnection, expected: u16) -> SmtpReply
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { SmtpError } {
+    let reply: SmtpReply = smtp_read_reply(mut conn)?
+    if reply.code != expected {
+        fail SmtpError.Protocol { code: reply.code, message: reply.message }
+    }
+    reply
+}
+
+priv fn smtp_send_command(mut conn: SmtpConnection, line: str) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { SmtpError } {
+    let payload: str = "$line\r\n"
+    smtp_io_write(mut conn, std.bytes.of_str(payload).view_of())?
+}
+
+priv fn smtp_resolve_fd(config: SmtpConfig) -> std.os.Fd
+    needs { std.sys.Net, std.sys.Dns } fails { SmtpError } {
+    let host: str = config.host.trim().clone()
+    let addrs: Vec<str> = []
+    if host == "localhost" {
+        addrs.push("127.0.0.1")
+    } else {
+        let literal: bool = try {
+            let _ = std.sys.SocketAddr.parse_ip(host, config.port)?
+            true
+        } catch { std.Malformed { .. } => false }
+        if literal {
+            addrs.push(host)
+        } else {
+            let resolved: Vec<str> = try {
+                std.sys.Dns.resolve(host)?
+            } catch {
+                _ => fail SmtpError.Connection,
+            }
+            for address in resolved {
+                addrs.push(address.clone())
+            }
+        }
+    }
+    if addrs.len() == 0 { fail SmtpError.Connection }
+    let timeout: Option<std.os.Timespec> = if config.timeout_ms == 0 {
+        .None
+    } else {
+        .Some(std.os.Timespec {
+            sec: (config.timeout_ms / 1000).to_i64(),
+            nsec: ((config.timeout_ms % 1000) * 1_000_000).to_i64(),
+        })
+    }
+    for address in addrs {
+        let parsed: std.sys.SocketAddr = std.sys.SocketAddr.parse_ip(address, config.port) catch {
+            std.Malformed { .. } => continue,
+        }
+        let connected: Result<std.os.Fd, std.sys.IoError> = try {
+            .Ok(std.sys.Net.connect(parsed, timeout)?)
+        } catch { err => .Err(err) }
+        match connected {
+            .Ok(fd) => return fd,
+            .Err(err) => {
+                if err.kind is std.sys.IoKind.TimedOut { fail SmtpError.Timeout }
+            },
+        }
+    }
+    fail SmtpError.Connection
+}
+
+priv fn smtp_tls_wrap(
+    move fd: std.os.Fd,
+    host: str,
+    deadline: u64,
+) -> http.Socket
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { SmtpError } {
+    let name: tls.ServerName = tls.ServerName.parse(host) catch {
+        _ => {
+            std.sys.Net.close_quiet(move fd)
+            fail SmtpError.Connection
+        },
+    }
+    let roots: tls.TrustStore = tls.TrustStore.system() catch {
+        _ => {
+            std.sys.Net.close_quiet(move fd)
+            fail SmtpError.Tls { message: "could not load trust roots" }
+        },
+    }
+    let seed_bytes: Vec<u8> = std.sys.Random.bytes(32) catch {
+        _ => {
+            std.sys.Net.close_quiet(move fd)
+            fail SmtpError.Connection
+        },
+    }
+    if seed_bytes.len() != 32 {
+        std.sys.Net.close_quiet(move fd)
+        fail SmtpError.Connection
+    }
+    let seed: [u8; 32] = tls.array32(seed_bytes.view_of())
+    let now: std.time.Timestamp = std.sys.Clock.wall()
+    let hs: tls.io.Handshake = tls.io.Handshake.client_manual(
+        tls.ClientConfig { server_name: name, roots },
+        move fd,
+        seed,
+        now,
+    ) catch {
+        _ => fail SmtpError.Tls { message: "TLS handshake setup failed" },
+    }
+    http.Socket.handshake(move hs, deadline) catch {
+        _ => fail SmtpError.Tls { message: "TLS handshake failed" },
+    }
+}
+
+/// Sends `message` through an SMTP server configured by `config`.
+pub fn Smtp.send(config: SmtpConfig, message: MailMessage) -> () needs {
+    std.sys.Net,
+    std.sys.Dns,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.TlsRoots,
+    tls.Tls,
+} fails { SmtpError } {
+    let envelope: SmtpEnvelope = smtp_envelope(message, config.from)
+    if envelope.from.len() == 0 { fail SmtpError.Protocol { code: 0, message: "missing envelope sender" } }
+    if envelope.recipients.len() == 0 { fail SmtpError.Protocol { code: 0, message: "missing recipients" } }
+
+    let deadline: u64 = http.read_deadline(std.sys.Clock.now(), config.timeout_ms)
+    let fd: std.os.Fd = smtp_resolve_fd(config)?
+    let io: SmtpIo = if config.encryption is .Tls {
+        .Tls { sock: smtp_tls_wrap(move fd, config.host, deadline)? }
+    } else {
+        .Plain { fd }
+    }
+    let current: SmtpConnection = SmtpConnection {
+        io,
+        rx: std.bytes.Bytes.new(),
+        rx_at: 0,
+        deadline,
+    }
+    let active = current
+    let outcome: Result<(), SmtpError> = try {
+        smtp_deliver(mut active, config, envelope)?
+        .Ok(())
+    } catch { err => .Err(err) }
+    smtp_close(move active)
+    match outcome {
+        .Ok(_) => (),
+        .Err(err) => fail err,
+    }
+}
+
+priv fn smtp_deliver(
+    mut conn: SmtpConnection,
+    config: SmtpConfig,
+    envelope: SmtpEnvelope,
+) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { SmtpError } {
+    let .Some(greeting) = smtp_io_read_line(mut conn, 8192)? else { fail SmtpError.Connection }
+    let greeting_reply: SmtpReply = smtp_parse_reply([greeting]) catch { err => fail err }
+    if greeting_reply.code != 220 {
+        fail SmtpError.Protocol { code: greeting_reply.code, message: greeting_reply.message }
+    }
+
+    let helo: str = mail_header_safe(if config.helo_domain.len() > 0 { config.helo_domain.clone() } else { "localhost" })
+    smtp_send_command(mut conn, "EHLO $helo")?
+    let ehlo: SmtpReply = smtp_expect(mut conn, 250)?
+    let caps: SmtpCapabilities = smtp_parse_capabilities(ehlo.message)
+
+    if config.encryption is .StartTls {
+        if !caps.starttls {
+            fail SmtpError.Tls { message: "server does not advertise STARTTLS" }
+        }
+        smtp_send_command(mut conn, "STARTTLS")?
+        let _ = smtp_expect(mut conn, 220)?
+        let old: SmtpIo = std.mem.replace(mut conn.io, SmtpIo.Closed)
+        let fd_plain: std.os.Fd = match move old {
+            .Plain { fd } => fd,
+            .Tls { sock } => {
+                sock.close_before(conn.deadline)
+                fail SmtpError.Tls { message: "STARTTLS requires a plaintext connection" }
+            },
+            .Closed => fail SmtpError.Connection,
+        }
+        conn.rx = std.bytes.Bytes.new()
+        conn.rx_at = 0
+        let tls_sock: http.Socket = smtp_tls_wrap(move fd_plain, config.host, conn.deadline)?
+        smtp_put_io(mut conn, .Tls { sock: tls_sock })
+        smtp_send_command(mut conn, "EHLO $helo")?
+        let ehlo2: SmtpReply = smtp_expect(mut conn, 250)?
+        smtp_deliver_auth(mut conn, config, smtp_parse_capabilities(ehlo2.message))?
+    } else {
+        smtp_deliver_auth(mut conn, config, caps)?
+    }
+
+    smtp_send_command(mut conn, "MAIL FROM:<${envelope.from}>")?
+    let _ = smtp_expect(mut conn, 250)?
+    for recipient in envelope.recipients {
+        smtp_send_command(mut conn, "RCPT TO:<$recipient>")?
+        let reply: SmtpReply = smtp_read_reply(mut conn)?
+        if reply.code != 250 && reply.code != 251 {
+            fail SmtpError.Protocol { code: reply.code, message: reply.message }
+        }
+    }
+    smtp_send_command(mut conn, "DATA")?
+    let _ = smtp_expect(mut conn, 354)?
+    let body: str = "${envelope.data}.\r\n"
+    smtp_io_write(mut conn, std.bytes.of_str(body).view_of())?
+    let accepted: SmtpReply = smtp_expect(mut conn, 250)?
+    let _ = accepted
+    let quit_result: Result<(), SmtpError> = try {
+        smtp_send_command(mut conn, "QUIT")?
+        .Ok(())
+    } catch { err => .Err(err) }
+    let _ = quit_result
+    ()
+}
+
+priv fn smtp_deliver_auth(
+    mut conn: SmtpConnection,
+    config: SmtpConfig,
+    caps: SmtpCapabilities,
+) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { SmtpError } {
+    if config.username.len() == 0 { return }
+    let has_plain: bool = caps.auth.contains("PLAIN")
+    let has_login: bool = caps.auth.contains("LOGIN")
+    if has_plain || !has_login {
+        if caps.auth.len() > 0 && !has_plain && !has_login {
+            fail SmtpError.Authentication { message: "server offers no supported AUTH mechanism" }
+        }
+        let token: str = smtp_auth_plain(config.username, config.password)
+        smtp_send_command(mut conn, "AUTH PLAIN $token")?
+        let reply: SmtpReply = smtp_read_reply(mut conn)?
+        if reply.code != 235 {
+            fail SmtpError.Authentication { message: reply.message }
+        }
+    } else {
+        smtp_send_command(mut conn, "AUTH LOGIN")?
+        let first: SmtpReply = smtp_expect(mut conn, 334)?
+        let _ = first
+        smtp_send_command(mut conn, smtp_auth_login_step(config.username))?
+        let second: SmtpReply = smtp_expect(mut conn, 334)?
+        let _ = second
+        smtp_send_command(mut conn, smtp_auth_login_step(config.password))?
+        let reply: SmtpReply = smtp_read_reply(mut conn)?
+        if reply.code != 235 {
+            fail SmtpError.Authentication { message: reply.message }
+        }
+    }
+}
+
+/// Mail transport that delivers every message through [[Smtp.send]]. `Mail.send` stays infallible
+/// for compatibility and ignores server failures; callers that need the error use `Mail.try_send`.
+pub layer Mail.Smtp(config: SmtpConfig): Mail needs {
+    std.sys.Net,
+    std.sys.Dns,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.TlsRoots,
+    tls.Tls,
+} {
+    fn send(message: MailMessage) {
+        let _: Result<(), SmtpError> = try {
+            Smtp.send(config, message)?
+            .Ok(())
+        } catch { err => .Err(err) }
+    }
+
+    fn try_send(message: MailMessage) -> Result<(), SmtpError> fails { SmtpError } {
+        Smtp.send(config, message)?
+        .Ok(())
+    }
+
+    fn len() -> u64 { 0 }
+    fn is_empty() -> bool { true }
+    fn messages() -> Vec<MailMessage> { [] }
+    fn last() -> Option<MailMessage> { .None }
+    fn clear() {}
+}

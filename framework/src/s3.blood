@@ -1,0 +1,231 @@
+/// S3-compatible object storage: [[S3Disk]] signs requests with AWS Signature Version 4 and sends
+/// them through the swappable [[HttpTransport]] service, so tests can drive it with
+/// `HttpTransport.Fake` and real deployments use `HttpTransport.Live` with `http.Client.Host`.
+namespace laravel
+
+/// Settings for an S3-compatible bucket.
+@derive(Eq, Show)
+pub struct S3Config {
+    /// Endpoint origin, for example `https://s3.us-east-1.amazonaws.com` or a MinIO URL.
+    pub endpoint: str = "https://s3.amazonaws.com",
+    pub aws_region: str = "us-east-1",
+    pub bucket: str = "",
+    pub access_key: str = "",
+    pub secret_key: str = "",
+    pub session_token: Option<str> = .None,
+    /// When true, objects live at `endpoint/bucket/key` (MinIO/path style); otherwise at
+    /// `https://bucket.endpoint/key`.
+    pub path_style: bool = true,
+    /// Optional CDN/public base URL used by [[S3Disk.public_url]].
+    pub public_base_url: str = "",
+}
+
+/// Creates an S3 configuration with credentials and bucket.
+pub fn S3Config.new(
+    endpoint: str,
+    aws_region: str,
+    bucket: str,
+    access_key: str,
+    secret_key: str,
+) -> S3Config {
+    S3Config {
+        endpoint: endpoint.clone(),
+        aws_region: aws_region.clone(),
+        bucket: bucket.clone(),
+        access_key: access_key.clone(),
+        secret_key: secret_key.clone(),
+    }
+}
+
+/// Attaches an STS session token.
+pub fn S3Config.with_session_token(move c: S3Config, token: str) -> S3Config {
+    c.session_token = .Some(token.clone())
+    c
+}
+
+/// Chooses path-style (`true`) or virtual-hosted (`false`) object URLs.
+pub fn S3Config.with_path_style(move c: S3Config, enabled: bool) -> S3Config {
+    c.path_style = enabled
+    c
+}
+
+/// Sets the optional public/CDN base URL returned by [[S3Disk.public_url]].
+pub fn S3Config.with_public_base_url(move c: S3Config, base: str) -> S3Config {
+    c.public_base_url = base.clone()
+    c
+}
+
+/// Builds S3 settings from `AWS_ENDPOINT`, `AWS_REGION`, `AWS_BUCKET`, `AWS_ACCESS_KEY_ID`,
+/// `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_S3_PATH_STYLE`, and `AWS_URL`.
+pub fn S3Config.from_config(config: Config) -> S3Config {
+    let endpoint: str = config.get("AWS_ENDPOINT", "https://s3.amazonaws.com")
+    let token_raw: str = config.get("AWS_SESSION_TOKEN", "")
+    S3Config {
+        endpoint,
+        aws_region: config.get("AWS_REGION", "us-east-1"),
+        bucket: config.get("AWS_BUCKET", ""),
+        access_key: config.get("AWS_ACCESS_KEY_ID", ""),
+        secret_key: config.get("AWS_SECRET_ACCESS_KEY", ""),
+        session_token: if token_raw.len() > 0 { .Some(token_raw) } else { .None },
+        path_style: config.bool("AWS_S3_PATH_STYLE", true),
+        public_base_url: config.get("AWS_URL", ""),
+    }
+}
+
+/// Converts these settings into signing credentials.
+pub fn S3Config.credentials(c: S3Config) -> AwsCredentials {
+    AwsCredentials {
+        access_key: c.access_key.clone(),
+        secret_key: c.secret_key.clone(),
+        session_token: c.session_token.clone(),
+    }
+}
+
+/// A bucket-backed disk using [[HttpTransport]] for every operation.
+@derive(Eq, Show)
+pub struct S3Disk {
+    priv config: S3Config,
+}
+
+/// Creates an S3 disk from `config`.
+pub fn S3Disk.new(config: S3Config) -> S3Disk {
+    S3Disk { config: config.clone() }
+}
+
+/// The configuration used by this disk.
+pub fn S3Disk.config(disk: S3Disk) -> S3Config {
+    disk.config.clone()
+}
+
+/// Resolves a safe storage key into the object's HTTPS URL, or `None` when the key is unsafe.
+pub fn S3Disk.resolve(disk: S3Disk, path: str) -> Option<str> {
+    if !safe_storage_path(path) { return .None }
+    let endpoint: str = disk.config.endpoint.trim().clone()
+    let base: str = trim_trailing_slashes(endpoint)
+    let encoded: str = aws_uri_encode(path, false)
+    if disk.config.path_style {
+        let bucket: str = aws_uri_encode(disk.config.bucket.trim().clone(), true)
+        return .Some("$base/$bucket/$encoded")
+    }
+    let parts: AwsUrlParts = aws_url_parts(base)
+    let host: str = if parts.host.len() > 0 { parts.host.clone() } else { "" }
+    let bucket: str = disk.config.bucket.trim().clone()
+    .Some("${parts.scheme}://$bucket.$host/$encoded")
+}
+
+priv fn trim_trailing_slashes(value: str) -> str {
+    let out: str = value.clone()
+    while out.len() > 0 && out.ends_with("/") {
+        out = out[..out.len() - 1].clone()
+    }
+    out
+}
+
+/// Public URL for `path`: uses `public_base_url` when configured, otherwise the signed S3 URL.
+pub fn S3Disk.public_url(disk: S3Disk, path: str) -> Option<str> {
+    if !safe_storage_path(path) { return .None }
+    if disk.config.public_base_url.len() > 0 {
+        return .Some(Storage.url(disk.config.public_base_url, path))
+    }
+    disk.resolve(path)
+}
+
+priv fn s3_now_secs() -> i64 needs { std.sys.Clock } {
+    let ts: std.time.Timestamp = std.sys.Clock.wall()
+    let secs: i64 = ts.ns / 1_000_000_000
+    if secs < 0 { 0 } else { secs }
+}
+
+priv fn s3_signed_request(
+    disk: S3Disk,
+    method: str,
+    url: str,
+    payload: [u8],
+    now_secs: i64,
+) -> HttpRequest {
+    let signed: AwsSigned = aws_sign_v4(
+        method,
+        url,
+        "s3",
+        disk.config.aws_region,
+        payload,
+        [],
+        disk.config.credentials(),
+        now_secs,
+    )
+    let request: HttpRequest = Http.request(Method.parse(method) ?? .Get, url)
+    let request: HttpRequest = request.timeout_ms(30_000)
+    let request: HttpRequest = if payload.len() > 0 { request.bytes_body(payload.to_vec()) } else { request }
+    let request: HttpRequest = request
+    for pair in signed.headers {
+        request = request.header(pair.0, pair.1)
+    }
+    request
+}
+
+/// Uploads `data` to `path` (PUT). Fails [[HttpError.Status]] unless the server answers 2xx.
+pub fn S3Disk.put(disk: S3Disk, path: str, data: [u8]) -> () needs { HttpTransport, std.sys.Clock } fails { HttpError } {
+    let .Some(url) = disk.resolve(path) else { fail HttpError.BadHeader { message: "unsafe storage path" } }
+    let request: HttpRequest = s3_signed_request(disk, "PUT", url, data, s3_now_secs())
+    let res: HttpResponse = request.send()?
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+}
+
+/// Uploads UTF-8 `text` to `path`.
+pub fn S3Disk.put_text(disk: S3Disk, path: str, text: str) -> () needs { HttpTransport, std.sys.Clock } fails { HttpError } {
+    disk.put(path, std.bytes.of_str(text).view_of())?
+}
+
+/// Downloads `path`; returns `None` for a 404 and fails other non-2xx answers.
+pub fn S3Disk.get(disk: S3Disk, path: str) -> Option<Vec<u8>> needs { HttpTransport, std.sys.Clock } fails { HttpError } {
+    let .Some(url) = disk.resolve(path) else { return .None }
+    let request: HttpRequest = s3_signed_request(disk, "GET", url, [], s3_now_secs())
+    let res: HttpResponse = request.send()?
+    if res.status == 404 { return .None }
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+    .Some(res.bytes())
+}
+
+/// Downloads UTF-8 text from `path`, or `None` when absent or not valid UTF-8.
+pub fn S3Disk.get_text(disk: S3Disk, path: str) -> Option<str> needs { HttpTransport, std.sys.Clock } fails { HttpError } {
+    let .Some(data) = disk.get(path)? else { return .None }
+    try {
+        .Some(std.bytes.to_str(data.view_of())?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Whether an object exists at `path` (HEAD).
+pub fn S3Disk.exists(disk: S3Disk, path: str) -> bool needs { HttpTransport, std.sys.Clock } fails { HttpError } {
+    let .Some(url) = disk.resolve(path) else { return false }
+    let request: HttpRequest = s3_signed_request(disk, "HEAD", url, [], s3_now_secs())
+    let res: HttpResponse = request.send()?
+    if res.status == 404 { return false }
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+    true
+}
+
+/// Deletes `path` (DELETE), returning whether an object was reported deleted.
+pub fn S3Disk.delete(disk: S3Disk, path: str) -> bool needs { HttpTransport, std.sys.Clock } fails { HttpError } {
+    let .Some(url) = disk.resolve(path) else { return false }
+    let request: HttpRequest = s3_signed_request(disk, "DELETE", url, [], s3_now_secs())
+    let res: HttpResponse = request.send()?
+    if res.status == 404 { return false }
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+    true
+}
+
+/// Presigned GET URL valid for `expires_secs` (1..=604800) at `now_epoch_secs`.
+pub fn S3Disk.presigned_get(disk: S3Disk, path: str, expires_secs: u64, now_epoch_secs: i64) -> Option<str> {
+    let .Some(url) = disk.resolve(path) else { return .None }
+    .Some(aws_presign_v4(
+        "GET",
+        url,
+        "s3",
+        disk.config.aws_region,
+        expires_secs,
+        disk.config.credentials(),
+        now_epoch_secs,
+    ))
+}

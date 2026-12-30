@@ -120,7 +120,7 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
 }
 
 /// Every configuration key the application reads; listed keys can be overridden by real process env vars.
-pub fn config_keys() -> [str; 16] {
+pub fn config_keys() -> [str; 42] {
     [
         "APP_NAME",
         "APP_ENV",
@@ -138,5 +138,31 @@ pub fn config_keys() -> [str; 16] {
         "DB_PORT",
         "DB_USERNAME",
         "DB_PASSWORD",
+        "MAIL_HOST",
+        "MAIL_PORT",
+        "MAIL_USERNAME",
+        "MAIL_PASSWORD",
+        "MAIL_ENCRYPTION",
+        "MAIL_FROM_ADDRESS",
+        "MAIL_HELO_DOMAIN",
+        "MAIL_TIMEOUT_MS",
+        "REDIS_HOST",
+        "REDIS_PORT",
+        "REDIS_USERNAME",
+        "REDIS_PASSWORD",
+        "REDIS_DB",
+        "REDIS_TLS",
+        "REDIS_TIMEOUT_MS",
+        "AWS_ENDPOINT",
+        "AWS_REGION",
+        "AWS_BUCKET",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_S3_PATH_STYLE",
+        "AWS_URL",
+        "SQS_QUEUE_URL",
+        "SQS_URL",
+        "SQS_TIMEOUT_MS",
     ]
 }

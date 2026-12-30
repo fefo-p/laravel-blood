@@ -1,7 +1,8 @@
 {
   "allow": [
     "unwired_export",
-    "clone_in_loop"
+    "clone_in_loop",
+    "swappable_str_params"
   ],
   "affine": [
     "laravel.QueuedJob",

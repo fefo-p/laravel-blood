@@ -1,0 +1,376 @@
+namespace laravel
+
+@derive(std.Json, Eq, Show)
+priv struct TransportJob {
+    priv label: str,
+    priv fail: bool,
+}
+
+priv fn transport_job_handler(job: TransportJob, _attempt: u64) -> JobResult {
+    if job.fail { .Retry("later") } else { .Done }
+}
+
+test "smtp helpers render envelopes, dot-stuffing, auth, and replies" {
+    let message: MailMessage = MailMessage.new("App <app@example.test>", "Ada <ada@example.test>", "Hello")
+        .text("Line one\n.starts with dot\nLast")
+        .cc("grace@example.test")
+        .bcc("hidden@example.test")
+    let envelope: SmtpEnvelope = smtp_envelope(message, "fallback@example.test")
+    assert envelope.from == "app@example.test"
+    assert envelope.recipients == ["ada@example.test", "grace@example.test", "hidden@example.test"]
+    assert envelope.data.contains("\r\n..starts with dot\r\n")
+    assert envelope.data.ends_with("\r\n")
+    assert !envelope.data.contains("hidden@example.test")
+    assert smtp_address("Ada <ada@example.test>") == "ada@example.test"
+    assert smtp_address(" ada@example.test ") == "ada@example.test"
+    let weird: SmtpEnvelope = smtp_envelope(MailMessage.new("", "same@example.test", "S").text("x").cc("same@example.test"), "fallback@example.test")
+    assert weird.from == "fallback@example.test"
+    assert weird.recipients == ["same@example.test"]
+
+    let expected_auth: str = std.enc.base64_str(std.bytes.of_str("\u{0}ada\u{0}secret").view_of(), .Standard)
+    assert smtp_auth_plain("ada", "secret") == expected_auth
+    assert smtp_auth_login_step("ada") == std.enc.base64_str(std.bytes.of_str("ada").view_of(), .Standard)
+
+    let reply: SmtpReply = smtp_parse_reply(["250-first line", "250 second line"]) catch { err => fail err }
+    assert reply.code == 250 && reply.message == "first line\nsecond line"
+    let bad: Result<SmtpReply, SmtpError> = smtp_parse_reply(["250-one", "251-two"])
+    assert bad is .Err { .. }
+    let caps: SmtpCapabilities = smtp_parse_capabilities("mail.example\nSTARTTLS\nAUTH PLAIN LOGIN\nSIZE 1024")
+    assert caps.starttls && caps.auth == ["PLAIN", "LOGIN"]
+
+    let config: SmtpConfig = SmtpConfig.from_config(Config.from_pairs([
+        ("MAIL_HOST", "smtp.example.test"),
+        ("MAIL_PORT", "587"),
+        ("MAIL_USERNAME", "user"),
+        ("MAIL_PASSWORD", "pass"),
+        ("MAIL_ENCRYPTION", "starttls"),
+        ("MAIL_FROM_ADDRESS", "app@example.test"),
+    ]))
+    assert config.host == "smtp.example.test" && config.port == 587
+    assert config.username == "user" && config.encryption is .StartTls
+    assert config.from == "app@example.test"
+    assert SmtpConfig.new("mail", 465).with_credentials("u", "p").with_encryption(.Tls).port == 465
+    assert SmtpError.Protocol { code: 550, message: "denied" }.describe().contains("550")
+}
+
+test "RESP encoding and decoding round-trip values and nested arrays" {
+    let encoded: Vec<u8> = redis_encode_command(["SET", "key", "value"])
+    let text: str = std.bytes.to_str(encoded.view_of())?
+    assert text == "*3\r\n$3\r\nSET\r\n$3\r\nkey\r\n$5\r\nvalue\r\n"
+
+    let simple: RedisDecoded = redis_decode_reply(std.bytes.of_str("+OK\r\n").view_of())?
+    assert simple.value is .Simple("OK") && simple.consumed == 5
+    let err: RedisDecoded = redis_decode_reply(std.bytes.of_str("-ERR boom\r\n").view_of())?
+    assert err.value is .Error("ERR boom")
+    let integer: RedisDecoded = redis_decode_reply(std.bytes.of_str(":42\r\n").view_of())?
+    assert integer.value is .Integer(42)
+    let bulk: RedisDecoded = redis_decode_reply(std.bytes.of_str("$5\r\nhello\r\n").view_of())?
+    assert bulk.value is .Bulk(.Some("hello"))
+    let nil: RedisDecoded = redis_decode_reply(std.bytes.of_str("$-1\r\n").view_of())?
+    assert nil.value is .Bulk(.None)
+    let binary: str = "$4\r\na\r\nb\r\n"
+    let nested: RedisDecoded = redis_decode_reply(std.bytes.of_str(binary).view_of())?
+    assert nested.value is .Bulk(.Some("a\r\nb"))
+    let array: RedisDecoded = redis_decode_reply(std.bytes.of_str("*2\r\n$1\r\na\r\n:3\r\n").view_of())?
+    match array.value {
+        .Array(values) => {
+            assert values.len() == 2
+            assert values[0] is .Bulk(.Some("a"))
+            assert values[1] is .Integer(3)
+        },
+        _ => assert false,
+    }
+    assert redis_try_decode(std.bytes.of_str("$5\r\nhel").view_of())? is .None
+    let bad: Result<RedisDecoded, RedisError> = try redis_decode_reply(std.bytes.of_str("?bad\r\n").view_of())
+    assert bad is .Err { .. }
+    let config: RedisConfig = RedisConfig.from_config(Config.from_pairs([
+        ("REDIS_HOST", "redis.example.test"),
+        ("REDIS_PORT", "6380"),
+        ("REDIS_PASSWORD", "secret"),
+        ("REDIS_DB", "2"),
+        ("REDIS_TLS", "true"),
+    ]))
+    assert config.host == "redis.example.test" && config.port == 6380
+    assert config.password == "secret" && config.database == 2 && config.tls
+    assert RedisError.Server { message: "nope" }.describe().contains("nope")
+}
+
+test "AWS SigV4 helpers sign S3 requests and presigned URLs deterministically" {
+    assert aws_uri_encode("a b/c~", false) == "a%20b/c~"
+    assert aws_uri_encode("a b/c~", true) == "a%20b%2Fc~"
+    assert aws_canonical_query("b=2&a=1&a=0") == "a=0&a=1&b=2"
+    assert aws_canonical_query("") == ""
+    let (date_stamp, amz_date): (str, str) = aws_dates(1_369_353_600)
+    assert date_stamp == "20130524" && amz_date == "20130524T000000Z"
+    let parts: AwsUrlParts = aws_url_parts("https://Example.test:9000/bucket/a%20b?z=2&a=1#frag")
+    assert parts.scheme == "https" && parts.host == "example.test:9000"
+    assert parts.path == "/bucket/a%20b" && parts.query == "z=2&a=1"
+
+    let creds: AwsCredentials = AwsCredentials.new("AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+    let signed: AwsSigned = aws_sign_v4(
+        "GET",
+        "https://examplebucket.s3.amazonaws.com/test.txt",
+        "s3",
+        "us-east-1",
+        [],
+        [("Range", "bytes=0-9")],
+        creds,
+        1_369_353_600,
+    )
+    assert signed.payload_hash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert signed.signed_headers == "host;range;x-amz-content-sha256;x-amz-date"
+    assert signed.canonical_request.contains("range:bytes=0-9\n")
+    assert signed.string_to_sign.starts_with("AWS4-HMAC-SHA256\n20130524T000000Z\n20130524/us-east-1/s3/aws4_request\n")
+    assert signed.signature.len() == 64
+    let authorization: str = ""
+    for pair in signed.headers {
+        if pair.0 == "Authorization" { authorization = pair.1.clone() }
+    }
+    assert authorization.starts_with("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,")
+    let other: AwsSigned = aws_sign_v4(
+        "GET",
+        "https://examplebucket.s3.amazonaws.com/test.txt",
+        "s3",
+        "us-east-1",
+        [],
+        [("X-Test", "x")],
+        creds,
+        1_369_353_600,
+    )
+    assert other.signature != signed.signature
+    let presigned: str = aws_presign_v4("GET", "https://examplebucket.s3.amazonaws.com/test.txt", "s3", "us-east-1", 3600, creds, 1_369_353_600)
+    assert presigned.starts_with("https://examplebucket.s3.amazonaws.com/test.txt?")
+    assert presigned.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256")
+    assert presigned.contains("X-Amz-Signature=")
+    assert presigned.contains("X-Amz-Expires=3600")
+}
+
+test "S3Disk signs requests and handles put, get, exists, delete, and presigned URLs" {
+    let config: S3Config = S3Config.new("https://s3.example.test/", "us-east-1", "assets", "AKIAKEY", "SECRET")
+    let disk: S3Disk = S3Disk.new(config)
+    assert disk.resolve("docs/a b.txt") == .Some("https://s3.example.test/assets/docs/a%20b.txt")
+    assert disk.resolve("../escape") is .None
+    let virtual_disk: S3Disk = S3Disk.new(config.clone().with_path_style(false))
+    assert virtual_disk.resolve("a.txt") == .Some("https://assets.s3.example.test/a.txt")
+    let public_disk: S3Disk = S3Disk.new(config.clone().with_public_base_url("https://cdn.example.test/"))
+    assert public_disk.public_url("docs/a.txt") == .Some("https://cdn.example.test/docs/a.txt")
+    assert disk.presigned_get("docs/a.txt", 60, 1_369_353_600) is .Some(_)
+
+    provide { std.sys.Clock.Fixed, HttpTransport.Fake } {
+        HttpTransport.clear()
+        HttpTransport.fake([
+            Http.response(200, ""),
+            HttpResponse { status: 200, raw_body: [1u8, 2u8, 3u8] },
+            Http.response(200, ""),
+            Http.response(404, ""),
+            Http.response(204, ""),
+        ])
+        disk.put("docs/a.txt", [9u8, 8u8])?
+        let downloaded: Option<Vec<u8>> = disk.get("docs/a.txt")?
+        assert downloaded == .Some([1u8, 2u8, 3u8])
+        assert disk.exists("docs/a.txt")?
+        assert !disk.exists("missing.txt")?
+        assert disk.delete("docs/a.txt")?
+        let requests: Vec<HttpRequest> = HttpTransport.recorded()
+        assert requests.len() == 5
+        assert requests[0].method is .Put && requests[0].url == "https://s3.example.test/assets/docs/a.txt"
+        assert requests[0].body_bytes == .Some([9u8, 8u8])
+        assert (requests[0].header_value("Authorization") ?? "").starts_with("AWS4-HMAC-SHA256 Credential=AKIAKEY/")
+        assert requests[0].header_value("X-Amz-Date") is .Some(_)
+        assert requests[1].method is .Get && requests[2].method is .Head && requests[4].method is .Delete
+        assert requests[3].url.ends_with("/missing.txt")
+
+        HttpTransport.fake([Http.response(500, "boom")])
+        let failed: Result<(), HttpError> = try disk.put("docs/a.txt", [1u8])
+        assert failed is .Err { .. }
+        HttpTransport.clear()
+    }
+}
+
+test "SQS client sends JSON protocol requests and SqsQueue drains jobs" {
+    let config: SqsConfig = SqsConfig.new("https://sqs.example.test/123456789012/jobs", "us-east-1", "AKIAKEY", "SECRET")
+    let from_conf: SqsConfig = SqsConfig.from_config(Config.from_pairs([
+        ("SQS_QUEUE_URL", "https://sqs.example.test/q"),
+        ("AWS_REGION", "eu-west-1"),
+        ("AWS_ACCESS_KEY_ID", "A"),
+        ("AWS_SECRET_ACCESS_KEY", "B"),
+    ]))
+    assert from_conf.queue_url == "https://sqs.example.test/q" && from_conf.aws_region == "eu-west-1"
+    assert SqsError.Protocol { message: "bad" }.describe().contains("bad")
+
+    provide { std.sys.Clock.Fixed, HttpTransport.Fake } {
+        HttpTransport.clear()
+        HttpTransport.fake([
+            Http.response(200, "{\"MessageId\":\"m-1\"}"),
+            Http.response(200, "{\"Messages\":[{\"MessageId\":\"m1\",\"ReceiptHandle\":\"r1\",\"Body\":\"hello\",\"Attributes\":{\"ApproximateReceiveCount\":\"2\"}}]}"),
+            Http.response(200, "{}"),
+            Http.response(200, "{}"),
+            Http.response(200, "{\"Attributes\":{\"ApproximateNumberOfMessages\":\"3\"}}"),
+            Http.response(200, "{}"),
+        ])
+        let id: str = Sqs.send(config, "hello", 5)?
+        assert id == "m-1"
+        let messages: Vec<SqsMessage> = Sqs.receive(config, 20, 30, 10)?
+        assert messages.len() == 1 && messages[0].message_id == "m1"
+        assert messages[0].receipt_handle == "r1" && messages[0].body == "hello"
+        assert messages[0].receive_count == 2
+        Sqs.delete(config, "r1")?
+        Sqs.change_visibility(config, "r1", 42)?
+        assert Sqs.approximate_count(config)? == 3
+        Sqs.purge(config)?
+        let requests: Vec<HttpRequest> = HttpTransport.recorded()
+        assert requests.len() == 6
+        assert requests[0].method is .Post && requests[0].url == "https://sqs.example.test/123456789012/jobs"
+        assert requests[0].header_value("X-Amz-Target") == .Some("AmazonSQS.SendMessage")
+        assert (requests[0].body ?? "").contains("\"DelaySeconds\":5")
+        assert requests[1].header_value("X-Amz-Target") == .Some("AmazonSQS.ReceiveMessage")
+        assert (requests[1].body ?? "").contains("\"MaxNumberOfMessages\":10")
+        assert requests[2].header_value("X-Amz-Target") == .Some("AmazonSQS.DeleteMessage")
+        assert requests[3].header_value("X-Amz-Target") == .Some("AmazonSQS.ChangeMessageVisibility")
+        assert requests[4].header_value("X-Amz-Target") == .Some("AmazonSQS.GetQueueAttributes")
+        assert requests[5].header_value("X-Amz-Target") == .Some("AmazonSQS.PurgeQueue")
+        assert (requests[0].header_value("Authorization") ?? "").starts_with("AWS4-HMAC-SHA256 Credential=AKIAKEY/")
+        HttpTransport.clear()
+
+        let queue: SqsQueue<TransportJob> = SqsQueue.new(config.clone(), transport_job_handler)
+        queue.set_max_attempts(3)
+        queue.set_backoff_ms(1_000)
+        let job_json: str = std.json.encode(TransportJob { label: "ok", fail: false })
+        let env_json: str = std.json.encode(SqsEnvelope { job_json: job_json.clone(), attempts: 0 })
+        let receive_json: str = "{\"Messages\":[{\"MessageId\":\"m2\",\"ReceiptHandle\":\"r2\",\"Body\":"
+        receive_json.push(std.json.encode(env_json))
+        receive_json.push("}]}")
+        HttpTransport.fake([
+            Http.response(200, "{\"MessageId\":\"m-2\"}"),
+            Http.response(200, receive_json),
+            Http.response(200, "{}"),
+            Http.response(200, "{\"Attributes\":{\"ApproximateNumberOfMessages\":\"0\"}}"),
+        ])
+        let queued: str = queue.dispatch(TransportJob { label: "ok", fail: false }, 1_000)?
+        assert queued == "m-2"
+        let report: WorkReport = queue.work(1_000)?
+        assert report.processed == 1 && report.succeeded == 1
+        assert queue.pending()? == 0
+        let requests: Vec<HttpRequest> = HttpTransport.recorded()
+        assert requests.len() == 4
+        assert requests[1].header_value("X-Amz-Target") == .Some("AmazonSQS.ReceiveMessage")
+        assert requests[2].header_value("X-Amz-Target") == .Some("AmazonSQS.DeleteMessage")
+        assert requests[3].header_value("X-Amz-Target") == .Some("AmazonSQS.GetQueueAttributes")
+        HttpTransport.clear()
+    }
+}
+
+test "WebSocket helpers validate upgrades, encode frames, and decode them" {
+    assert WebSocket.accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    let req: Request = Request.get("/ws")
+        .with_header("Upgrade", "websocket")
+        .with_header("Connection", "keep-alive, Upgrade")
+        .with_header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .with_header("Sec-WebSocket-Version", "13")
+    assert WebSocket.is_upgrade(req)
+    let response: Response = WebSocket.upgrade_response(req)
+    assert response.status == 101
+    assert response.header("Upgrade") == .Some("websocket")
+    assert response.header("Connection") == .Some("Upgrade")
+    assert response.header("Sec-WebSocket-Accept") == .Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+    let bad_version: Request = Request.get("/ws")
+        .with_header("Upgrade", "websocket")
+        .with_header("Connection", "Upgrade")
+        .with_header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+    assert !WebSocket.is_upgrade(bad_version)
+    assert WebSocket.upgrade_response(bad_version).status == 426
+    assert WebSocket.upgrade_response(Request.get("/ws")).status == 426
+    let wrong_version: Request = Request.get("/ws")
+        .with_header("Upgrade", "websocket")
+        .with_header("Connection", "Upgrade")
+        .with_header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+        .with_header("Sec-WebSocket-Version", "8")
+    assert WebSocket.upgrade_response(wrong_version).status == 400
+
+    let text_frame: Vec<u8> = WebSocket.text_frame("hello")
+    match WebSocket.decode_frame(text_frame.view_of(), 1024) {
+        .Frame { opcode, payload, consumed, masked } => {
+            assert opcode == 1u8 && !masked && consumed == text_frame.len()
+            assert std.bytes.to_str(payload.view_of())? == "hello"
+        },
+        _ => assert false,
+    }
+    let masked: Vec<u8> = WebSocket.client_text_frame("hi", [1u8, 2u8, 3u8, 4u8])
+    match WebSocket.decode_frame(masked.view_of(), 1024) {
+        .Frame { opcode, payload, masked: was_masked, .. } => {
+            assert opcode == 1u8 && was_masked
+            assert std.bytes.to_str(payload.view_of())? == "hi"
+        },
+        _ => assert false,
+    }
+    let close: Vec<u8> = WebSocket.close_frame(1000, "bye")
+    match WebSocket.decode_frame(close.view_of(), 1024) {
+        .Frame { opcode, payload, .. } => {
+            assert opcode == 8u8 && payload.len() == 5
+            assert payload[0] == 3u8 && payload[1] == 232u8
+        },
+        _ => assert false,
+    }
+    assert WebSocket.decode_frame(text_frame.view_of()[..2], 1024) is .Incomplete
+    assert WebSocket.decode_frame(text_frame.view_of(), 1) is .TooLarge { .. }
+    assert WebSocket.ping_frame(b"hb").len() > 0 && WebSocket.pong_frame([]).len() == 2
+    assert WebSocket.binary_frame([1u8, 2u8])[0] == 0x82u8
+
+    let message: BroadcastMessage = BroadcastMessage { channel: "news", event: "created", data: "42" }
+    let frame: Vec<u8> = WebSocket.broadcast_frame(message)
+    match WebSocket.decode_frame(frame.view_of(), 4096) {
+        .Frame { payload, .. } => {
+            let envelope: BroadcastEnvelope = std.json.decode<BroadcastEnvelope>(std.bytes.to_str(payload.view_of())?)?
+            assert envelope.channel == "news" && envelope.event == "created" && envelope.data == "42"
+            let decoded_message: BroadcastMessage = std.json.decode<BroadcastMessage>(std.bytes.to_str(payload.view_of())?)?
+            assert decoded_message.envelope().event == "created"
+        },
+        _ => assert false,
+    }
+}
+
+test "Broadcast hub and memory service queue messages per connection and channel" {
+    let hub: BroadcastHub = BroadcastHub.new()
+    hub.history_limit = 2
+    assert hub.subscribe("news", "c1")
+    assert !hub.subscribe("news", "c1")
+    assert hub.subscribe("news", "c2")
+    assert hub.subscribe("alerts", "c1")
+    assert hub.subscriber_count("news") == 2 && hub.channel_count() == 2
+    assert hub.publish("news", "created", "1") == 2
+    assert hub.publish("news", "created", "2") == 2
+    assert hub.publish("news", "created", "3") == 2
+    assert hub.publish("alerts", "ping", "x") == 1
+    assert hub.history("news").len() == 2
+    assert hub.history("news")[0].data == "2"
+    assert hub.pending("c1").len() == 4 && hub.pending("c2").len() == 3
+    let drained: Vec<BroadcastMessage> = hub.drain("c2")
+    assert drained.len() == 3 && hub.pending("c2").len() == 0
+    assert hub.unsubscribe("news", "c1")
+    assert !hub.unsubscribe("news", "missing")
+    assert hub.unsubscribe_all("c1") == 1
+    assert hub.subscribers("alerts").len() == 0
+    hub.clear()
+    assert hub.channel_count() == 0 && hub.pending("c2").len() == 0
+
+    provide { Broadcast.Memory } {
+        Broadcast.clear()
+        assert Broadcast.subscribe("room", "conn-1")
+        assert Broadcast.publish("room", "message", "hello") == 1
+        assert Broadcast.pending("conn-1").len() == 1
+        assert Broadcast.handle_client("conn-2", "{\"action\":\"subscribe\",\"channel\":\"room\"}")
+        assert Broadcast.subscriber_count("room") == 2
+        assert Broadcast.publish("room", "message", "second") == 2
+        assert Broadcast.handle_client("conn-2", "{\"action\":\"unsubscribe\",\"channel\":\"room\"}")
+        assert Broadcast.subscriber_count("room") == 1
+        assert !Broadcast.handle_client("conn-2", "not json")
+        let messages: Vec<BroadcastMessage> = Broadcast.drain("conn-1")
+        assert messages.len() == 2 && messages[1].data == "second"
+        assert Broadcast.drain("conn-1").len() == 0
+        assert Broadcast.subscribers("room") == ["conn-1"]
+        assert Broadcast.history("room").len() == 2
+        Broadcast.unsubscribe_all("conn-1")
+        assert Broadcast.subscriber_count("room") == 0
+        Broadcast.clear()
+    }
+}
