@@ -69,6 +69,7 @@ Lock {
       name: "schedule"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
+      ref: "refs/tags/v0.0.27"
       commit: "635fdfc3b31d20361847ba01d5da6d3fd8193937"
       hash: "blake3:f100f2c5ecd7f5d72a682e2fef1eb601c3da48ea545c9463973704b392633b54"
       path: "pkg/schedule"

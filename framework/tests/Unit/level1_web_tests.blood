@@ -1,0 +1,188 @@
+namespace laravel
+
+test "config validation reports missing and mistyped keys and cascade overlays env files" {
+    let cfg: Config = Config.from_pairs([
+        ("APP_NAME", "Bloodline"),
+        ("APP_DEBUG", "true"),
+        ("APP_PORT", "8080"),
+        ("NEGATIVE", "-7"),
+        ("BAD_PORT", "not-a-port"),
+        ("EMPTY", ""),
+    ])
+    let problems: Vec<str> = cfg.check([
+        ("APP_NAME", "required"),
+        ("APP_DEBUG", "bool"),
+        ("APP_PORT", "u16"),
+        ("NEGATIVE", "i64"),
+        ("MISSING_KEY", "required"),
+        ("EMPTY", "required"),
+        ("BAD_PORT", "u16"),
+        ("NEGATIVE", "u64"),
+        ("APP_NAME", "bool"),
+    ])
+    assert problems.len() == 5
+    assert problems[0] == "missing required configuration key `MISSING_KEY`"
+    assert problems[1] == "missing required configuration key `EMPTY`"
+    assert problems[2] == "configuration key `BAD_PORT` must be a valid u16"
+    assert problems[3] == "configuration key `NEGATIVE` must be a valid u64"
+    assert problems[4] == "configuration key `APP_NAME` must be a valid bool"
+    let ok: Result<(), ConfigError> = try cfg.validate([("APP_NAME", "required"), ("APP_PORT", "u16")])
+    assert ok is .Ok(_)
+    let bad: Result<(), ConfigError> = try cfg.validate([("MISSING_KEY", "required")])
+    assert bad is .Err { .. }
+    let complete: Config = Config.from_pairs([("APP_NAME", "Bloodline"), ("APP_DEBUG", "false")])
+    assert complete.check([("APP_NAME", "required"), ("APP_DEBUG", "bool")]).len() == 0
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-bloodline-cascade")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let base: str = std.path.join(std.r#test.TempDir.path(dir), ".env")
+        let prod: str = std.path.join(std.r#test.TempDir.path(dir), ".env.production")
+        std.sys.write_text(base, "APP_ENV=local\nAPP_NAME=Base\nPORT=8080\n")?
+        std.sys.write_text(prod, "APP_ENV=production\nAPP_NAME=Prod\n")?
+        let loaded: Config = Config.load_cascade(base, "production", [])?
+        assert loaded.get("APP_ENV", "") == "production"
+        assert loaded.get("APP_NAME", "") == "Prod"
+        assert loaded.get("PORT", "") == "8080"
+        let local_only: Config = Config.load_cascade(base, "staging", [])?
+        assert local_only.get("APP_ENV", "") == "local"
+        let plain: Config = Config.load_cascade(base, "", [])?
+        assert plain.get("APP_NAME", "") == "Base"
+    }
+}
+
+test "translator interpolates, falls back, pluralizes, and resolves locales" {
+    let t: Translator = Translator.new("en")
+    t.add("en", "welcome", "Hello :name")
+    t.add("en", "apples", "apple|apples")
+    t.add("en", "files.one", ":count file")
+    t.add("en", "files.other", ":count files")
+    t.add("es", "welcome", "Hola :name")
+    t.add("es", "apples", "manzana|manzanas")
+    assert t.fallback() == "en"
+    assert t.locales() == ["en", "es"]
+    assert t.has("en", "welcome") && !t.has("es", "missing")
+    assert t.translate("es", "welcome") == "Hola :name"
+    assert t.translate("fr", "welcome") == "Hello :name"
+    assert t.translate("fr", "missing") == "missing"
+    assert t.translate_with("es", "welcome", [("name", "Ada")]) == "Hola Ada"
+    assert t.choice("en", "apples", 1) == "apple"
+    assert t.choice("en", "apples", 2) == "apples"
+    assert t.choice("es", "apples", 3) == "manzanas"
+    assert t.choice("en", "files", 1) == "1 file"
+    assert t.choice_with("en", "files", 4, []) == "4 files"
+    assert t.choice("fr", "welcome", 1) == "Hello :name"
+
+    let json: str = "{\"en\":{\"hi\":\"Hi :who\"},\"es\":{\"hi\":\"Hola :who\"}}"
+    let parsed: Translator = Translator.from_json(json, "en")?
+    assert parsed.translate_with("es", "hi", [("who", "Linus")]) == "Hola Linus"
+    assert parsed.translate("de", "hi") == "Hi :who"
+
+    let supported: Vec<str> = ["en", "es"]
+    assert Locale.resolve(Request.new(.Get, "/?lang=es"), "en", supported) == "es"
+    assert Locale.resolve(Request.get("/").with_cookie("locale", "es"), "en", supported) == "es"
+    assert Locale.resolve(Request.get("/").with_header("Accept-Language", "fr-FR,es-MX;q=0.8,en;q=0.5"), "en", supported) == "es"
+    assert Locale.resolve(Request.get("/").with_header("Accept-Language", "de-DE,fr;q=0.5"), "en", supported) == "en"
+    assert Locale.resolve(Request.get("/"), "", supported) == "en"
+    assert Locale.resolve(Request.new(.Get, "/?lang=de"), "en", ["en", "es"]) == "en"
+}
+
+test "in-memory storage and local disk reject unsafe paths and round-trip bytes" {
+    let store: Storage = Storage.new()
+    store.put_text("docs/readme.md", "# Hello")
+    store.put("bin/data.bin", [1u8, 2u8, 3u8])
+    assert store.exists("docs/readme.md")
+    assert store.get_text("docs/readme.md") == .Some("# Hello")
+    assert store.get("bin/data.bin") == .Some([1u8, 2u8, 3u8])
+    assert store.len() == 2
+    assert store.paths() == ["docs/readme.md", "bin/data.bin"]
+    store.put_text("../escape.txt", "bad")
+    store.put_text("/abs.txt", "bad")
+    store.put_text("a/../b.txt", "bad")
+    assert store.len() == 2
+    assert store.delete("bin/data.bin")
+    assert !store.delete("bin/data.bin")
+    assert Storage.url("https://cdn.test/", "/files/a.png") == "https://cdn.test/files/a.png"
+    assert safe_storage_path("a/b.txt") && !safe_storage_path("a/../b") && !safe_storage_path("") && !safe_storage_path("\\x")
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-bloodline-disk")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let disk: LocalDisk = LocalDisk.new(std.r#test.TempDir.path(dir))
+        assert disk.resolve("../outside.txt") is .None
+        assert disk.resolve("nested/file.txt") is .Some(_)
+        assert !disk.exists("nested/file.txt")?
+        disk.write("nested/file.txt", std.bytes.of_str("hello disk").view_of())?
+        assert disk.exists("nested/file.txt")?
+        assert std.bytes.to_str(disk.read("nested/file.txt")?.view_of())? == "hello disk"
+    }
+}
+
+test "multipart parser extracts text fields and uploaded files" {
+    let boundary: str = "xYz"
+    let body: str = "--xYz\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nMy Post\r\n--xYz\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"me.png\"\r\nContent-Type: image/png\r\n\r\nPNGDATA\r\n--xYz--\r\n"
+    let req: Request = Request.post("/upload")
+        .with_header("Content-Type", "multipart/form-data; boundary=$boundary")
+        .with_text(body)
+    assert Multipart.is_multipart(req)
+    assert Multipart.boundary("multipart/form-data; boundary=abc") == .Some("abc")
+    assert Multipart.boundary("multipart/form-data; boundary=\"abc\"") == .Some("abc")
+    assert Multipart.boundary("text/plain") is .None
+    let .Some(form) = Multipart.parse(req) else { assert false; return }
+    assert form.field("title") == .Some("My Post")
+    assert form.files.len() == 1
+    let .Some(avatar) = form.file("avatar") else { assert false; return }
+    assert avatar.filename == "me.png"
+    assert avatar.content_type == "image/png"
+    assert UploadedFile.size(avatar) == 7
+    assert UploadedFile.text(avatar) == .Some("PNGDATA")
+    let .Some(first) = form.file("missing") else {
+        assert true
+        return
+    }
+    assert first.filename.len() == 0
+}
+
+test "file responses support etag, conditional requests, single ranges, and attachments" {
+    let data: Vec<u8> = std.bytes.of_str("0123456789")
+    let req: Request = Request.get("/file.txt")
+    let res: Response = FileResponse.serve(req, data.clone(), "text/plain")
+    assert res.status == 200
+    assert res.body == data
+    assert res.header("ETag") is .Some(_)
+    assert res.header("Accept-Ranges") == .Some("bytes")
+    let etag: str = res.header("ETag") ?? ""
+    assert etag.starts_with("\"") && etag.len() > 10
+
+    let cached_req: Request = Request.get("/file.txt").with_header("If-None-Match", etag)
+    let cached: Response = FileResponse.serve(cached_req, data.clone(), "text/plain")
+    assert cached.status == 304 && cached.body.len() == 0
+
+    let range_req: Request = Request.get("/file.txt").with_header("Range", "bytes=2-4")
+    let partial: Response = FileResponse.serve(range_req, data.clone(), "text/plain")
+    assert partial.status == 206
+    assert std.bytes.to_str(partial.body.view_of())? == "234"
+    assert partial.header("Content-Range") == .Some("bytes 2-4/10")
+
+    let suffix_req: Request = Request.get("/file.txt").with_header("Range", "bytes=-3")
+    let suffix: Response = FileResponse.serve(suffix_req, data.clone(), "text/plain")
+    assert suffix.status == 206 && std.bytes.to_str(suffix.body.view_of())? == "789"
+    assert suffix.header("Content-Range") == .Some("bytes 7-9/10")
+
+    let open_req: Request = Request.get("/file.txt").with_header("Range", "bytes=8-")
+    let open: Response = FileResponse.serve(open_req, data.clone(), "text/plain")
+    assert open.status == 206 && std.bytes.to_str(open.body.view_of())? == "89"
+
+    let bad_req: Request = Request.get("/file.txt").with_header("Range", "bytes=99-")
+    let bad: Response = FileResponse.serve(bad_req, data.clone(), "text/plain")
+    assert bad.status == 416 && bad.header("Content-Range") == .Some("bytes */10")
+
+    let multi_req: Request = Request.get("/file.txt").with_header("Range", "bytes=0-1,4-5")
+    let multi: Response = FileResponse.serve(multi_req, data.clone(), "text/plain")
+    assert multi.status == 200 && multi.body.len() == 10
+
+    let dl: Response = FileResponse.download(Request.get("/dl"), data, "application/octet-stream", "re\"port\r\n.pdf")
+    assert dl.header("Content-Disposition") == .Some("attachment; filename=\"report.pdf\"")
+    assert safe_filename("") == "download"
+    assert safe_filename("a/b\\c.txt") == "abc.txt"
+}

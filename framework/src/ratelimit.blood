@@ -1,0 +1,177 @@
+/// Fixed-window rate limiting behind the `RateLimiter` service, plus the
+/// [[Middleware.Throttle]] middleware stage that returns `429 Too Many Requests` with
+/// `Retry-After` and `X-RateLimit-*` headers when a client exceeds its quota. Time is supplied by
+/// the caller (`now_ms`) in the pure service methods, so expiry is deterministic in tests.
+namespace laravel
+
+/// Result of counting one hit against a limit.
+@derive(Eq, Show)
+pub struct RateLimitResult {
+    pub allowed: bool,
+    pub limit: u64,
+    pub remaining: u64,
+    pub retry_after_secs: u64,
+}
+
+/// Shared rate-limit counters. `hit` records one request for `key` in the current `window_ms`
+/// window and reports whether it is allowed. Ops cannot fail; `RateLimiter.Memory` is the
+/// in-process layer.
+pub service RateLimiter default RateLimiter.Memory {
+    fn hit(key: str, limit: u64, window_ms: u64, now_ms: u64) -> RateLimitResult
+    fn reset(key: str)
+    fn clear()
+}
+
+@derive(Eq, Show)
+priv struct RateWindow {
+    priv start_ms: u64,
+    priv count: u64,
+}
+
+/// In-process fixed-window counters shared across requests. Each key resets when the window
+/// elapses. `limit == 0` denies every request; `window_ms == 0` treats every request as a fresh
+/// window.
+pub layer RateLimiter.Memory: RateLimiter {
+    let windows: std.sync.Shared<std.sync.Mutex<Map<str, RateWindow>>> = std.sync.Shared.new_mutex<Map<str, RateWindow>>(Map.new<str, RateWindow>())
+
+    fn hit(key: str, limit: u64, window_ms: u64, now_ms: u64) -> RateLimitResult {
+        if limit == 0 {
+            return RateLimitResult { allowed: false, limit, remaining: 0, retry_after_secs: 0 }
+        }
+        if window_ms == 0 {
+            return RateLimitResult { allowed: true, limit, remaining: limit - 1, retry_after_secs: 0 }
+        }
+        std.sync.Shared.with_mutex<Map<str, RateWindow>, RateLimitResult>(
+            windows,
+            |mut data: Map<str, RateWindow>| -> RateLimitResult {
+                let window_end: u64 = match data.lookup(key.clone()) {
+                    .Some(existing) => {
+                        if existing.count > 0 && now_ms >= existing.start_ms && now_ms - existing.start_ms < window_ms {
+                            existing.start_ms + window_ms
+                        } else {
+                            data.insert(key.clone(), RateWindow { start_ms: now_ms, count: 0 })
+                            now_ms + window_ms
+                        }
+                    },
+                    .None => {
+                        data.insert(key.clone(), RateWindow { start_ms: now_ms, count: 0 })
+                        now_ms + window_ms
+                    },
+                }
+                let current: u64 = match data.lookup(key.clone()) {
+                    .Some(existing) => existing.count,
+                    .None => 0,
+                }
+                if current >= limit {
+                    let wait_ms: u64 = if window_end > now_ms { window_end - now_ms } else { 0 }
+                    let retry_secs: u64 = (wait_ms + 999) / 1000
+                    return RateLimitResult { allowed: false, limit, remaining: 0, retry_after_secs: retry_secs }
+                }
+                let used: u64 = current + 1
+                let .Some(existing) = data.lookup(key.clone()) else {
+                    return RateLimitResult { allowed: true, limit, remaining: 0, retry_after_secs: 0 }
+                }
+                let start: u64 = existing.start_ms
+                data.insert(key.clone(), RateWindow { start_ms: start, count: used })
+                RateLimitResult { allowed: true, limit, remaining: limit - used, retry_after_secs: 0 }
+            },
+        )
+    }
+
+    fn reset(key: str) {
+        std.sync.Shared.with_mutex<Map<str, RateWindow>, ()>(windows, |mut data: Map<str, RateWindow>| -> () {
+            let _ = data.shift_remove(key.clone())
+        })
+    }
+
+    fn clear() {
+        std.sync.Shared.with_mutex<Map<str, RateWindow>, ()>(windows, |mut data: Map<str, RateWindow>| -> () {
+            data.clear()
+        })
+    }
+}
+
+/// Configuration for [[Middleware.Throttle]]. Clients are identified by `cookie` when set and
+/// present, otherwise by the first value of `header` (default `X-Forwarded-For`), otherwise by
+/// the literal `"anonymous"`. When `by_route` is enabled the identity is scoped to the route name
+/// (falling back to the request path), so each route has its own quota.
+pub struct ThrottleConfig {
+    pub limit: u64 = 60,
+    pub window_ms: u64 = 60_000,
+    pub header: str = "X-Forwarded-For",
+    pub cookie: str = "",
+    pub by_route: bool = true,
+    pub message: str = "Too Many Requests",
+}
+
+/// Allows `limit` requests per 60-second window, scoped per route and client identity.
+pub fn ThrottleConfig.per_minute(limit: u64) -> ThrottleConfig {
+    ThrottleConfig { limit, window_ms: 60_000 }
+}
+
+/// Allows `limit` requests per 1-second window.
+pub fn ThrottleConfig.per_second(limit: u64) -> ThrottleConfig {
+    ThrottleConfig { limit, window_ms: 1_000 }
+}
+
+/// Allows `limit` requests per `window_ms` milliseconds.
+pub fn ThrottleConfig.in_window(limit: u64, window_ms: u64) -> ThrottleConfig {
+    ThrottleConfig { limit, window_ms }
+}
+
+/// Derives the limiter key for `req` under `cfg`.
+pub fn throttle_key(req: Request, cfg: ThrottleConfig) -> str {
+    let identity: str = client_identity(req, cfg)
+    if cfg.by_route {
+        let scope: str = if req.route_name.len() > 0 { req.route_name.clone() } else { req.path.clone() }
+        let out: str = ""
+        out.push(scope)
+        out.push("|")
+        out.push(identity)
+        return out
+    }
+    identity
+}
+
+priv fn client_identity(req: Request, cfg: ThrottleConfig) -> str {
+    if cfg.cookie.len() > 0 {
+        if req.cookie(cfg.cookie) is .Some(value) {
+            if value.len() > 0 {
+                let out: str = "cookie:"
+                out.push(value)
+                return out
+            }
+        }
+    }
+    if cfg.header.len() > 0 {
+        if req.header(cfg.header) is .Some(raw) {
+            let comma: u64 = raw.find(",") ?? raw.len()
+            let trimmed: str = raw[..comma].trim().clone()
+            if trimmed.len() > 0 {
+                let out: str = "client:"
+                out.push(trimmed)
+                return out
+            }
+        }
+    }
+    "anonymous"
+}
+
+/// Checks `req` against the active [[RateLimiter]] using `cfg`. Returns `None` when allowed, or a
+/// `429` response (JSON when the request wants JSON) carrying `Retry-After`, `X-RateLimit-Limit`,
+/// and `X-RateLimit-Remaining: 0` when denied. Uses the wall clock (`std.perf.now_ns`).
+pub fn throttle_check(req: Request, cfg: ThrottleConfig) -> Option<Response> needs { RateLimiter } {
+    let now_ms: u64 = std.perf.now_ns() / 1_000_000
+    let key: str = throttle_key(req, cfg)
+    let result: RateLimitResult = RateLimiter.hit(key, cfg.limit, cfg.window_ms, now_ms)
+    if result.allowed { return .None }
+    let retry_text: str = ""
+    retry_text.push_u64(result.retry_after_secs)
+    let limit_text: str = ""
+    limit_text.push_u64(result.limit)
+    let res: Response = error_response(req, 429, cfg.message)
+    .Some(res
+        .with_header("Retry-After", retry_text)
+        .with_header("X-RateLimit-Limit", limit_text)
+        .with_header("X-RateLimit-Remaining", "0"))
+}

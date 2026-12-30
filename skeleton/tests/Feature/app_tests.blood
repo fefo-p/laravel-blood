@@ -21,6 +21,7 @@ test "home, health, API health, and compiled CSS respond" {
         laravel.CacheStore.Memory,
         laravel.Mail.Memory,
         laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
         app.AppActions(AppSettings.default()),
         app.Http(AppSettings.default()),
     } {
@@ -290,6 +291,7 @@ test "production settings hide docs and require a real APP_KEY" {
         laravel.CacheStore.Memory,
         laravel.Mail.Memory,
         laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
         app.AppActions(production.clone()),
         app.Http(production.clone()),
     } {

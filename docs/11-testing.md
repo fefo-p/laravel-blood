@@ -16,6 +16,7 @@ test "home page responds with security headers" {
         laravel.CacheStore.Memory,
         laravel.Mail.Memory,
         laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
         app.AppActions(AppSettings.default()),
         app.Http(AppSettings.default()),
     } {
@@ -28,7 +29,7 @@ test "home page responds with security headers" {
 }
 ```
 
-- `provide { ... }` wires explicit layers for each test. Do not rely on default service layers in tests; provide `Log.Memory`, `Sessions.Memory` or `Sessions.Database`, `CacheStore.Memory` or `CacheStore.Database`, `Mail.Memory`, the DB layer, `app.AppActions(settings)`, and (for wire checks) `app.Http(settings)`.
+- `provide { ... }` wires explicit layers for each test. Do not rely on default service layers in tests; provide `Log.Memory`, `RateLimiter.Memory`, `Sessions.Memory` or `Sessions.Database`, `CacheStore.Memory` or `CacheStore.Database`, `Mail.Memory`, the DB layer, `app.AppActions(settings)`, and (for wire checks) `app.Http(settings)`.
 - `std.sys.Clock.Fixed` is required by `Application.dispatch`/`TestClient` (`std.perf.now_ns`), and `std.sys.Random.Fixed` by `Sessions.Memory`/`Sessions.Database`, `sql.sqlite.Memory`, and `sql.sqlite.Open` (SQLite seeds `random()`/`randomblob()`).
 - PostgreSQL layers also need `crypto.Crypto` and `tls.Tls`; provide `crypto.Unaudited`/`tls.Unaudited` (or `tls.Disabled` to fail closed) around `sql.pg` setup and `Pooled`.
 - Tests omit `fails` rows; `?` inside a test fails the test on error. Tests can use `std.r#test.TempDir` and `std.sys.Fs` with `provide { std.sys.SystemFs, std.sys.SystemEnv }`.

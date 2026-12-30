@@ -3,13 +3,43 @@
 /// chaining without captures/globals). The `Events` service wraps a shared dispatcher.
 namespace laravel
 
+/// One dispatch captured by a recording dispatcher.
+@derive(Eq, Show)
+pub struct RecordedEvent {
+    pub name: str,
+    pub payload: str,
+}
+
 /// A pure event dispatcher. Listeners run in registration order and can transform the payload.
+/// Enable recording with [[EventDispatcher.record]] to inspect dispatched events in tests.
 pub struct EventDispatcher {
     priv listeners: Map<str, Vec<fn(str, str) -> str>>,
+    priv recording: bool = false,
+    priv recorded_events: Vec<RecordedEvent> = [],
 }
 
 pub fn EventDispatcher.new() -> EventDispatcher {
     EventDispatcher { listeners: Map.new<str, Vec<fn(str, str) -> str>>() }
+}
+
+/// Turns on recording of dispatched `(name, payload)` pairs.
+pub fn EventDispatcher.record(mut d: EventDispatcher) {
+    d.recording = true
+}
+
+/// Dispatches captured so far, in dispatch order.
+pub fn EventDispatcher.recorded(d: EventDispatcher) -> Vec<RecordedEvent> {
+    d.recorded_events.clone()
+}
+
+/// Number of dispatches captured so far.
+pub fn EventDispatcher.recorded_count(d: EventDispatcher) -> u64 {
+    d.recorded_events.len()
+}
+
+/// Clears captured dispatches without removing listeners.
+pub fn EventDispatcher.clear_recorded(mut d: EventDispatcher) {
+    d.recorded_events.clear()
 }
 
 pub fn EventDispatcher.listen(mut d: EventDispatcher, event: str, listener: fn(str, str) -> str) {
@@ -18,7 +48,10 @@ pub fn EventDispatcher.listen(mut d: EventDispatcher, event: str, listener: fn(s
     d.listeners.insert(event.clone(), list)
 }
 
-pub fn EventDispatcher.dispatch(d: EventDispatcher, event: str, payload: str) -> str {
+pub fn EventDispatcher.dispatch(mut d: EventDispatcher, event: str, payload: str) -> str {
+    if d.recording {
+        d.recorded_events.push(RecordedEvent { name: event.clone(), payload: payload.clone() })
+    }
     let current: str = ""
     current.push(payload)
     let listeners: Vec<fn(str, str) -> str> = d.listeners.lookup(event.clone()) ?? []
@@ -57,5 +90,6 @@ pub fn EventDispatcher.event_names(d: EventDispatcher) -> Vec<str> {
 
 pub fn EventDispatcher.clear(mut d: EventDispatcher) {
     d.listeners.clear()
+    d.recorded_events.clear()
 }
 

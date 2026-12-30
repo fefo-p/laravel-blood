@@ -93,6 +93,8 @@ priv fn ap_protected_app() -> Application<()> {
 }
 
 test "application dispatches handlers with query values and route parameters" {
+    provide { RateLimiter.Memory } {
+
     let app: Application<()> = Application.new()
     app.get("/hello", ap_hello)
     app.get("/users/{id}", ap_user_route)
@@ -100,6 +102,8 @@ test "application dispatches handlers with query values and route parameters" {
     assert res.status == 200 && res.text_body() == .Some("Hello, Ada!")
     let who: Response = app.handle(Request.get("/users/42"), ())
     assert who.status == 200 && who.text_body() == .Some("user:42")
+
+    }
 }
 
 priv fn ap_user_route(req: Request, _state: ()) -> Response {
@@ -109,6 +113,8 @@ priv fn ap_user_route(req: Request, _state: ()) -> Response {
 }
 
 test "application returns text and JSON errors with Allow for 405 and 204 for OPTIONS" {
+    provide { RateLimiter.Memory } {
+
     let app: Application<()> = Application.new()
     app.get("/hello", ap_hello)
     app.post("/echo", ap_echo)
@@ -133,9 +139,13 @@ test "application returns text and JSON errors with Allow for 405 and 204 for OP
 
     let head: Response = app.handle(Request.new(.Head, "/hello"), ())
     assert head.status == 200 && head.text_body() == .Some("Hello, world!")
+
+    }
 }
 
 test "application passes a borrow of state to handlers" {
+    provide { RateLimiter.Memory } {
+
     let state: ApCounter = ApCounter { hits: std.sync.Shared.new_mutex<u64>(0) }
     let app: Application<ApCounter> = Application.new()
     app.get("/hit", ap_hit)
@@ -144,9 +154,13 @@ test "application passes a borrow of state to handlers" {
     assert first.text_body() == .Some("hits=1")
     assert second.text_body() == .Some("hits=2")
     std.sync.Shared.release_mutex(state.hits)
+
+    }
 }
 
 test "global and route middleware run as an onion and short-circuit in order" {
+    provide { RateLimiter.Memory } {
+
     let app: Application<()> = ap_protected_app()
     let ok: Response = app.handle(
         Request.get("/protected").with_header("X-Token", "ok").with_header("X-Route", "ok"),
@@ -163,9 +177,13 @@ test "global and route middleware run as an onion and short-circuit in order" {
     let no_route: Response = app.handle(Request.get("/protected").with_header("X-Token", "ok"), ())
     assert no_route.status == 403 && no_route.text_body() == .Some("route denied")
     assert no_route.header("X-Order") == .Some("G")
+
+    }
 }
 
 test "security headers apply to successful, cached, error, and automatic responses" {
+    provide { RateLimiter.Memory } {
+
     let app: Application<()> = Application.new()
     app.get("/hello", ap_hello)
     app.get("/page", ap_html)
@@ -192,9 +210,13 @@ test "security headers apply to successful, cached, error, and automatic respons
     assert options.status == 204
     assert options.header("X-Content-Type-Options") == .Some("nosniff")
     assert options.header("Permissions-Policy") is .Some(_)
+
+    }
 }
 
 test "route group CORS decorates automatic preflight and 405 responses" {
+    provide { RateLimiter.Memory } {
+
     let app: Application<()> = Application.new()
     app.add_group_middleware("api", Middleware.Cors(CorsConfig.origins(["https://app.test"])))
     app.with_group("api", |mut api: Router<()>| {
@@ -231,9 +253,13 @@ test "route group CORS decorates automatic preflight and 405 responses" {
     assert missing.status == 404
     assert missing.header("Access-Control-Allow-Origin") is .None
     assert missing.header("X-Frame-Options") == .Some("DENY")
+
+    }
 }
 
 test "CORS middleware answers preflight and decorates normal responses" {
+    provide { RateLimiter.Memory } {
+
     let app: Application<()> = Application.new()
     app.middleware(Middleware.Cors(CorsConfig.permissive()))
     app.get("/hello", ap_hello)
@@ -262,9 +288,13 @@ test "CORS middleware answers preflight and decorates normal responses" {
     let missing: Response = app.handle(Request.get("/nope").with_header("Origin", "https://spa.test"), ())
     assert missing.status == 404
     assert missing.header("Access-Control-Allow-Origin") == .Some("*")
+
+    }
 }
 
 test "CORS allowlist reflects allowed origins with credentials and rejects others" {
+    provide { RateLimiter.Memory } {
+
     let app: Application<()> = Application.new()
     app.middleware(Middleware.Cors(CorsConfig.origins(["https://app.test"])))
     app.get("/hello", ap_hello)
@@ -275,9 +305,13 @@ test "CORS allowlist reflects allowed origins with credentials and rejects other
     let denied: Response = app.handle(Request.get("/hello").with_header("Origin", "https://evil.test"), ())
     assert denied.status == 200
     assert denied.header("Access-Control-Allow-Origin") is .None
+
+    }
 }
 
 test "route table errors become 500 responses and debug reveals the message" {
+    provide { RateLimiter.Memory } {
+
     let app: Application<()> = Application.new()
     app.get("/a", ap_hello)
     app.get("/a", ap_plain_echo)
@@ -290,6 +324,8 @@ test "route table errors become 500 responses and debug reveals the message" {
     let debug_res: Response = debug_app.handle(Request.get("/a"), ())
     assert debug_res.status == 500
     assert (debug_res.text_body() ?? "").contains("duplicate route")
+
+    }
 }
 
 test "http.App layer serves the application through pkg/http without a socket" {
@@ -297,7 +333,7 @@ test "http.App layer serves the application through pkg/http without a socket" {
     app.get("/hello", ap_hello)
     app.post("/echo", ap_echo)
     app.middleware(Middleware.SecurityHeaders)
-    provide { Laravel(app.clone()) } {
+    provide { RateLimiter.Memory, Laravel(app.clone()) } {
         let hello: http.Response = http.call(http.Method.Get, "/hello?name=Ada")
         assert hello.status == 200
         assert hello.body is http.Body.Text("Hello, Ada!")

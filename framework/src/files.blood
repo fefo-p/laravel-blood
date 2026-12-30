@@ -1,0 +1,127 @@
+/// File-serving responses: conditional `ETag`/`If-None-Match` (304), single-range `Range`
+/// requests (206/416), and `Content-Disposition` attachment headers over [[Response.bytes]].
+namespace laravel
+
+/// Static helpers for serving bytes as files.
+pub struct FileResponse {}
+
+/// Strong ETag for `data`: a quoted BLAKE3 hex digest (first 16 bytes).
+pub fn FileResponse.etag(data: [u8]) -> str {
+    let digest: [u8; 32] = std.hash.blake3(data)
+    let out: str = "\""
+    out.push(std.enc.hex_str(digest[..16]))
+    out.push("\"")
+    out
+}
+
+/// Serves `data` with `content_type`, adding `ETag` and `Accept-Ranges: bytes`. Returns `304 Not
+/// Modified` without a body when `If-None-Match` matches the ETag, and `206 Partial Content` (or
+/// `416 Range Not Satisfiable`) for a single `Range: bytes=...` request.
+pub fn FileResponse.serve(req: Request, move data: Vec<u8>, content_type: str) -> Response {
+    let total: u64 = data.len()
+    let total_text: str = ""
+    total_text.push_u64(total)
+    let etag: str = FileResponse.etag(data.view_of())
+    if req.header("If-None-Match") is .Some(raw) {
+        let candidate: str = raw.trim().clone()
+        if candidate == etag || candidate == "*" {
+            return Response.new(304)
+                .with_header("ETag", etag)
+                .with_header("Accept-Ranges", "bytes")
+        }
+    }
+    if req.header("Range") is .Some(raw) {
+        let range: RangeSpec = parse_http_range(raw, total)
+        if range.unsatisfiable {
+            return Response.new(416)
+                .with_header("Content-Range", "bytes */$total_text")
+                .with_header("ETag", etag)
+                .with_header("Accept-Ranges", "bytes")
+        }
+        if range.has_range {
+            let slice: Vec<u8> = data[range.start..range.end + 1].to_vec()
+            let start_text: str = ""
+            start_text.push_u64(range.start)
+            let end_text: str = ""
+            end_text.push_u64(range.end)
+            let content_range: str = "bytes $start_text-$end_text/$total_text"
+            return Response.bytes(206, move slice)
+                .content_type(content_type)
+                .with_header("Content-Range", content_range)
+                .with_header("ETag", etag)
+                .with_header("Accept-Ranges", "bytes")
+        }
+    }
+    Response.bytes(200, move data)
+        .content_type(content_type)
+        .with_header("ETag", etag)
+        .with_header("Accept-Ranges", "bytes")
+}
+
+/// Like [[FileResponse.serve]] but adds `Content-Disposition: attachment; filename="..."` with
+/// quotes and control characters stripped from `filename`.
+pub fn FileResponse.download(
+    req: Request,
+    move data: Vec<u8>,
+    content_type: str,
+    filename: str,
+) -> Response {
+    let safe: str = safe_filename(filename)
+    let disposition: str = "attachment; filename=\"$safe\""
+    FileResponse.serve(req, move data, content_type)
+        .with_header("Content-Disposition", disposition)
+}
+
+/// Strips path separators, quotes, CR, and LF from a download filename.
+pub fn safe_filename(filename: str) -> str {
+    let out: str = ""
+    for ch in filename.chars() {
+        if ch == '/' || ch == '\\' || ch == '"' || ch == '\r' || ch == '\n' || ch == '\u{0}' { continue }
+        std.text.push_char(mut out, ch)
+    }
+    if out.len() == 0 { "download" } else { out }
+}
+
+priv struct RangeSpec {
+    priv has_range: bool = false,
+    priv unsatisfiable: bool = false,
+    priv start: u64 = 0,
+    priv end: u64 = 0,
+}
+
+priv fn parse_http_range(header: str, total: u64) -> RangeSpec {
+    let raw: str = header.trim().clone()
+    let lower: str = std.text.ascii_lower_str(raw)
+    if !lower.starts_with("bytes=") { return RangeSpec {} }
+    let spec: str = raw[6..].trim().clone()
+    if spec.contains(",") { return RangeSpec {} }
+    let dash: u64 = spec.find("-") ?? return RangeSpec { unsatisfiable: true }
+    let start_part: str = spec[..dash].trim().clone()
+    let end_part: str = spec[dash + 1..].trim().clone()
+    if total == 0 { return RangeSpec { unsatisfiable: true } }
+    if start_part.len() == 0 {
+        if end_part.len() == 0 { return RangeSpec { unsatisfiable: true } }
+        let suffix: u64 = std.num.parse_u64(end_part) catch {
+            std.Malformed { .. } => return RangeSpec { unsatisfiable: true },
+            std.Overflow { .. } => return RangeSpec { unsatisfiable: true },
+        }
+        if suffix == 0 { return RangeSpec { unsatisfiable: true } }
+        let count: u64 = if suffix > total { total } else { suffix }
+        return RangeSpec { has_range: true, unsatisfiable: false, start: total - count, end: total - 1 }
+    }
+    let start: u64 = std.num.parse_u64(start_part) catch {
+        std.Malformed { .. } => return RangeSpec { unsatisfiable: true },
+        std.Overflow { .. } => return RangeSpec { unsatisfiable: true },
+    }
+    if start >= total { return RangeSpec { unsatisfiable: true } }
+    let end: u64 = total - 1
+    if end_part.len() > 0 {
+        let parsed: u64 = std.num.parse_u64(end_part) catch {
+            std.Malformed { .. } => return RangeSpec { unsatisfiable: true },
+            std.Overflow { .. } => return RangeSpec { unsatisfiable: true },
+        }
+        if parsed < start { return RangeSpec { unsatisfiable: true } }
+        end = if parsed < total { parsed } else { total - 1 }
+    }
+    RangeSpec { has_range: true, unsatisfiable: false, start, end }
+}

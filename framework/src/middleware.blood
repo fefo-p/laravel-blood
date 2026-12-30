@@ -29,18 +29,20 @@ pub enum Middleware {
     Cors(CorsConfig),
     SecurityHeaders,
     Csrf(CsrfConfig),
+    Throttle(ThrottleConfig),
     Before(fn(move Request) -> Option<Response>),
     After(fn(move Request, move Response) -> Response),
 }
 
 /// Runs the before-phase of `mw`, returning a response when the pipeline must stop.
-pub fn middleware_before(mw: Middleware, req: Request) -> Option<Response> {
+pub fn middleware_before(mw: Middleware, req: Request) -> Option<Response> needs { RateLimiter } {
     if mw is .Before(hook) {
         let snapshot: Request = req.clone()
         return hook(move snapshot)
     }
     if mw is .Cors(cfg) { return cors_preflight(req, cfg) }
     if mw is .Csrf(cfg) { return Csrf.check(req, cfg) }
+    if mw is .Throttle(cfg) { return throttle_check(req, cfg) }
     .None
 }
 

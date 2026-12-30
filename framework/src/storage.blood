@@ -1,0 +1,348 @@
+/// File storage and uploads: [[Storage]] is an in-memory path→bytes store (useful in tests and
+/// prototypes), [[LocalDisk]] writes paths under a root directory with traversal protection, and
+/// [[Multipart.parse]] decodes `multipart/form-data` request bodies into text fields plus
+/// [[UploadedFile]] entries.
+namespace laravel
+
+/// A binary file uploaded in a multipart form.
+pub struct UploadedFile {
+    pub field: str,
+    pub filename: str,
+    pub content_type: str,
+    pub data: Vec<u8>,
+}
+
+/// Size of the uploaded file in bytes.
+pub fn UploadedFile.size(file: UploadedFile) -> u64 {
+    file.data.len()
+}
+
+/// Decoded UTF-8 text of the upload, or `None` when the bytes are not valid UTF-8.
+pub fn UploadedFile.text(file: UploadedFile) -> Option<str> {
+    try {
+        .Some(std.bytes.to_str(file.data.view_of())?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Fields and files parsed from a multipart request.
+pub struct MultipartForm {
+    pub fields: Input,
+    pub files: Vec<UploadedFile>,
+}
+
+/// Value of text field `name`, or `None` when absent.
+pub fn MultipartForm.field(form: MultipartForm, name: str) -> Option<str> {
+    form.fields.get(name)
+}
+
+/// First uploaded file for `field`, or `None`.
+pub fn MultipartForm.file(form: MultipartForm, field: str) -> Option<UploadedFile> {
+    for file in form.files {
+        if file.field == field {
+            return .Some(file.clone())
+        }
+    }
+    .None
+}
+
+/// Whether the request body has a `multipart/form-data` content type.
+pub fn Multipart.is_multipart(req: Request) -> bool {
+    match req.header("Content-Type") {
+        .Some(value) => std.text.ascii_lower_str(value.trim().clone()).starts_with("multipart/form-data"),
+        .None => false,
+    }
+}
+
+/// Extracts the `boundary` parameter from a `multipart/form-data` Content-Type value.
+pub fn Multipart.boundary(content_type: str) -> Option<str> {
+    for part in content_type.split(";") {
+        let piece: str = part.trim().clone()
+        let lower: str = std.text.ascii_lower_str(piece)
+        if lower.starts_with("boundary=") {
+            let raw: str = piece[9..].trim().clone()
+            if raw.starts_with("\"") && raw.len() >= 2 && raw.ends_with("\"") {
+                return .Some(raw[1..raw.len() - 1].clone())
+            }
+            if raw.len() > 0 { return .Some(raw) }
+        }
+    }
+    .None
+}
+
+/// Parses a multipart request into [[MultipartForm]], or `None` when the request is not
+/// multipart, has no boundary, or is malformed.
+pub fn Multipart.parse(req: Request) -> Option<MultipartForm> {
+    if !Multipart.is_multipart(req) { return .None }
+    let .Some(content_type) = req.header("Content-Type") else { return .None }
+    let .Some(boundary) = Multipart.boundary(content_type) else { return .None }
+    if boundary.len() == 0 || boundary.len() > 200 { return .None }
+    let body: Vec<u8> = req.raw_body().to_vec()
+    multipart_parse_bytes(body.view_of(), boundary)
+}
+
+priv fn find_bytes(haystack: [u8], needle: [u8], from: u64) -> Option<u64> {
+    if needle.len() == 0 || haystack.len() < needle.len() || from > haystack.len() - needle.len() {
+        return .None
+    }
+    let last: u64 = haystack.len() - needle.len()
+    for i in from..=last {
+        let matched: bool = for j in 0..needle.len() {
+            if haystack[i + j] != needle[j] {
+                break false
+            }
+        } else {
+            true
+        }
+        if matched { return .Some(i) }
+    }
+    .None
+}
+
+priv fn bytes_as_str(bytes: [u8]) -> Option<str> {
+    try {
+        .Some(std.bytes.to_str(bytes)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn multipart_parse_bytes(body: [u8], boundary: str) -> Option<MultipartForm> {
+    let delimiter: Vec<u8> = std.bytes.of_str("--$boundary")
+    let crlf_delimiter: Vec<u8> = std.bytes.of_str("\r\n--$boundary")
+    let first: u64 = find_bytes(body, delimiter.view_of(), 0)?
+    let pos: u64 = first + delimiter.len()
+    if pos + 2 <= body.len() && body[pos] == '-' && body[pos + 1] == '-' {
+        return .Some(MultipartForm { fields: Input.new(), files: [] })
+    }
+    if pos + 2 <= body.len() && body[pos] == '\r' && body[pos + 1] == '\n' {
+        pos += 2
+    } else if pos < body.len() && body[pos] == '\n' {
+        pos += 1
+    } else {
+        return .None
+    }
+    let fields: Input = Input.new()
+    let files: Vec<UploadedFile> = []
+    let limit: u64 = 10_000
+    let guard: u64 = 0
+    while pos < body.len() && guard < limit {
+        guard += 1
+        let next: Option<u64> = find_bytes(body, crlf_delimiter.view_of(), pos)
+        let .Some(end) = next else { break }
+        if end > pos {
+            let part: Vec<u8> = body[pos..end].to_vec()
+            multipart_add_part(mut fields, mut files, part.view_of())?
+        }
+        let after: u64 = end + crlf_delimiter.len()
+        if after + 2 <= body.len() && body[after] == '-' && body[after + 1] == '-' {
+            pos = body.len()
+            break
+        }
+        if after + 2 <= body.len() && body[after] == '\r' && body[after + 1] == '\n' {
+            pos = after + 2
+        } else if after < body.len() && body[after] == '\n' {
+            pos = after + 1
+        } else {
+            break
+        }
+    }
+    .Some(MultipartForm { fields, files })
+}
+
+priv fn multipart_add_part(mut fields: Input, mut files: Vec<UploadedFile>, part: [u8]) -> Option<()> {
+    let crlf_sep: Vec<u8> = std.bytes.of_str("\r\n\r\n")
+    let lf_sep: Vec<u8> = std.bytes.of_str("\n\n")
+    let crlf_end: Option<u64> = find_bytes(part, crlf_sep.view_of(), 0)
+    let header_end: u64 = 0
+    let sep_len: u64 = 0
+    if crlf_end is .Some(index) {
+        header_end = index
+        sep_len = 4
+    } else {
+        let found: Option<u64> = find_bytes(part, lf_sep.view_of(), 0)
+        let .Some(index) = found else { return .None }
+        header_end = index
+        sep_len = 2
+    }
+    let headers: str = bytes_as_str(part[..header_end])?
+    let data: Vec<u8> = part[header_end + sep_len..].to_vec()
+    let field_name: str = ""
+    let filename: Option<str> = .None
+    let content_type: str = "application/octet-stream"
+    for line in headers.split("\n") {
+        let raw_line: str = line.trim().clone()
+        if raw_line.len() == 0 { continue }
+        let colon: u64 = raw_line.find(":") ?? raw_line.len()
+        if colon >= raw_line.len() { continue }
+        let name: str = std.text.ascii_lower_str(raw_line[..colon].trim().clone())
+        let value: str = raw_line[colon + 1..].trim().clone()
+        if name == "content-disposition" {
+            field_name = header_param(value, "name") ?? ""
+            filename = header_param(value, "filename")
+        } else if name == "content-type" {
+            content_type = value
+        }
+    }
+    if field_name.len() == 0 { return .Some(()) }
+    match filename {
+        .Some(file_name) => {
+            files.push(UploadedFile {
+                field: field_name,
+                filename: file_name,
+                content_type,
+                data,
+            })
+        },
+        .None => {
+            if bytes_as_str(data.view_of()) is .Some(text) {
+                fields.add(field_name, text)
+            }
+        },
+    }
+    .Some(())
+}
+
+priv fn header_param(header: str, key: str) -> Option<str> {
+    let needle: str = "$key="
+    let index: u64 = header.find(needle) ?? return .None
+    let rest: str = header[index + needle.len()..].trim().clone()
+    if rest.starts_with("\"") {
+        let inner: str = rest[1..].clone()
+        let close: u64 = inner.find("\"") ?? inner.len()
+        return .Some(inner[..close].clone())
+    }
+    let semi: u64 = rest.find(";") ?? rest.len()
+    let value: str = rest[..semi].trim().clone()
+    if value.len() == 0 { .None } else { .Some(value) }
+}
+
+/// Whether `path` is a safe relative storage key: non-empty, no leading `/` or `\\`, no `..` or
+/// `.` segments, and no NUL bytes.
+pub fn safe_storage_path(path: str) -> bool {
+    if path.len() == 0 || path.starts_with("/") || path.contains("\\") || path.contains("\u{0}") {
+        return false
+    }
+    for segment in path.split("/") {
+        if segment == "" || segment == "." || segment == ".." {
+            return false
+        }
+    }
+    true
+}
+
+/// An in-memory path→bytes store.
+pub struct Storage {
+    priv files: Map<str, Vec<u8>>,
+}
+
+/// Creates an empty store.
+pub fn Storage.new() -> Storage {
+    Storage { files: Map.new<str, Vec<u8>>() }
+}
+
+/// Stores `data` under `path` (replacing any existing content). Unsafe paths are ignored.
+pub fn Storage.put(mut s: Storage, path: str, move data: Vec<u8>) {
+    if !safe_storage_path(path) { return }
+    s.files.insert(path.clone(), move data)
+}
+
+/// Stores UTF-8 `text` under `path`.
+pub fn Storage.put_text(mut s: Storage, path: str, text: str) {
+    s.put(path, std.bytes.of_str(text))
+}
+
+/// Copies of the stored bytes, or `None` when absent.
+pub fn Storage.get(s: Storage, path: str) -> Option<Vec<u8>> {
+    match s.files.lookup(path.clone()) {
+        .Some(data) => .Some(data.clone()),
+        .None => .None,
+    }
+}
+
+/// UTF-8 text stored at `path`, or `None` when absent or not valid UTF-8.
+pub fn Storage.get_text(s: Storage, path: str) -> Option<str> {
+    let bytes: Option<Vec<u8>> = s.get(path)
+    match bytes {
+        .Some(data) => bytes_as_str(data.view_of()),
+        .None => .None,
+    }
+}
+
+/// Whether `path` exists in the store.
+pub fn Storage.exists(s: Storage, path: str) -> bool {
+    s.files.contains(path.clone())
+}
+
+/// Removes `path`, returning whether it was present.
+pub fn Storage.delete(mut s: Storage, path: str) -> bool {
+    s.files.shift_remove(path.clone()) is .Some(_)
+}
+
+/// Number of stored files.
+pub fn Storage.len(s: Storage) -> u64 {
+    s.files.len()
+}
+
+/// All stored paths in insertion order.
+pub fn Storage.paths(s: Storage) -> Vec<str> {
+    let out: Vec<str> = []
+    for path in s.files.keys_view() {
+        out.push(path.clone())
+    }
+    out
+}
+
+/// Joins a public `base` URL and a storage `path` with exactly one slash.
+pub fn Storage.url(base: str, path: str) -> str {
+    let trimmed_base: str = base.clone()
+    while trimmed_base.len() > 0 && trimmed_base.ends_with("/") {
+        trimmed_base = trimmed_base[..trimmed_base.len() - 1].clone()
+    }
+    let trimmed_path: str = path.clone()
+    while trimmed_path.len() > 0 && trimmed_path.starts_with("/") {
+        trimmed_path = trimmed_path[1..].clone()
+    }
+    "$trimmed_base/$trimmed_path"
+}
+
+/// A directory-backed store rooted at `root`. Every operation validates the relative path with
+/// [[safe_storage_path]] before touching the filesystem.
+pub struct LocalDisk {
+    priv root: str,
+}
+
+/// Creates a disk rooted at `root`.
+pub fn LocalDisk.new(root: str) -> LocalDisk {
+    LocalDisk { root: root.clone() }
+}
+
+/// Absolute or relative path for a safe storage key, or `None` when the key is unsafe.
+pub fn LocalDisk.resolve(disk: LocalDisk, path: str) -> Option<str> {
+    if !safe_storage_path(path) { return .None }
+    .Some(std.path.join(disk.root, path))
+}
+
+/// Writes `data` under `path`, creating parent directories. Fails `std.sys.IoError` on I/O
+/// failures; unsafe keys leave the disk unchanged and return `false` from `put`.
+pub fn LocalDisk.write(disk: LocalDisk, path: str, data: [u8]) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(full) = disk.resolve(path) else { fail std.sys.IoError { path: path.clone(), kind: std.sys.IoKind.Invalid } }
+    let parent: str = try { std.path.parent(full)? } catch { std.NotFound { .. } => disk.root.clone() }
+    if parent.len() > 0 && !std.sys.Fs.exists(parent)? {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    std.sys.Fs.write(full, data.to_vec())?
+}
+
+/// Whether `path` exists as a file under the disk root.
+pub fn LocalDisk.exists(disk: LocalDisk, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(full) = disk.resolve(path) else { return false }
+    std.sys.Fs.exists(full)?
+}
+
+/// Reads all bytes at `path`, failing `std.sys.IoError` when missing or unsafe.
+pub fn LocalDisk.read(disk: LocalDisk, path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(full) = disk.resolve(path) else { fail std.sys.IoError { path: path.clone(), kind: std.sys.IoKind.Invalid } }
+    std.sys.Fs.read(full)?
+}

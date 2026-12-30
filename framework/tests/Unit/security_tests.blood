@@ -53,6 +53,8 @@ test "constant-time comparison and CSRF tokens bind to the secret and session id
 }
 
 test "CSRF middleware protects unsafe web requests and returns text or JSON 419" {
+    provide { RateLimiter.Memory } {
+
     let cfg: CsrfConfig = CsrfConfig { secret: "csrf-secret", session_cookie: "sess" }
     let app: Application<()> = Application.new()
     app.add_group_middleware("web", Middleware.Csrf(cfg))
@@ -117,4 +119,6 @@ test "CSRF middleware protects unsafe web requests and returns text or JSON 419"
         (),
     )
     assert fail_closed.status == 419
+
+    }
 }

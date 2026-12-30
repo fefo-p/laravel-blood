@@ -126,44 +126,44 @@ pub fn TestResponse.has_header_value(r: TestResponse, name: str, value: str) -> 
 pub struct Test {}
 
 /// Sends a prebuilt [[Request]].
-pub fn Test.request<S: ?Discard>(app: Application<S>, state: S, req: Request) -> TestResponse {
+pub fn Test.request<S: ?Discard>(app: Application<S>, state: S, req: Request) -> TestResponse needs { RateLimiter } {
     let res: Response = app.handle(req, state)
     TestResponse.from_response(res)
 }
 
 /// Sends `GET target`.
-pub fn Test.get<S: ?Discard>(app: Application<S>, state: S, target: str) -> TestResponse {
+pub fn Test.get<S: ?Discard>(app: Application<S>, state: S, target: str) -> TestResponse needs { RateLimiter } {
     Test.request(app, state, Request.get(target))
 }
 
 /// Sends `POST target` with a JSON body.
-pub fn Test.post_json<S: ?Discard>(app: Application<S>, state: S, target: str, body: str) -> TestResponse {
+pub fn Test.post_json<S: ?Discard>(app: Application<S>, state: S, target: str, body: str) -> TestResponse needs { RateLimiter } {
     Test.request(app, state, Request.post(target).with_json(body))
 }
 
 /// Sends `POST target` with an `application/x-www-form-urlencoded` body.
-pub fn Test.post_form<S: ?Discard>(app: Application<S>, state: S, target: str, body: str) -> TestResponse {
+pub fn Test.post_form<S: ?Discard>(app: Application<S>, state: S, target: str, body: str) -> TestResponse needs { RateLimiter } {
     Test.request(app, state, Request.post(target).with_form(body))
 }
 
 /// Sends `PUT target` with a JSON body.
-pub fn Test.put_json<S: ?Discard>(app: Application<S>, state: S, target: str, body: str) -> TestResponse {
+pub fn Test.put_json<S: ?Discard>(app: Application<S>, state: S, target: str, body: str) -> TestResponse needs { RateLimiter } {
     Test.request(app, state, Request.put(target).with_json(body))
 }
 
 /// Sends `PATCH target` with a JSON body.
-pub fn Test.patch_json<S: ?Discard>(app: Application<S>, state: S, target: str, body: str) -> TestResponse {
+pub fn Test.patch_json<S: ?Discard>(app: Application<S>, state: S, target: str, body: str) -> TestResponse needs { RateLimiter } {
     Test.request(app, state, Request.patch(target).with_json(body))
 }
 
 /// Sends `DELETE target`.
-pub fn Test.delete<S: ?Discard>(app: Application<S>, state: S, target: str) -> TestResponse {
+pub fn Test.delete<S: ?Discard>(app: Application<S>, state: S, target: str) -> TestResponse needs { RateLimiter } {
     Test.request(app, state, Request.delete(target))
 }
 
 /// Sends a prebuilt [[Request]] through `Application.dispatch` (action routes, middleware
 /// groups, error conversion, and request logging). Provide an `Actions` layer and `Log` layer.
-pub fn Test.dispatch<S: ?Discard>(app: Application<S>, state: S, req: Request) -> TestResponse needs { Actions, Log } {
+pub fn Test.dispatch<S: ?Discard>(app: Application<S>, state: S, req: Request) -> TestResponse needs { Actions, Log, RateLimiter } {
     let res: Response = app.dispatch(req, state)
     TestResponse.from_response(res)
 }
@@ -234,7 +234,7 @@ pub fn TestClient.clear_cookies(mut c: TestClient) {
 
 /// Sends `req` through `Application.dispatch`, attaching remembered cookies/headers when the
 /// request does not set them, then records any `Set-Cookie` values from the response.
-pub fn TestClient.request(mut c: TestClient, app: Application<()>, req: Request) -> TestResponse needs { Actions, Log } {
+pub fn TestClient.request(mut c: TestClient, app: Application<()>, req: Request) -> TestResponse needs { Actions, Log, RateLimiter } {
     let sent: Request = req.clone()
     for (name, value) in c.cookies {
         if sent.cookie(name) is .None {
@@ -254,37 +254,37 @@ pub fn TestClient.request(mut c: TestClient, app: Application<()>, req: Request)
 }
 
 /// Sends `GET target` with the client's cookies and headers.
-pub fn TestClient.get(mut c: TestClient, app: Application<()>, target: str) -> TestResponse needs { Actions, Log } {
+pub fn TestClient.get(mut c: TestClient, app: Application<()>, target: str) -> TestResponse needs { Actions, Log, RateLimiter } {
     c.request(app, Request.get(target))
 }
 
 /// Sends `POST target` with a JSON body.
-pub fn TestClient.post_json(mut c: TestClient, app: Application<()>, target: str, body: str) -> TestResponse needs { Actions, Log } {
+pub fn TestClient.post_json(mut c: TestClient, app: Application<()>, target: str, body: str) -> TestResponse needs { Actions, Log, RateLimiter } {
     c.request(app, Request.post(target).with_json(body))
 }
 
 /// Sends `POST target` with an `application/x-www-form-urlencoded` body.
-pub fn TestClient.post_form(mut c: TestClient, app: Application<()>, target: str, body: str) -> TestResponse needs { Actions, Log } {
+pub fn TestClient.post_form(mut c: TestClient, app: Application<()>, target: str, body: str) -> TestResponse needs { Actions, Log, RateLimiter } {
     c.request(app, Request.post(target).with_form(body))
 }
 
 /// Sends `PUT target` with a JSON body.
-pub fn TestClient.put_json(mut c: TestClient, app: Application<()>, target: str, body: str) -> TestResponse needs { Actions, Log } {
+pub fn TestClient.put_json(mut c: TestClient, app: Application<()>, target: str, body: str) -> TestResponse needs { Actions, Log, RateLimiter } {
     c.request(app, Request.put(target).with_json(body))
 }
 
 /// Sends `PATCH target` with a JSON body.
-pub fn TestClient.patch_json(mut c: TestClient, app: Application<()>, target: str, body: str) -> TestResponse needs { Actions, Log } {
+pub fn TestClient.patch_json(mut c: TestClient, app: Application<()>, target: str, body: str) -> TestResponse needs { Actions, Log, RateLimiter } {
     c.request(app, Request.patch(target).with_json(body))
 }
 
 /// Sends `DELETE target`.
-pub fn TestClient.delete(mut c: TestClient, app: Application<()>, target: str) -> TestResponse needs { Actions, Log } {
+pub fn TestClient.delete(mut c: TestClient, app: Application<()>, target: str) -> TestResponse needs { Actions, Log, RateLimiter } {
     c.request(app, Request.delete(target))
 }
 
 /// Follows a redirect response when it has a `Location` header; otherwise returns `res`.
-pub fn TestClient.follow(mut c: TestClient, app: Application<()>, res: TestResponse) -> TestResponse needs { Actions, Log } {
+pub fn TestClient.follow(mut c: TestClient, app: Application<()>, res: TestResponse) -> TestResponse needs { Actions, Log, RateLimiter } {
     if res.is_redirect() {
         if res.header("location") is .Some(target) {
             return c.get(app, target)

@@ -239,7 +239,7 @@ pub fn Application.handle<S: ?Discard>(
     app: Application<S>,
     req: Request,
     state: S,
-) -> Response {
+) -> Response needs { RateLimiter } {
     let owned: Request = req.clone()
     handle_owned(app, mut owned, state)
 }
@@ -248,7 +248,7 @@ priv fn handle_owned<S: ?Discard>(
     app: Application<S>,
     mut req: Request,
     state: S,
-) -> Response {
+) -> Response needs { RateLimiter } {
     if app.router.error() is .Some(message) {
         if app.debug {
             let body: str = "Route table error: $message\n"
@@ -358,7 +358,7 @@ pub fn Application.dispatch<S: ?Discard>(
     app: Application<S>,
     req: Request,
     state: S,
-) -> Response needs { Actions, Log } {
+) -> Response needs { Actions, Log, RateLimiter } {
     let owned: Request = req.clone()
     dispatch_owned(app, mut owned, state)
 }
@@ -367,7 +367,7 @@ priv fn dispatch_owned<S: ?Discard>(
     app: Application<S>,
     mut req: Request,
     state: S,
-) -> Response needs { Actions, Log } {
+) -> Response needs { Actions, Log, RateLimiter } {
     let started: u64 = std.perf.now_ns()
     let method: str = req.method.as_str()
     let path: str = req.path.clone()
@@ -504,7 +504,7 @@ pub fn register_catch_all(mut b: http.RouterBuilder) fails { http.RouteConflict 
 /// Serves a complete stateless (`S = ()`) application. Provide it beside the host services:
 ///
 ///     provide { std.sys.Host, Laravel(app) } { http.serve(8080)? }
-pub layer Laravel(move app: Application<()>): http.App {
+pub layer Laravel(move app: Application<()>): http.App needs { RateLimiter } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         register_catch_all(mut b)?
     }

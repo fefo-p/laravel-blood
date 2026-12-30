@@ -1,0 +1,68 @@
+namespace laravel
+
+@derive(std.Json, Eq, Show)
+priv struct ClientPayload {
+    priv name: str,
+    priv ok: bool,
+}
+
+test "http client fake transport records requests and returns queued responses" {
+    provide { HttpTransport.Fake } {
+        HttpTransport.clear()
+        HttpTransport.fake([
+            Http.response(200, "pong"),
+            Http.response_json<ClientPayload>(201, ClientPayload { name: "ada", ok: true }),
+        ])
+        let first: HttpResponse = Http.get("https://api.test/ping")
+            .header("X-Trace", "abc")
+            .bearer("secret-token")
+            .timeout_ms(2_500)
+            .retries(2)
+            .send()?
+        assert first.status == 200 && first.body == "pong"
+        assert first.is_ok()
+
+        let second: HttpResponse = Http.post("https://api.test/users")
+            .json("{\"name\":\"ada\"}")
+            .send()?
+        assert second.status == 201
+        assert second.header("Content-Type") == .Some("application/json")
+        let payload: ClientPayload = second.json<ClientPayload>()?
+        assert payload.name == "ada" && payload.ok
+
+        let requests: Vec<HttpRequest> = HttpTransport.recorded()
+        assert requests.len() == 2
+        assert requests[0].method is .Get
+        assert requests[0].url == "https://api.test/ping"
+        assert requests[0].header_value("x-trace") == .Some("abc")
+        assert requests[0].bearer == .Some("secret-token")
+        assert requests[0].timeout_ms == 2_500 && requests[0].retries == 2
+        assert requests[1].method is .Post
+        assert requests[1].body == .Some("{\"name\":\"ada\"}")
+        assert requests[1].header_value("content-type") == .Some("application/json")
+
+        let empty: HttpResponse = Http.delete("https://api.test/x").send()?
+        assert empty.status == 200 && empty.body == "" && empty.is_ok()
+        HttpTransport.fake_status(503, "down")
+        let down: HttpResponse = Http.head("https://api.test/x").send()?
+        assert down.status == 503 && !down.is_ok()
+        assert down.header("missing") is .None
+        let bad_json: bool = try {
+            down.json<ClientPayload>()?
+            false
+        } catch {
+            std.json.Bad { .. } => true,
+        }
+        assert bad_json
+
+        HttpTransport.clear()
+        assert HttpTransport.recorded().len() == 0
+        let req: HttpRequest = Http.patch("https://api.test/x")
+            .form("a=1&b=2")
+            .header("X-A", "1")
+            .header("X-A", "2")
+        assert req.header_value("X-A") == .Some("2")
+        assert req.header_value("content-type") == .Some("application/x-www-form-urlencoded")
+        assert Http.response(204, "").status == 204
+    }
+}

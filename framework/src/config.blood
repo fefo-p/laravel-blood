@@ -133,3 +133,74 @@ pub fn Config.i64(cfg: Config, key: str, fallback: i64) -> i64 {
     }
     found ?? fallback
 }
+
+/// Loads `.env`, then overlays `.env.<APP_ENV>` when `env_name` is non-empty and that file
+/// exists, then overlays real process environment variables listed in `env_keys`. Later layers
+/// win on conflicting keys, matching Laravel's `.env.{APP_ENV}` cascade. A missing base or
+/// environment file is ignored.
+pub fn Config.load_cascade(
+    env_path: str,
+    env_name: str,
+    env_keys: [str],
+) -> Config needs { std.sys.Fs, std.sys.Env } fails { ConfigError } {
+    let loader: config.Loader = config.Loader.new().with_dotenv_file(env_path, true)
+    let env: str = env_name.trim().lower()
+    let with_env: config.Loader = if env.len() > 0 {
+        let env_path_full: str = "$env_path.$env"
+        loader.with_dotenv_file(env_path_full, true)
+    } else {
+        loader
+    }
+    let with_proc: config.Loader = if env_keys.len() > 0 {
+        with_env.with_env_keys(env_keys)
+    } else {
+        with_env
+    }
+    let snapshot: config.Snapshot = try { with_proc.finish()? } catch {
+        err => fail ConfigError { message: std.text.show(err) },
+    }
+    Config { snapshot, origin: env_path.clone() }
+}
+
+/// Validates `cfg` against `rules` and returns a list of human-readable problems (empty when the
+/// configuration is valid). Each rule is a `(key, kind)` pair where `kind` is one of
+/// `"required"`, `"bool"`, `"u16"`, `"u64"`, or `"i64"`. Type rules only inspect keys that are
+/// present, so combine them with `"required"` to require a key and validate its type. Problems
+/// never include raw values.
+pub fn Config.check(cfg: Config, rules: Vec<(str, str)>) -> Vec<str> {
+    let problems: Vec<str> = []
+    for rule in rules {
+        let (key, kind) = rule
+        if kind == "required" {
+            let text: str = cfg.get(key, "")
+            if !cfg.has(key) || text.trim().len() == 0 {
+                problems.push("missing required configuration key `$key`")
+            }
+            continue
+        }
+        if !cfg.has(key) { continue }
+        let ok: bool = if kind == "bool" {
+            try { cfg.snapshot.get<bool>(key)?; true } catch { config.Error { .. } => false }
+        } else if kind == "u16" {
+            try { cfg.snapshot.get<u16>(key)?; true } catch { config.Error { .. } => false }
+        } else if kind == "u64" {
+            try { cfg.snapshot.get<u64>(key)?; true } catch { config.Error { .. } => false }
+        } else if kind == "i64" {
+            try { cfg.snapshot.get<i64>(key)?; true } catch { config.Error { .. } => false }
+        } else {
+            true
+        }
+        if !ok {
+            problems.push("configuration key `$key` must be a valid $kind")
+        }
+    }
+    problems
+}
+
+/// Fails with [[ConfigError]] naming the first problem reported by [[Config.check]].
+pub fn Config.validate(cfg: Config, rules: Vec<(str, str)>) -> () fails { ConfigError } {
+    let problems: Vec<str> = cfg.check(rules)
+    if problems.len() > 0 {
+        fail ConfigError { message: problems[0].clone() }
+    }
+}

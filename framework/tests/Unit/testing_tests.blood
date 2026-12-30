@@ -36,6 +36,8 @@ priv fn tt_app() -> Application<()> {
 }
 
 test "test client sends requests and inspects status, body, headers, and JSON" {
+    provide { RateLimiter.Memory } {
+
     let app: Application<()> = tt_app()
     let greeting: TestResponse = Test.get(app, (), "/greeting")
     assert greeting.status == 200 && greeting.is_ok()
@@ -43,9 +45,13 @@ test "test client sends requests and inspects status, body, headers, and JSON" {
     assert greeting.header("x-frame-options") == .Some("DENY")
     let parsed: TtGreeting = greeting.json<TtGreeting>()?
     assert parsed == TtGreeting { message: "hello" }
+
+    }
 }
 
 test "test client posts JSON and form bodies to handlers" {
+    provide { RateLimiter.Memory } {
+
     let app: Application<()> = tt_app()
     let json: TestResponse = Test.post_json(app, (), "/echo", r#"{"message":"from json"}"#)
     assert json.status == 201
@@ -56,9 +62,13 @@ test "test client posts JSON and form bodies to handlers" {
     let put: TestResponse = Test.put_json(app, (), "/echo", r#"{"message":"put"}"#)
     assert put.status == 405
     assert put.header("allow") == .Some("POST, OPTIONS")
+
+    }
 }
 
 test "test responses expose cookies, redirects, and error classes" {
+    provide { RateLimiter.Memory } {
+
     let app: Application<()> = tt_app()
     let cookie: TestResponse = Test.get(app, (), "/cookie")
     assert cookie.cookie("flavor") == .Some("oatmeal")
@@ -70,12 +80,18 @@ test "test responses expose cookies, redirects, and error classes" {
     assert missing.is_client_error() && missing.status == 404
     let down: TestResponse = Test.get(app, (), "/boom")
     assert down.is_server_error() && down.status == 503
+
+    }
 }
 
 test "test client can send a fully customized request" {
+    provide { RateLimiter.Memory } {
+
     let app: Application<()> = tt_app()
     let req: Request = Request.get("/greeting").with_header("Accept", "application/json").with_bearer("abc")
     let res: TestResponse = Test.request(app, (), req)
     assert res.status == 200
     assert res.header_values("Vary").len() == 0
+
+    }
 }

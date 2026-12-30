@@ -49,5 +49,10 @@ Package {
             source: .Blood
             caps: [.Fs]
         }
+        Dep {
+            name: "schedule"
+            source: .Blood
+            caps: [.Clock]
+        }
     ]
 }

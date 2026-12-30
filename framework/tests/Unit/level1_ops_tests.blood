@@ -1,0 +1,272 @@
+namespace laravel
+
+@derive(sql.Row, Eq, Show)
+priv struct SoftPost {
+    priv id: i64,
+    priv title: str,
+    priv deleted_at: Option<i64>,
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct SoftPostRow {
+    priv id: i64,
+    priv title: str,
+}
+
+priv fn ops_soft_id(post: SoftPostRow) -> i64 { post.id }
+
+priv fn ops_soft_values(post: SoftPostRow) -> Vec<sql.Val> {
+    [sql.text(post.title)]
+}
+
+priv fn ops_factory_row(move f: Faker) -> Map<str, str> {
+    let rng: Faker = f
+    let row: Map<str, str> = Map.new<str, str>()
+    row.insert("name", rng.name())
+    row.insert("email", rng.email())
+    row
+}
+
+priv fn ops_event_upper(_name: str, payload: str) -> str {
+    std.text.ascii_upper_str(payload)
+}
+
+test "scheduler parses cron expressions, finds due tasks, and guards per-minute runs" {
+    assert Schedule.every_minute() == "* * * * *"
+    assert Schedule.daily() == "0 0 * * *"
+    let s: Schedule = Schedule.new()
+    s.task("daily", Schedule.daily())?
+    s.task("frequent", "* * * * *")?
+    assert s.len() == 2
+    let midnight: i64 = 1_704_067_200_000_000_000
+    assert s.due_names(midnight) == ["daily", "frequent"]
+    assert s.due_names(midnight + 60_000_000_000) == ["frequent"]
+    let tasks: Vec<ScheduledTask> = s.tasks()
+    assert tasks[0].name == "daily"
+    assert tasks[0].is_due(midnight + 86_400_000_000_000)
+    assert tasks[0].next_run(midnight + 60_000_000_000) == .Some(midnight + 86_400_000_000_000)
+    let upcoming: Vec<(str, i64)> = s.upcoming(midnight + 60_000_000_000)
+    assert upcoming.len() == 2
+    assert upcoming[0].0 == "frequent" && upcoming[0].1 == midnight + 120_000_000_000
+    assert upcoming[1].0 == "daily"
+
+    let invalid: Result<ScheduledTask, ScheduleError> = try ScheduledTask.new("bad", "not a cron")
+    assert invalid is .Err { .. }
+    let bad_schedule: Result<(), ScheduleError> = try s.task("bad", "99 * * * *")
+    assert bad_schedule is .Err { .. }
+
+    let ran: Vec<str> = Schedule.run_due(s.clone(), midnight, { _name, _ts => () })
+    assert ran == ["daily", "frequent"]
+
+    let scheduler: Scheduler = Scheduler.new(s.clone())
+    let first: Vec<str> = scheduler.run_due(midnight, { _name, _ts => () })
+    assert first == ["daily", "frequent"]
+    let same_minute: Vec<str> = scheduler.run_due(midnight + 30_000_000_000, { _name, _ts => () })
+    assert same_minute.len() == 0
+    let next_minute: Vec<str> = scheduler.run_due(midnight + 60_000_000_000, { _name, _ts => () })
+    assert next_minute == ["frequent"]
+    scheduler.reset()
+    let after_reset: Vec<str> = scheduler.run_due(midnight + 90_000_000_000, { _name, _ts => () })
+    assert after_reset == ["frequent"]
+    assert scheduler.schedule().len() == 2
+}
+
+test "faker and factory produce deterministic, typed test data" {
+    let a: Faker = Faker.new(42)
+    let b: Faker = Faker.new(42)
+    let _c: Faker = Faker.new(43)
+    assert a.next_u64() == b.next_u64()
+    assert a.next_u64() == b.next_u64()
+    let zero: Faker = Faker.new(0)
+    assert zero.next_u64() != 0
+    let rng: Faker = Faker.new(7)
+    let n: u64 = rng.u64_between(5, 10)
+    assert n >= 5 && n <= 10
+    assert rng.u64_between(5, 5) == 5
+    let email: str = rng.email()
+    assert email.contains("@example.test")
+    assert rng.name().contains(" ")
+    assert rng.word().len() > 0
+    assert rng.words(3).split(" ").len() == 3
+    assert rng.sentence().ends_with(".")
+    assert rng.digits(4).len() == 4
+    assert rng.pick(["x", "y"]) is .Some(_)
+    assert rng.pick([]) is .None
+    let _: bool = rng.boolean()
+    assert std.text.ascii_lower_str(email) == email
+
+    let factory: Factory<Map<str, str>> = Factory.seeded<Map<str, str>>(ops_factory_row, 11)
+    let one: Map<str, str> = factory.make()
+    assert (one.get("email") ?? "").contains("@example.test")
+    let rows: Vec<Map<str, str>> = factory.make_many(3)
+    assert rows.len() == 3
+    assert factory.count() == 4
+    let repeat: Factory<Map<str, str>> = Factory.seeded<Map<str, str>>(ops_factory_row, 11)
+    let same_first: Map<str, str> = repeat.make()
+    assert (same_first.get("name") ?? "") == (one.get("name") ?? "")
+    assert (same_first.get("email") ?? "") == (one.get("email") ?? "")
+    let fresh: Factory<Map<str, str>> = Factory.new<Map<str, str>>(ops_factory_row)
+    assert (fresh.make().get("email") ?? "").contains("@example.test")
+}
+
+test "seeders run once, record names, and reset cleanly" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let _ = Migrator.up([Migration.new(1, "create_items").create_table("items", |mut t: TableBuilder| {
+            t.id()
+            t.string("name", max: 80)
+        })])?
+        let seeder: Seeder = Seeder.new("items", [
+            "INSERT INTO items (name) VALUES ('first')",
+            "INSERT INTO items (name) VALUES ('second')",
+        ])
+        assert Seeder.applied()?.len() == 0
+        let ran: Vec<str> = Seeder.run([seeder.clone(), Seeder.sql("empty", "DELETE FROM items WHERE name = 'none'")], 5_000)?
+        assert ran == ["items", "empty"]
+        assert Seeder.applied()? == ["items", "empty"]
+        let count: i64 = sql.scalar<i64>("SELECT count(*) FROM items", [])?
+        assert count == 2
+        assert Seeder.run([seeder.clone()], 6_000)?.len() == 0
+        assert Seeder.reset(["items"])? == 1
+        assert Seeder.applied()? == ["empty"]
+        assert Seeder.run([seeder], 7_000)? == ["items"]
+        let count_after: i64 = sql.scalar<i64>("SELECT count(*) FROM items", [])?
+        assert count_after == 4
+        assert Seeder.reset([])? == 2
+        assert Seeder.applied()?.len() == 0
+    }
+}
+
+test "soft delete works in query builder and SQL repository" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let _ = Migrator.up([Migration.new(1, "create_soft_posts").create_table("posts", |mut t: TableBuilder| {
+            t.id()
+            t.string("title", max: 80)
+            t.big_integer("deleted_at", nullable: true)
+        })])?
+        let _ = sql.exec("INSERT INTO posts (title, deleted_at) VALUES (?, ?)", [sql.text("live"), sql.null()])?
+        let _ = sql.exec("INSERT INTO posts (title, deleted_at) VALUES (?, ?)", [sql.text("gone"), sql.int(123)])?
+
+        let (text, params): (str, Vec<sql.Val>) = QueryBuilder.table("posts").soft_deletes().to_sql(.Sqlite)
+        assert text == "SELECT * FROM \"posts\" WHERE \"deleted_at\" IS NULL"
+        assert params.len() == 0
+        let (trashed_sql, _): (str, Vec<sql.Val>) = QueryBuilder.table("posts").only_trashed().to_sql(.Sqlite)
+        assert trashed_sql == "SELECT * FROM \"posts\" WHERE \"deleted_at\" IS NOT NULL"
+        let (all_sql, _): (str, Vec<sql.Val>) = QueryBuilder.table("posts").with_trashed().to_sql(.Sqlite)
+        assert all_sql == "SELECT * FROM \"posts\""
+
+        let q: QueryBuilder = QueryBuilder.table("posts").soft_deletes()
+        assert q.count()? == 1
+        assert q.clone().with_trashed().count()? == 2
+        assert q.clone().only_trashed().count()? == 1
+        let live: Vec<SoftPost> = q.clone().get<SoftPost>()?
+        assert live.len() == 1 && live[0].title == "live"
+        let trashed: Vec<SoftPost> = q.clone().only_trashed().get<SoftPost>()?
+        assert trashed.len() == 1 && trashed[0].title == "gone"
+
+        let changed: i64 = QueryBuilder.table("posts").soft_deletes().where_eq("title", sql.text("live")).soft_delete(9_000)?
+        assert changed == 1
+        assert QueryBuilder.table("posts").soft_deletes().count()? == 0
+        let restored: i64 = QueryBuilder.table("posts").with_trashed().where_eq("title", sql.text("live")).restore()?
+        assert restored == 1
+        assert QueryBuilder.table("posts").soft_deletes().count()? == 1
+
+        let repo: SqlRepository<SoftPostRow> = SqlRepository.new<SoftPostRow>(
+            "posts", "id", ["title"], ops_soft_values, ops_soft_id,
+        ).soft_deletes("deleted_at")
+        assert SqlRepository.count(repo)? == 1
+        let all: Vec<SoftPostRow> = SqlRepository.all(repo)?
+        assert all.len() == 1 && all[0].title == "live"
+        assert SqlRepository.find(repo, 2)? is .None
+        assert SqlRepository.find_with_trashed(repo, 2)? is .Some(_)
+        assert SqlRepository.only_trashed(repo)?.len() == 1
+        assert SqlRepository.soft_delete(repo, 1, 10_000)?
+        assert SqlRepository.find(repo, 1)? is .None
+        assert SqlRepository.only_trashed(repo)?.len() == 2
+        assert SqlRepository.restore(repo, 1)?
+        assert SqlRepository.find(repo, 1)? is .Some(_)
+        let inserted: SoftPostRow = SqlRepository.insert(repo, SoftPostRow { id: 0, title: "new" })?
+        assert inserted.title == "new" && inserted.id > 0
+    }
+}
+
+test "event dispatcher records dispatched events for test assertions" {
+    let d: EventDispatcher = EventDispatcher.new()
+    d.listen("user.created", ops_event_upper)
+    assert d.recorded_count() == 0
+    d.record()
+    let out: str = d.dispatch("user.created", "ada")
+    assert out == "ADA"
+    d.dispatch("user.created", "grace")
+    let events: Vec<RecordedEvent> = d.recorded()
+    assert events.len() == 2
+    assert events[0] == RecordedEvent { name: "user.created", payload: "ada" }
+    assert events[1].payload == "grace"
+    d.clear_recorded()
+    assert d.recorded_count() == 0 && d.listener_count("user.created") == 1
+    d.clear()
+    assert d.listener_count("user.created") == 0
+}
+
+test "make generators and console dispatch scaffold app files without overwriting" {
+    assert studly_case("blog-post") == "BlogPost"
+    assert studly_case("blog_post two") == "BlogPostTwo"
+    assert snake_case("BlogPost") == "blog_post"
+    assert snake_case("create-posts") == "create_posts"
+    assert snake_case("  HTTPRequest ") == "httprequest"
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-bloodline-make")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir).clone()
+
+        let controller: MakeResult = Make.controller(root, "blog-post")?
+        assert controller.files == ["app/Http/Controllers/BlogPostController.blood"]
+        assert controller.skipped.len() == 0
+        let content: str = std.sys.Fs.read_text(std.path.join(root, "app/Http/Controllers/BlogPostController.blood"))?
+        assert content.contains("namespace app")
+        assert content.contains("pub fn index(_req: laravel.Request) -> laravel.Response")
+        assert content.contains("BlogPost index")
+        let again: MakeResult = Make.controller(root, "blog-post")?
+        assert again.files.len() == 0 && again.skipped.len() == 1
+        let empty_name: MakeResult = Make.controller(root, "   ")?
+        assert empty_name.files.len() == 0 && empty_name.skipped.len() == 0
+
+        let model: MakeResult = Make.model(root, "blog-post")?
+        assert model.files == ["app/Models/BlogPost.blood"]
+        let model_text: str = std.sys.Fs.read_text(std.path.join(root, "app/Models/BlogPost.blood"))?
+        assert model_text.contains("@derive(sql.Row, Eq, Show)")
+        assert model_text.contains("pub struct BlogPost")
+        assert model_text.contains("backed by the `blog_post` table")
+
+        let migration: MakeResult = Make.migration(root, "create_posts", 42)?
+        assert migration.files == ["database/migrations/42_create_posts.blood"]
+        let migration_text: str = std.sys.Fs.read_text(std.path.join(root, "database/migrations/42_create_posts.blood"))?
+        assert migration_text.contains("pub fn create_posts_migrations() -> Vec<laravel.Migration>")
+        assert migration_text.contains("laravel.Migration.new(42, \"create_posts\").create_table(\"posts\"")
+        let migration_other: MakeResult = Make.migration(root, "add_flag", 0)?
+        assert migration_other.files == ["database/migrations/1_add_flag.blood"]
+
+        let seeder: MakeResult = Make.seeder(root, "posts")?
+        assert seeder.files == ["database/seeders/PostsSeeder.blood"]
+        let seeder_text: str = std.sys.Fs.read_text(std.path.join(root, "database/seeders/PostsSeeder.blood"))?
+        assert seeder_text.contains("pub fn posts_seeder() -> laravel.Seeder")
+        assert Make.factory(root, "posts")?.files == ["database/factories/PostsFactory.blood"]
+        assert Make.middleware(root, "auth")?.files == ["app/Http/Middleware/AuthMiddleware.blood"]
+        assert Make.request(root, "store-post")?.files == ["app/Http/Requests/StorePostRequest.blood"]
+
+        let help: ConsoleResult = Console.dispatch(root, ["help"], 1_000)?
+        assert help.code == 0 && help.output[0].contains("Usage")
+        let missing: ConsoleResult = Console.dispatch(root, ["make:model"], 1_000)?
+        assert missing.code == 1 && missing.output[0] == "missing name for `make:model`"
+        let unknown: ConsoleResult = Console.dispatch(root, ["nope"], 1_000)?
+        assert unknown.code == 1 && unknown.output[0].contains("unknown command")
+        let generated: ConsoleResult = Console.dispatch(root, ["make:controller", "upload"], 1_000)?
+        assert generated.code == 0 && generated.output == ["Created app/Http/Controllers/UploadController.blood"]
+        let duplicate: ConsoleResult = Console.dispatch(root, ["make:controller", "upload"], 1_000)?
+        assert duplicate.code == 0 && duplicate.output[0].starts_with("Skipped")
+        let mig: ConsoleResult = Console.dispatch(root, ["make:migration", "create_tags", "77"], 1_000)?
+        assert mig.code == 0 && mig.output == ["Created database/migrations/77_create_tags.blood"]
+        let mig_auto: ConsoleResult = Console.dispatch(root, ["make:migration", "create_notes"], 12_345_000)?
+        assert mig_auto.code == 0 && mig_auto.output == ["Created database/migrations/12345_create_notes.blood"]
+    }
+}

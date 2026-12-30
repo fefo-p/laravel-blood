@@ -272,6 +272,8 @@ test "resource registers configured RESTful action routes with names and precede
 }
 
 test "redirect routes and application wrappers answer with Location headers" {
+    provide { RateLimiter.Memory } {
+
     let app: Application<()> = Application.new()
     app.redirect("/old", "/new")
     app.redirect_permanent("/legacy", "/v2")
@@ -288,4 +290,6 @@ test "redirect routes and application wrappers answer with Location headers" {
     let outcome: MatchOutcome = r.resolve(.Get, "/go")
     assert outcome.status == 200 && rt_index(outcome) == 0
     assert r.resolve(.Post, "/go").status == 405
+
+    }
 }

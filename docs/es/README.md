@@ -93,6 +93,7 @@ Léelos en orden si eres nuevo en Blood o en el framework. Cada capítulo es lo 
 11. [Pruebas](11-testing.md) — `TestClient`, `TestResponse`, capas explícitas, pruebas de persistencia y `http.call` a nivel de conexión.
 12. [Patrones avanzados y publicación](12-advanced-openapi-inertia-deployment.md) — recursos, redirecciones, OpenAPI, helper de Inertia, activos, paginación, configuración de producción y límites.
 13. [Despliegue](13-deploy.md) — compila un binario de producción, ejecútalo con systemd y publícalo detrás de Nginx o Apache (proxy inverso con TLS y servicio directo del binario).
+14. [Extras de la plataforma](14-platform-extras.md) — límite de peticiones, URLs firmadas, localización, tareas programadas, almacenamiento/subidas, cliente HTTP saliente y fakes, soft deletes, factorías/seeders, comandos de scaffolding y validación de configuración.
 
 English: [English](../README.md).
 

@@ -1,0 +1,110 @@
+namespace laravel
+
+priv fn lvl_echo(_req: Request, _state: ()) -> Response {
+    Response.text(200, "ok")
+}
+
+test "signed URLs bind path and expiry and verify requests in constant time" {
+    let secret: str = "app-secret"
+    let path: str = "/downloads/report.pdf"
+    let expires: u64 = 20_000
+    let signed: str = SignedUrl.sign(path, secret, expires)
+    assert signed.starts_with("/downloads/report.pdf?expires=20000&signature=")
+    let req: Request = Request.new(.Get, signed)
+    assert SignedUrl.verify(req, secret, 19_999)
+    assert req.has_valid_signature(secret, 19_999)
+    assert !SignedUrl.verify(req, secret, 20_000)
+    assert !SignedUrl.verify(req, "other-secret", 19_000)
+    assert !SignedUrl.verify(Request.get("/downloads/report.pdf"), secret, 19_000)
+
+    let tampered: Request = Request.new(.Get, signed.replace("/downloads/report.pdf", "/downloads/other.pdf"))
+    assert !SignedUrl.verify(tampered, secret, 19_000)
+
+    let temporary: str = SignedUrl.temporary("/reset", secret, 1_000, 5_000)
+    assert temporary.contains("expires=6000")
+    assert SignedUrl.verify(Request.new(.Get, temporary), secret, 5_999)
+    assert !SignedUrl.verify(Request.new(.Get, temporary), secret, 6_000)
+
+    let with_query: str = SignedUrl.sign("/search?q=blood&page=2", secret, 10_000)
+    assert with_query.starts_with("/search?q=blood&page=2&expires=10000&signature=")
+    let query_req: Request = Request.new(.Get, with_query)
+    assert query_req.query("q") == .Some("blood")
+    assert SignedUrl.verify(query_req, secret, 9_000)
+
+    assert SignedUrl.signature(path, secret, expires).len() == 64
+    assert SignedUrl.signature(path, secret, expires) != SignedUrl.signature(path, secret, expires + 1)
+    assert !SignedUrl.verify(Request.new(.Get, "/x?expires=nope&signature=abc"), secret, 0)
+    assert !SignedUrl.verify(Request.new(.Get, "/x?expires=10"), secret, 0)
+}
+
+test "rate limiter counts fixed windows, denies excess, and resets" {
+    provide { RateLimiter.Memory } {
+        let first: RateLimitResult = RateLimiter.hit("api", 2, 1_000, 100)
+        assert first.allowed && first.limit == 2 && first.remaining == 1 && first.retry_after_secs == 0
+        let second: RateLimitResult = RateLimiter.hit("api", 2, 1_000, 200)
+        assert second.allowed && second.remaining == 0
+        let third: RateLimitResult = RateLimiter.hit("api", 2, 1_000, 300)
+        assert !third.allowed && third.remaining == 0 && third.retry_after_secs == 1
+        let other: RateLimitResult = RateLimiter.hit("other", 2, 1_000, 300)
+        assert other.allowed && other.remaining == 1
+        let next_window: RateLimitResult = RateLimiter.hit("api", 2, 1_000, 1_100)
+        assert next_window.allowed && next_window.remaining == 1
+        RateLimiter.reset("api")
+        let after_reset: RateLimitResult = RateLimiter.hit("api", 2, 1_000, 1_150)
+        assert after_reset.allowed && after_reset.remaining == 1
+        let zero: RateLimitResult = RateLimiter.hit("zero", 0, 1_000, 1_000)
+        assert !zero.allowed && zero.retry_after_secs == 0
+        let instant: RateLimitResult = RateLimiter.hit("instant", 1, 0, 1_000)
+        assert instant.allowed && instant.remaining == 0
+        RateLimiter.clear()
+        let cleared: RateLimitResult = RateLimiter.hit("api", 2, 1_000, 1_160)
+        assert cleared.remaining == 1
+    }
+}
+
+test "throttle keys scope by route and client identity" {
+    let cfg: ThrottleConfig = ThrottleConfig.per_minute(5)
+    let req: Request = Request.new(.Get, "/orders").with_header("X-Forwarded-For", " 203.0.113.7 , 10.0.0.1")
+    req.route_name = "orders.index"
+    assert throttle_key(req, cfg) == "orders.index|client:203.0.113.7"
+    let other_route: Request = Request.new(.Get, "/users").with_header("X-Forwarded-For", "203.0.113.7")
+    other_route.route_name = "users.index"
+    assert throttle_key(other_route, cfg) == "users.index|client:203.0.113.7"
+    let unscoped: ThrottleConfig = ThrottleConfig { limit: 5, window_ms: 60_000, by_route: false }
+    assert throttle_key(req, unscoped) == "client:203.0.113.7"
+    let cookie_cfg: ThrottleConfig = ThrottleConfig { cookie: "laravel_session" }
+    let with_cookie: Request = Request.new(.Get, "/orders").with_cookie("laravel_session", "abc")
+    assert throttle_key(with_cookie, cookie_cfg) == "/orders|cookie:abc"
+    let anonymous: Request = Request.get("/orders")
+    assert throttle_key(anonymous, unscoped) == "anonymous"
+    assert ThrottleConfig.per_second(10).window_ms == 1_000
+    assert ThrottleConfig.in_window(7, 250).limit == 7 && ThrottleConfig.in_window(7, 250).window_ms == 250
+}
+
+test "throttle middleware allows within limit and returns 429 with headers afterwards" {
+    provide { RateLimiter.Memory } {
+        let app: Application<()> = Application.new()
+        app.with(Middleware.Throttle(ThrottleConfig { limit: 2, window_ms: 60_000, by_route: true }), |mut r: Router<()>| {
+            r.get("/limited", lvl_echo)
+        })
+        let first: Response = app.handle(Request.get("/limited").with_header("X-Forwarded-For", "198.51.100.1"), ())
+        assert first.status == 200
+        let second: Response = app.handle(Request.get("/limited").with_header("X-Forwarded-For", "198.51.100.1"), ())
+        assert second.status == 200
+        let third: Response = app.handle(Request.get("/limited").with_header("X-Forwarded-For", "198.51.100.1"), ())
+        assert third.status == 429
+        assert third.header("Retry-After") is .Some(_)
+        assert third.header("X-RateLimit-Limit") == .Some("2")
+        assert third.header("X-RateLimit-Remaining") == .Some("0")
+        assert third.text_body() == .Some("Too Many Requests\n")
+        let other_ip: Response = app.handle(Request.get("/limited").with_header("X-Forwarded-For", "198.51.100.2"), ())
+        assert other_ip.status == 200
+        let json_req: Request = Request.get("/limited")
+            .with_header("X-Forwarded-For", "198.51.100.1")
+            .with_header("Accept", "application/json")
+        let json_res: Response = app.handle(json_req, ())
+        assert json_res.status == 429
+        let envelope: ErrorEnvelope = json_res.json_body<ErrorEnvelope>()?
+        assert envelope.status == 429 && envelope.error == "Too Many Requests"
+    }
+}

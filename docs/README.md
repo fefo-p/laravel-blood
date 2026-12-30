@@ -30,12 +30,12 @@ What installation creates:
 Installer options:
 
 ```sh
-laravel-blood -v                  # or --version: laravel-blood 0.27.0 (Laravel Bloodline 0.27.0)
+laravel-blood -v                  # or --version: laravel-blood 0.28.0 (Laravel Bloodline 0.28.0)
 laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
 laravel-blood --update            # from an app root: update all app files to the latest release
-laravel-blood --update 0.27.0     # from an app root: update to a specific version (v0.27.0 also accepted)
+laravel-blood --update 0.28.0     # from an app root: update to a specific version (v0.28.0 also accepted)
 laravel-blood --help              # usage and options
 ```
 
@@ -92,6 +92,7 @@ Read in order if you are new to Blood or to the framework. Each chapter is self-
 11. [Testing](11-testing.md) — `TestClient`, `TestResponse`, explicit layers, persistence tests, and wire-level `http.call`.
 12. [Advanced patterns and shipping](12-advanced-openapi-inertia-deployment.md) — resources, redirects, OpenAPI, Inertia helper, assets, pagination, production configuration, and limits.
 13. [Deploy](13-deploy.md) — build a production binary, run it with systemd, and publish it behind Nginx or Apache (TLS reverse proxy and direct binary serving).
+14. [Platform extras](14-platform-extras.md) — rate limiting, signed URLs, localization, scheduling, storage/uploads, outbound HTTP client and fakes, soft deletes, factories/seeders, scaffolding commands, and config validation.
 
 Spanish: [Guía de Laravel Bloodline](es/README.md).
 

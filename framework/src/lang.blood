@@ -1,0 +1,195 @@
+/// Localization: a pure [[Translator]] catalog mapping `(locale, key)` to messages with
+/// `:placeholder` interpolation, fallback locale, and `singular|plural` (or `.one`/`.other`)
+/// pluralization. [[Locale.resolve]] picks a supported locale from a request's `?lang=` query,
+/// `locale` cookie, or `Accept-Language` header.
+namespace laravel
+
+/// A message catalog with a fallback locale.
+pub struct Translator {
+    priv fallback: str,
+    priv entries: Map<str, Map<str, str>>,
+}
+
+/// Creates an empty translator whose fallback locale is `fallback`.
+pub fn Translator.new(fallback: str) -> Translator {
+    Translator { fallback: fallback.clone(), entries: Map.new<str, Map<str, str>>() }
+}
+
+/// Builds a translator from JSON shaped `{"en": {"welcome": "Hello :name"}, "es": {...}}`,
+/// using `fallback` for missing keys.
+pub fn Translator.from_json(text: str, fallback: str) -> Translator fails { std.json.Bad } {
+    let parsed: Map<str, Map<str, str>> = std.json.decode<Map<str, Map<str, str>>>(text)?
+    let translator: Translator = Translator.new(fallback)
+    for locale in parsed.keys_view() {
+        let key_locale: str = locale.clone()
+        if parsed.lookup(locale) is .Some(messages) {
+            for key in messages.keys_view() {
+                if messages.lookup(key) is .Some(value) {
+                    translator.add(key_locale, key, value)
+                }
+            }
+        }
+    }
+    translator
+}
+
+/// Registers `value` under `locale`/`key`, replacing any existing entry.
+pub fn Translator.add(mut t: Translator, locale: str, key: str, value: str) {
+    let messages: Map<str, str> = t.entries.lookup(locale.clone()) ?? Map.new<str, str>()
+    messages.insert(key.clone(), value.clone())
+    t.entries.insert(locale.clone(), messages)
+}
+
+/// The fallback locale used when a key is missing from the requested locale.
+pub fn Translator.fallback(t: Translator) -> str {
+    t.fallback.clone()
+}
+
+/// Locales that have at least one entry, in first-seen order.
+pub fn Translator.locales(t: Translator) -> Vec<str> {
+    let out: Vec<str> = []
+    for locale in t.entries.keys_view() {
+        out.push(locale.clone())
+    }
+    out
+}
+
+/// Looks up `key` in `locale`, then in the fallback locale; `None` when both miss.
+pub fn Translator.lookup(t: Translator, locale: str, key: str) -> Option<str> {
+    if t.entries.lookup(locale.clone()) is .Some(messages) {
+        if messages.lookup(key.clone()) is .Some(value) {
+            return .Some(value.clone())
+        }
+    }
+    if locale != t.fallback {
+        if t.entries.lookup(t.fallback.clone()) is .Some(messages) {
+            if messages.lookup(key.clone()) is .Some(value) {
+                return .Some(value.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// Whether `key` resolves in `locale` or the fallback locale.
+pub fn Translator.has(t: Translator, locale: str, key: str) -> bool {
+    t.lookup(locale, key) is .Some(_)
+}
+
+/// Translates `key` for `locale`, falling back to the fallback locale and finally to `key`
+/// itself.
+pub fn Translator.translate(t: Translator, locale: str, key: str) -> str {
+    t.lookup(locale, key) ?? key.clone()
+}
+
+/// Translates `key` and replaces every `:name` placeholder with the matching value from
+/// `params`.
+pub fn Translator.translate_with(
+    t: Translator,
+    locale: str,
+    key: str,
+    params: Vec<(str, str)>,
+) -> str {
+    let message: str = t.translate(locale, key)
+    for param in params {
+        let (name, value) = param
+        message = message.replace(":$name", value)
+    }
+    message
+}
+
+/// Translates a pluralized `key`. Looks for `key.one` when `count == 1` and `key.other`
+/// otherwise; when those are absent, a single message `"singular|plural"` splits on `|`
+/// (first form for 1, last form for everything else).
+pub fn Translator.choice(t: Translator, locale: str, key: str, count: u64) -> str {
+    let suffix: str = if count == 1 { "one" } else { "other" }
+    let plural_key: str = "$key.$suffix"
+    if t.lookup(locale, plural_key) is .Some(value) {
+        return choice_with_count(value, count)
+    }
+    if t.lookup(locale, "$key.one") is .Some(single) && t.lookup(locale, "$key.other") is .Some(other) {
+        return choice_with_count(if count == 1 { single } else { other }, count)
+    }
+    let message: str = t.translate(locale, key)
+    let parts: Vec<str> = message.split("|")
+    if parts.len() <= 1 { return choice_with_count(message, count) }
+    if count == 1 {
+        choice_with_count(parts[0].clone(), count)
+    } else {
+        choice_with_count(parts[parts.len() - 1].clone(), count)
+    }
+}
+
+priv fn choice_with_count(message: str, count: u64) -> str {
+    let count_text: str = ""
+    count_text.push_u64(count)
+    message.replace(":count", count_text)
+}
+
+/// Like [[Translator.choice]] with `:count` and any extra `params` interpolated.
+pub fn Translator.choice_with(
+    t: Translator,
+    locale: str,
+    key: str,
+    count: u64,
+    params: Vec<(str, str)>,
+) -> str {
+    let message: str = t.choice(locale, key, count)
+    let count_text: str = ""
+    count_text.push_u64(count)
+    message = message.replace(":count", count_text)
+    for param in params {
+        let (name, value) = param
+        message = message.replace(":$name", value)
+    }
+    message
+}
+
+/// Locale negotiation helpers.
+pub struct Locale {}
+
+/// Picks the request locale: `?lang=` query value, then the `locale` cookie, then the first
+/// supported language from `Accept-Language` (exact match or primary language prefix), then
+/// `default`. Returns `default` (or the first supported locale when `default` is empty).
+pub fn Locale.resolve(req: Request, default: str, supported: Vec<str>) -> str {
+    let fallback: str = if default.len() > 0 {
+        default.clone()
+    } else if supported.len() > 0 {
+        supported[0].clone()
+    } else {
+        "en"
+    }
+    if req.query("lang") is .Some(raw) {
+        let candidate: str = raw.trim().clone()
+        if supported.len() == 0 || supported.contains(candidate.clone()) {
+            return candidate
+        }
+    }
+    if req.cookie("locale") is .Some(raw) {
+        let candidate: str = raw.trim().clone()
+        if supported.len() == 0 || supported.contains(candidate.clone()) {
+            return candidate
+        }
+    }
+    if req.header("Accept-Language") is .Some(raw) {
+        for part in raw.split(",") {
+            let semi: u64 = part.find(";") ?? part.len()
+            let tag: str = part[..semi].trim().clone()
+            if tag.len() == 0 { continue }
+            if supported.len() == 0 {
+                return tag
+            }
+            if supported.contains(tag.clone()) {
+                return tag
+            }
+            let dash: u64 = tag.find("-") ?? tag.len()
+            if dash < tag.len() {
+                let primary: str = tag[..dash].clone()
+                if supported.contains(primary.clone()) {
+                    return primary
+                }
+            }
+        }
+    }
+    fallback
+}

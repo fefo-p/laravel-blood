@@ -191,6 +191,7 @@ provide { std.sys.Host, crypto.Unaudited, tls.Unaudited } {
         laravel.CacheStore.Database,
         laravel.Log.File("storage/logs/laravel.log"),
         laravel.Mail.Log,
+        laravel.RateLimiter.Memory,
         app.AppActions(settings.clone()),
         app.Http(settings.clone()),
     } {
@@ -210,6 +211,7 @@ provide {
     laravel.CacheStore.Memory,
     laravel.Mail.Memory,
     laravel.Log.Memory,
+    laravel.RateLimiter.Memory,
     app.AppActions(AppSettings.default()),
 } { /* ... */ }
 ```

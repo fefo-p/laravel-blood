@@ -1,0 +1,93 @@
+/// SQL seeders: named groups of idempotent SQL statements tracked in a `seeders` table so each
+/// seeder runs once. `Seeder.run` applies the seeder migration (reserved version `900003`), skips
+/// names already recorded, executes the remaining statements in order, and returns the names it
+/// applied.
+namespace laravel
+
+/// A named seeder holding SQL statements executed in order when the seeder is applied.
+pub struct Seeder {
+    pub name: str,
+    pub statements: Vec<str>,
+}
+
+/// Creates a seeder from `name` and its statements.
+pub fn Seeder.new(name: str, statements: Vec<str>) -> Seeder {
+    Seeder { name: name.clone(), statements: statements.clone() }
+}
+
+/// Creates a seeder with a single SQL statement.
+pub fn Seeder.sql(name: str, statement: str) -> Seeder {
+    Seeder { name: name.clone(), statements: [statement.clone()] }
+}
+
+/// Appends a SQL statement to the seeder.
+pub fn Seeder.add(mut s: Seeder, statement: str) {
+    s.statements.push(statement.clone())
+}
+
+/// Seeder tracking-table migration. Uses reserved version `900003` so it coexists with
+/// application migrations.
+pub fn seeder_migrations() -> Vec<Migration> {
+    [Migration.new(900003, "laravel_create_seeders").create_table("seeders", |mut t: TableBuilder| {
+        t.string("name", max: 255, unique: true)
+        t.big_integer("seeded_at")
+    })]
+}
+
+/// Names of seeders already recorded as applied, in insertion order.
+pub fn Seeder.applied() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(seeder_migrations())?
+    let rows: Vec<SeederNameRow> = sql.query_as<SeederNameRow>("SELECT name FROM seeders ORDER BY seeded_at ASC", [])?
+    let out: Vec<str> = []
+    for row in rows {
+        out.push(row.name.clone())
+    }
+    out
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct SeederNameRow {
+    priv name: str,
+}
+
+priv fn seeder_recorded(name: str) -> bool needs { sql.Db } fails { sql.Error } {
+    let found: Option<i64> = sql.scalar_opt<i64>("SELECT 1 FROM seeders WHERE name = ? LIMIT 1", [sql.text(name)])?
+    found is .Some(_)
+}
+
+/// Applies every seeder not yet recorded, in list order, executing each statement and recording
+/// `name` with `now_ms`. Returns the names applied in this call. A failing statement stops the
+/// run before its seeder is recorded so it can be retried after fixing the data.
+pub fn Seeder.run(seeders: Vec<Seeder>, now_ms: u64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(seeder_migrations())?
+    let applied: Vec<str> = []
+    for seeder in seeders {
+        if seeder_recorded(seeder.name)? { continue }
+        for statement in seeder.statements {
+            let _ = sql.exec(statement, [])?
+        }
+        let stamp: i64 = if now_ms > std.i64.MAX.to_u64() { std.i64.MAX } else { now_ms.to_i64() }
+        let _ = sql.exec(
+            "INSERT INTO seeders (name, seeded_at) VALUES (?, ?)",
+            [sql.text(seeder.name), sql.int(stamp)],
+        )?
+        applied.push(seeder.name.clone())
+    }
+    applied
+}
+
+/// Removes seeder records with the given names (or all records when `names` is empty) so those
+/// seeders run again on the next [[Seeder.run]].
+pub fn Seeder.reset(names: Vec<str>) -> u64 needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(seeder_migrations())?
+    if names.len() == 0 {
+        let changed: i64 = sql.exec("DELETE FROM seeders", [])?
+        return changed.to_u64()
+    }
+    let removed: u64 = 0
+    for name in names {
+        let changed: i64 = sql.exec("DELETE FROM seeders WHERE name = ?", [sql.text(name)])?
+        if changed > 0 { removed += 1 }
+    }
+    removed
+}

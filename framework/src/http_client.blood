@@ -1,0 +1,321 @@
+/// Outbound HTTP client: fluent [[HttpRequest]] builders (`Http.get(url).bearer(token).send()`),
+/// a typed [[HttpResponse]], and the swappable [[HttpTransport]] service. The default
+/// `HttpTransport.Fake` layer records requests and returns queued canned responses for offline
+/// tests; `HttpTransport.Live` delegates to `pkg/http`'s `http.Client` service.
+namespace laravel
+
+/// Failure while sending an outbound HTTP request.
+@derive(Eq, Show)
+pub enum HttpError {
+    Transport { message: str },
+    BadHeader { message: str },
+    Status { status: u16 },
+}
+
+/// A buffered response returned by [[HttpTransport.send]].
+@derive(Eq, Show)
+pub struct HttpResponse {
+    pub status: u16,
+    pub headers: Vec<(str, str)> = [],
+    pub body: str = "",
+}
+
+/// A fluent outbound request description.
+@derive(Eq, Show)
+pub struct HttpRequest {
+    pub method: Method,
+    pub url: str,
+    pub headers: Vec<(str, str)> = [],
+    pub body: Option<str> = .None,
+    pub bearer: Option<str> = .None,
+    pub timeout_ms: u64 = 30_000,
+    pub retries: u64 = 0,
+}
+
+/// Constructors and helpers for building [[HttpRequest]] values.
+pub struct Http {}
+
+/// Starts a request with `method` and absolute `url`.
+pub fn Http.request(method: Method, url: str) -> HttpRequest {
+    HttpRequest { method, url: url.clone() }
+}
+
+/// Starts a `GET` request.
+pub fn Http.get(url: str) -> HttpRequest { Http.request(.Get, url) }
+
+/// Starts a `POST` request.
+pub fn Http.post(url: str) -> HttpRequest { Http.request(.Post, url) }
+
+/// Starts a `PUT` request.
+pub fn Http.put(url: str) -> HttpRequest { Http.request(.Put, url) }
+
+/// Starts a `PATCH` request.
+pub fn Http.patch(url: str) -> HttpRequest { Http.request(.Patch, url) }
+
+/// Starts a `DELETE` request.
+pub fn Http.delete(url: str) -> HttpRequest { Http.request(.Delete, url) }
+
+/// Starts a `HEAD` request.
+pub fn Http.head(url: str) -> HttpRequest { Http.request(.Head, url) }
+
+/// Builds a canned [[HttpResponse]] with `status` and `body`.
+pub fn Http.response(status: u16, body: str) -> HttpResponse {
+    HttpResponse { status, body: body.clone() }
+}
+
+/// Builds a canned JSON [[HttpResponse]] with `Content-Type: application/json`.
+pub fn Http.response_json<T: std.Json>(status: u16, value: T) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: [("Content-Type", "application/json")],
+        body: std.json.encode(value),
+    }
+}
+
+/// Value of request header `name` (case-insensitive), or `None`.
+pub fn HttpRequest.header_value(r: HttpRequest, name: str) -> Option<str> {
+    for pair in r.headers {
+        if pair.0.eq_ignore_ascii_case(name) {
+            return .Some(pair.1.clone())
+        }
+    }
+    .None
+}
+
+/// Sets/replaces header `name` on the request.
+pub fn HttpRequest.header(move r: HttpRequest, name: str, value: str) -> HttpRequest {
+    let out: Vec<(str, str)> = []
+    for pair in move r.headers {
+        if !pair.0.eq_ignore_ascii_case(name) {
+            out.push(pair)
+        }
+    }
+    out.push((name.clone(), value.clone()))
+    r.headers = out
+    r
+}
+
+/// Sets the request body as JSON text and `Content-Type: application/json`.
+pub fn HttpRequest.json(move r: HttpRequest, body: str) -> HttpRequest {
+    r = r.header("Content-Type", "application/json")
+    r.body = .Some(body.clone())
+    r
+}
+
+/// Sets the request body as form text and `Content-Type: application/x-www-form-urlencoded`.
+pub fn HttpRequest.form(move r: HttpRequest, body: str) -> HttpRequest {
+    r = r.header("Content-Type", "application/x-www-form-urlencoded")
+    r.body = .Some(body.clone())
+    r
+}
+
+/// Sets a raw text request body.
+pub fn HttpRequest.body(move r: HttpRequest, body: str) -> HttpRequest {
+    r.body = .Some(body.clone())
+    r
+}
+
+/// Adds `Authorization: Bearer <token>` for the request.
+pub fn HttpRequest.bearer(move r: HttpRequest, token: str) -> HttpRequest {
+    r.bearer = .Some(token.clone())
+    r
+}
+
+/// Sets the total timeout in milliseconds (`0` keeps the transport default).
+pub fn HttpRequest.timeout_ms(move r: HttpRequest, ms: u64) -> HttpRequest {
+    r.timeout_ms = ms
+    r
+}
+
+/// Sets how many times a failed or 5xx response is retried (the initial attempt always runs).
+pub fn HttpRequest.retries(move r: HttpRequest, count: u64) -> HttpRequest {
+    r.retries = count
+    r
+}
+
+/// Sends the request through the active [[HttpTransport]].
+pub fn HttpRequest.send(r: HttpRequest) -> HttpResponse needs { HttpTransport } fails { HttpError } {
+    HttpTransport.send(r)?
+}
+
+/// Value of response header `name` (case-insensitive), or `None`.
+pub fn HttpResponse.header(r: HttpResponse, name: str) -> Option<str> {
+    for pair in r.headers {
+        if pair.0.eq_ignore_ascii_case(name) {
+            return .Some(pair.1.clone())
+        }
+    }
+    .None
+}
+
+/// Whether the response status is 2xx.
+pub fn HttpResponse.is_ok(r: HttpResponse) -> bool {
+    r.status >= 200 && r.status < 300
+}
+
+/// Decodes the response body as JSON.
+pub fn HttpResponse.json<T: std.Json>(r: HttpResponse) -> T fails { std.json.Bad } {
+    std.json.decode<T>(r.body)?
+}
+
+/// Outbound HTTP transport. The default `Fake` layer records requests and replies from a queue
+/// of canned responses (200 with an empty body when the queue is empty); `Live` performs real
+/// network requests.
+pub service HttpTransport default HttpTransport.Fake {
+    fn send(req: HttpRequest) -> HttpResponse fails { HttpError }
+    fn fake(responses: Vec<HttpResponse>)
+    fn fake_status(status: u16, body: str)
+    fn recorded() -> Vec<HttpRequest>
+    fn clear()
+}
+
+/// In-memory transport for tests: `send` records the request and pops the next queued response.
+pub layer HttpTransport.Fake: HttpTransport {
+    let state: std.sync.Shared<std.sync.Mutex<FakeTransportState>> = std.sync.Shared.new_mutex<FakeTransportState>(FakeTransportState {
+        responses: [],
+        requests: [],
+    })
+
+    fn send(req: HttpRequest) -> HttpResponse fails { HttpError } {
+        std.sync.Shared.with_mutex<FakeTransportState, HttpResponse>(state, |mut data: FakeTransportState| -> HttpResponse {
+            data.requests.push(req.clone())
+            if data.responses.len() == 0 {
+                return HttpResponse { status: 200, body: "" }
+            }
+            let first: HttpResponse = data.responses[0].clone()
+            let rest: Vec<HttpResponse> = data.responses[1..].to_vec()
+            data.responses = rest
+            first
+        })
+    }
+
+    fn fake(responses: Vec<HttpResponse>) {
+        std.sync.Shared.with_mutex<FakeTransportState, ()>(state, |mut data: FakeTransportState| -> () {
+            data.responses = responses.clone()
+        })
+    }
+
+    fn fake_status(status: u16, body: str) {
+        std.sync.Shared.with_mutex<FakeTransportState, ()>(state, |mut data: FakeTransportState| -> () {
+            data.responses = [HttpResponse { status, body: body.clone() }]
+        })
+    }
+
+    fn recorded() -> Vec<HttpRequest> {
+        std.sync.Shared.with_mutex<FakeTransportState, Vec<HttpRequest>>(state, |mut data: FakeTransportState| -> Vec<HttpRequest> {
+            data.requests.clone()
+        })
+    }
+
+    fn clear() {
+        std.sync.Shared.with_mutex<FakeTransportState, ()>(state, |mut data: FakeTransportState| -> () {
+            data.responses = []
+            data.requests = []
+        })
+    }
+}
+
+priv struct FakeTransportState {
+    priv responses: Vec<HttpResponse>,
+    priv requests: Vec<HttpRequest>,
+}
+
+/// Real network transport backed by `pkg/http`'s `http.Client` service. Provide it with
+/// `http.Client.Host` (or any `http.Client` layer) at the application root.
+pub layer HttpTransport.Live: HttpTransport needs { http.Client } {
+    fn send(req: HttpRequest) -> HttpResponse fails { HttpError } {
+        let attempts: u64 = req.retries + 1
+        let attempt: u64 = 0
+        let last_error: str = ""
+        while attempt < attempts {
+            attempt += 1
+            let outcome: Result<HttpResponse, HttpError> = try {
+                .Ok(http_client_execute(req)?)
+            } catch { err => .Err(err) }
+            match outcome {
+                .Ok(response) => {
+                    if response.status >= 500 && response.status < 600 && attempt < attempts {
+                        continue
+                    }
+                    return response
+                },
+                .Err(err) => {
+                    if attempt < attempts {
+                        last_error = "request retried after transport failure"
+                        continue
+                    }
+                    fail err
+                },
+            }
+        }
+        fail HttpError.Transport { message: if last_error.len() > 0 { last_error } else { "request failed" } }
+    }
+
+    fn fake(_responses: Vec<HttpResponse>) {}
+    fn fake_status(_status: u16, _body: str) {}
+    fn recorded() -> Vec<HttpRequest> { [] }
+    fn clear() {}
+}
+
+priv fn http_client_execute(req: HttpRequest) -> HttpResponse needs { http.Client } fails { HttpError } {
+    let http_method: http.Method = req.method.to_http()
+    let initial: http.ClientRequest = http.ClientRequest.new(http_method, req.url)
+    let current: http.ClientRequest = initial
+    for pair in req.headers {
+        let updated: http.ClientRequest = try {
+            current.with_header(pair.0, pair.1)?
+        } catch {
+            _ => fail HttpError.BadHeader { message: "invalid request header `${pair.0}`" },
+        }
+        current = updated
+    }
+    if req.bearer is .Some(token) {
+        let updated: http.ClientRequest = try {
+            current.with_bearer(token)?
+        } catch {
+            _ => fail HttpError.BadHeader { message: "invalid bearer token" },
+        }
+        current = updated
+    }
+    if req.timeout_ms > 0 {
+        current = current.with_timeout(http.ClientTimeout {
+            connect_ms: if req.timeout_ms < 10_000 { req.timeout_ms } else { 10_000 },
+            headers_ms: req.timeout_ms,
+            total_ms: req.timeout_ms,
+            idle_ms: if req.timeout_ms < 30_000 { req.timeout_ms } else { 30_000 },
+        })
+    }
+    if req.body is .Some(body) {
+        let is_json: bool = match req.header_value("Content-Type") {
+            .Some(value) => std.text.ascii_lower_str(value.trim().clone()).contains("json"),
+            .None => false,
+        }
+        if is_json {
+            current = current.with_json_body(body)
+        } else {
+            current = current.with_text_body(body)
+        }
+    }
+    let response: http.ClientResponse = try {
+        http.Client.execute(current)?
+    } catch {
+        err => fail HttpError.Transport { message: err.describe() },
+    }
+    let headers: Vec<(str, str)> = []
+    for entry in response.headers.entries() {
+        let decoded: Option<str> = try {
+            .Some(std.bytes.to_str(entry.value.view_of())?)
+        } catch {
+            std.Malformed { .. } => .None,
+        }
+        if decoded is .Some(value) {
+            headers.push((entry.name.clone(), value))
+        }
+    }
+    let text: str = try {
+        std.bytes.to_str(response.body.view_of())?
+    } catch {
+        std.Malformed { .. } => fail HttpError.Transport { message: "response body is not valid UTF-8" },
+    }
+    HttpResponse { status: response.status, headers, body: text }
+}

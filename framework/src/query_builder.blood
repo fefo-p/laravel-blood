@@ -122,11 +122,38 @@ pub struct QueryBuilder {
     priv orders: Vec<OrderClause> = [],
     priv limit_count: Option<u64> = .None,
     priv offset_count: Option<u64> = .None,
+    priv soft_delete: bool = false,
+    priv include_trashed: bool = false,
+    priv only_trashed: bool = false,
 }
 
 /// Starts a query against `table`.
 pub fn QueryBuilder.table(table: str) -> QueryBuilder {
     QueryBuilder { table: table.clone() }
+}
+
+/// Enables soft-delete filtering on the `deleted_at` column: SELECT/UPDATE/DELETE statements
+/// automatically add `deleted_at IS NULL` unless [[QueryBuilder.with_trashed]] or
+/// [[QueryBuilder.only_trashed]] overrides it.
+pub fn QueryBuilder.soft_deletes(move q: QueryBuilder) -> QueryBuilder {
+    q.soft_delete = true
+    q
+}
+
+/// Includes soft-deleted rows by omitting the default `deleted_at IS NULL` filter.
+pub fn QueryBuilder.with_trashed(move q: QueryBuilder) -> QueryBuilder {
+    q.soft_delete = true
+    q.include_trashed = true
+    q.only_trashed = false
+    q
+}
+
+/// Selects only soft-deleted rows (`deleted_at IS NOT NULL`), enabling soft-delete mode.
+pub fn QueryBuilder.only_trashed(move q: QueryBuilder) -> QueryBuilder {
+    q.soft_delete = true
+    q.only_trashed = true
+    q.include_trashed = false
+    q
 }
 
 /// Sets the selected columns (`[]` resets to `*`). Dotted names such as `posts.id` are quoted
@@ -486,6 +513,53 @@ pub fn QueryBuilder.upsert<R>(
     changed
 }
 
+
+priv fn effective_wheres(q: QueryBuilder) -> Vec<WhereEntry> {
+    let entries: Vec<WhereEntry> = []
+    if q.soft_delete {
+        if q.only_trashed {
+            entries.push(WhereEntry.Clause {
+                connector: Connector.And,
+                clause: WhereClause { column: "deleted_at", kind: WhereKind.IsNotNull, values: [] },
+            })
+        } else if !q.include_trashed {
+            entries.push(WhereEntry.Clause {
+                connector: Connector.And,
+                clause: WhereClause { column: "deleted_at", kind: WhereKind.IsNull, values: [] },
+            })
+        }
+    }
+    for entry in q.wheres {
+        entries.push(entry.clone())
+    }
+    entries
+}
+
+priv fn soft_timestamp(now_ms: u64) -> sql.Val {
+    if now_ms > std.i64.MAX.to_u64() {
+        sql.int(std.i64.MAX)
+    } else {
+        sql.int(now_ms.to_i64())
+    }
+}
+
+/// Soft-deletes rows matching the builder's conditions by setting `deleted_at` to `now_ms`
+/// (epoch milliseconds) and returns how many rows changed. The builder is treated as
+/// `with_trashed` for the UPDATE itself so already-trashed rows are not matched twice only when
+/// they still satisfy the conditions.
+pub fn QueryBuilder.soft_delete(q: QueryBuilder, now_ms: u64) -> i64 needs { sql.Db } fails { sql.Error } {
+    let target: QueryBuilder = q.clone().with_trashed()
+    QueryBuilder.update(target, [("deleted_at", soft_timestamp(now_ms))])?
+}
+
+/// Restores soft-deleted rows matching the builder's conditions by clearing `deleted_at` and
+/// returns how many rows changed. Combines `with_trashed` and `only_trashed` as needed by the
+/// caller's conditions; the builder is always treated as `with_trashed`.
+pub fn QueryBuilder.restore(q: QueryBuilder) -> i64 needs { sql.Db } fails { sql.Error } {
+    let target: QueryBuilder = q.clone().with_trashed()
+    QueryBuilder.update(target, [("deleted_at", sql.null())])?
+}
+
 priv fn vec_has(items: Vec<str>, needle: str) -> bool {
     for item in items {
         if item == needle { return true }
@@ -500,7 +574,7 @@ pub fn QueryBuilder.delete(q: QueryBuilder) -> i64 needs { sql.Db } fails { sql.
     validate_delete(q)?
     let dialect: sql.Dialect = sql.Db.dialect()
     let params: Vec<sql.Val> = []
-    let where_sql: str = compile_wheres(q.wheres, dialect, mut params)
+    let where_sql: str = compile_wheres(effective_wheres(q), dialect, mut params)
     let statement: str = "DELETE FROM ${quote_path_for(dialect, q.table)}$where_sql"
     let changed: i64 = sql.exec(statement, params.view_of())?
     changed
@@ -520,7 +594,7 @@ pub fn QueryBuilder.update(q: QueryBuilder, values: Vec<(str, sql.Val)>) -> i64 
         statement.push(" = ?")
         params.push(values[i].1.clone())
     }
-    let where_sql: str = compile_wheres(q.wheres, dialect, mut params)
+    let where_sql: str = compile_wheres(effective_wheres(q), dialect, mut params)
     statement.push(where_sql)
     let changed: i64 = sql.exec(statement, params.view_of())?
     changed
@@ -648,7 +722,7 @@ priv fn compile_from(q: QueryBuilder, dialect: sql.Dialect) -> (str, Vec<sql.Val
         out.push(" = ")
         out.push(quote_path_for(dialect, join.right))
     }
-    let where_sql: str = compile_wheres(q.wheres, dialect, mut params)
+    let where_sql: str = compile_wheres(effective_wheres(q), dialect, mut params)
     out.push(where_sql)
     (out, params)
 }

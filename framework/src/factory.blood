@@ -1,0 +1,174 @@
+/// Deterministic test-data generation: [[Faker]] is a small seeded PRNG with common text helpers
+/// (`name`, `email`, `word`, `sentence`, ...), and [[Factory]] repeatedly calls a typed builder
+/// function with fresh Faker state so tests and seeders get reproducible data without globals.
+namespace laravel
+
+/// Deterministic pseudo-random generator. The same seed and call sequence always produce the
+/// same values across runs and platforms.
+pub struct Faker {
+    priv state: u64,
+}
+
+/// Creates a Faker from `seed` (seed `0` is replaced with a fixed non-zero constant).
+pub fn Faker.new(seed: u64) -> Faker {
+    Faker { state: if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed } }
+}
+
+/// Advances the generator (xorshift64*) and returns the next 64-bit value.
+pub fn Faker.next_u64(mut f: Faker) -> u64 {
+    let x: u64 = f.state
+    x ^= x >> 12
+    x ^= x << 25
+    x ^= x >> 27
+    f.state = x
+    x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+}
+
+/// Uniform value in `lo..=hi` (returns `lo` when `hi <= lo`).
+pub fn Faker.u64_between(mut f: Faker, lo: u64, hi: u64) -> u64 {
+    if hi <= lo { return lo }
+    let span: u64 = hi - lo + 1
+    let raw: u64 = f.next_u64()
+    lo + (raw % span)
+}
+
+/// Coin flip.
+pub fn Faker.boolean(mut f: Faker) -> bool {
+    (f.next_u64() & 1) == 1
+}
+
+/// Picks one of `options`, or `None` when the list is empty.
+pub fn Faker.pick(mut f: Faker, options: [str]) -> Option<str> {
+    if options.len() == 0 { return .None }
+    let index: u64 = f.u64_between(0, options.len() - 1)
+    .Some(options[index].clone())
+}
+
+priv fn faker_words() -> [str; 32] {
+    [
+        "lorem", "ipsum", "dolor", "sit", "amet", "consectetur", "adipiscing", "elit",
+        "sed", "do", "eiusmod", "tempor", "incididunt", "ut", "labore", "et",
+        "dolore", "magna", "aliqua", "enim", "ad", "minim", "veniam", "quis",
+        "nostrud", "exercitation", "ullamco", "laboris", "nisi", "aliquip", "ex", "ea",
+    ]
+}
+
+/// One lowercase lorem word.
+pub fn Faker.word(mut f: Faker) -> str {
+    let words: [str; 32] = faker_words()
+    let index: u64 = f.u64_between(0, 31)
+    words[index].clone()
+}
+
+/// `n` space-separated words.
+pub fn Faker.words(mut f: Faker, n: u64) -> str {
+    let out: str = ""
+    let count: u64 = if n == 0 { 1 } else { n }
+    for i in 0..count {
+        if i > 0 { out.push(" ") }
+        out.push(f.word())
+    }
+    out
+}
+
+/// A capitalized sentence of 4–8 words ending in a period.
+pub fn Faker.sentence(mut f: Faker) -> str {
+    let count: u64 = f.u64_between(4, 8)
+    let body: str = f.words(count)
+    let first: str = std.text.ascii_upper_str(body[..1].clone())
+    let rest: str = body[1..].clone()
+    let out: str = ""
+    out.push(first)
+    out.push(rest)
+    out.push(".")
+    out
+}
+
+priv fn faker_first_names() -> [str; 16] {
+    ["Ada", "Grace", "Linus", "Alan", "Barbara", "Ken", "Margaret", "Dennis", "Frances", "Niklaus", "Donald", "Edsger", "Radia", "Tim", "Vint", "Sophie"]
+}
+
+priv fn faker_last_names() -> [str; 16] {
+    ["Lovelace", "Hopper", "Torvalds", "Turing", "Liskov", "Thompson", "Hamilton", "Ritchie", "Allen", "Wirth", "Knuth", "Dijkstra", "Perlman", "Berners", "Cerf", "Wilson"]
+}
+
+/// A first name from the built-in list.
+pub fn Faker.first_name(mut f: Faker) -> str {
+    let names: [str; 16] = faker_first_names()
+    let index: u64 = f.u64_between(0, 15)
+    names[index].clone()
+}
+
+/// A last name from the built-in list.
+pub fn Faker.last_name(mut f: Faker) -> str {
+    let names: [str; 16] = faker_last_names()
+    let index: u64 = f.u64_between(0, 15)
+    names[index].clone()
+}
+
+/// A full `"First Last"` name.
+pub fn Faker.name(mut f: Faker) -> str {
+    let first: str = f.first_name()
+    let last: str = f.last_name()
+    "$first $last"
+}
+
+/// A lowercase email at `example.test` derived from a random name plus a numeric suffix.
+pub fn Faker.email(mut f: Faker) -> str {
+    let first: str = std.text.ascii_lower_str(f.first_name())
+    let last: str = std.text.ascii_lower_str(f.last_name())
+    let n: u64 = f.u64_between(1, 9999)
+    "$first.$last$n@example.test"
+}
+
+/// Numeric string of `digits` digits (at least 1).
+pub fn Faker.digits(mut f: Faker, digits: u64) -> str {
+    let out: str = ""
+    let count: u64 = if digits == 0 { 1 } else { digits }
+    for _ in 0..count {
+        let d: u64 = f.u64_between(0, 9)
+        out.push_u64(d)
+    }
+    out
+}
+
+/// A typed factory that builds records by calling `make` with a fresh [[Faker]].
+pub struct Factory<T: std.Storable + std.Clone + Discard> {
+    priv make: fn(move Faker) -> T,
+    priv seed: u64 = 1,
+    priv made: u64 = 0,
+}
+
+/// Creates a factory with seed `1`.
+pub fn Factory.new<T: std.Storable + std.Clone>(make: fn(move Faker) -> T) -> Factory<T> {
+    Factory { make, seed: 1, made: 0 }
+}
+
+/// Creates a factory with an explicit seed.
+pub fn Factory.seeded<T: std.Storable + std.Clone>(make: fn(move Faker) -> T, seed: u64) -> Factory<T> {
+    Factory { make, seed: seed, made: 0 }
+}
+
+/// Builds one record, advancing the factory counter so successive calls use distinct Faker
+/// streams.
+pub fn Factory.make<T: std.Storable + std.Clone>(mut factory: Factory<T>) -> T {
+    let mixed: u64 = std.u64.wrapping_add(factory.seed, std.u64.wrapping_mul(factory.made, 0x9E37_79B9_7F4A_7C15))
+    let rng: Faker = Faker.new(mixed)
+    factory.made += 1
+    let make: fn(move Faker) -> T = factory.make
+    make(move rng)
+}
+
+/// Builds `count` records.
+pub fn Factory.make_many<T: std.Storable + std.Clone>(mut factory: Factory<T>, count: u64) -> Vec<T> {
+    let out: Vec<T> = []
+    for _ in 0..count {
+        out.push(factory.make())
+    }
+    out
+}
+
+/// Number of records built so far by this factory.
+pub fn Factory.count<T: std.Storable + std.Clone>(factory: Factory<T>) -> u64 {
+    factory.made
+}

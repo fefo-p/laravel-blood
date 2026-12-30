@@ -10,6 +10,16 @@
     "laravel.MorphTo",
     "laravel.PageMeta",
     "laravel.PasswordHasher",
-    "laravel.PivotPair"
+    "laravel.PivotPair",
+    "laravel.Faker",
+    "laravel.Factory",
+    "laravel.RangeSpec",
+    "laravel.RateWindow",
+    "laravel.RateLimitResult",
+    "laravel.FileResponse",
+    "laravel.Http",
+    "laravel.Locale",
+    "laravel.Make",
+    "laravel.SignedUrl"
   ]
 }

@@ -1,0 +1,174 @@
+/// Cron-style task scheduling over 5-field POSIX expressions (`minute hour day month weekday` or
+/// `@hourly`/`@daily` presets), built on `pkg/schedule`. A [[Schedule]] is a pure list of named
+/// tasks; [[Scheduler]] remembers the last minute each task ran so `run_due` can skip a task that
+/// already executed in the current minute (a simple `without_overlapping` guard for long-running
+/// loops or a minute-cron process). All times are Unix epoch nanoseconds and UTC.
+namespace laravel
+
+/// Failure while parsing a cron expression for a scheduled task.
+@derive(Eq, Show)
+pub struct ScheduleError {
+    pub message: str,
+}
+
+/// A named task and its parsed 5-field cron expression.
+pub struct ScheduledTask {
+    pub name: str,
+    pub expression: str,
+    priv cron: schedule.CronSchedule,
+}
+
+/// Creates a scheduled task from `name` and a cron `expression` (`"* * * * *"`, `"0 3 * * *"`,
+/// `"@hourly"`, ...), failing [[ScheduleError]] when the expression is invalid.
+pub fn ScheduledTask.new(name: str, expression: str) -> ScheduledTask fails { ScheduleError } {
+    let cron: schedule.CronSchedule = try {
+        schedule.CronSchedule.parse(expression)?
+    } catch {
+        err => fail ScheduleError { message: "invalid cron expression `$expression`: $err" },
+    }
+    ScheduledTask { name: name.clone(), expression: expression.clone(), cron }
+}
+
+/// Whether the task is due at `epoch_ns` (UTC minute matching).
+pub fn ScheduledTask.is_due(task: ScheduledTask, epoch_ns: i64) -> bool {
+    schedule.CronSchedule.matches_at_offset(task.cron, epoch_ns, 0)
+}
+
+/// Next UTC run strictly after `after_ns`, or `None` when none exists in range.
+pub fn ScheduledTask.next_run(task: ScheduledTask, after_ns: i64) -> Option<i64> {
+    schedule.CronSchedule.next_after_utc(task.cron, after_ns)
+}
+
+/// Convenience expression for every minute (`"* * * * *"`).
+pub fn Schedule.every_minute() -> str { "* * * * *" }
+
+/// Convenience expression for the start of every hour (`"0 * * * *"`).
+pub fn Schedule.hourly() -> str { "0 * * * *" }
+
+/// Convenience expression for midnight UTC every day (`"0 0 * * *"`).
+pub fn Schedule.daily() -> str { "0 0 * * *" }
+
+/// Convenience expression for midnight UTC on Sundays (`"0 0 * * 0"`).
+pub fn Schedule.weekly() -> str { "0 0 * * 0" }
+
+/// Convenience expression for midnight UTC on the first day of each month (`"0 0 1 * *"`).
+pub fn Schedule.monthly() -> str { "0 0 1 * *" }
+
+/// An ordered collection of named cron tasks.
+pub struct Schedule {
+    priv tasks: Vec<ScheduledTask>,
+}
+
+/// Creates an empty schedule.
+pub fn Schedule.new() -> Schedule {
+    Schedule { tasks: [] }
+}
+
+/// Appends a task from `name` and a cron `expression`, failing [[ScheduleError]] when invalid.
+pub fn Schedule.task(mut s: Schedule, name: str, expression: str) -> () fails { ScheduleError } {
+    let task: ScheduledTask = ScheduledTask.new(name, expression)?
+    s.tasks.push(task)
+}
+
+/// Appends an already-parsed task.
+pub fn Schedule.add(mut s: Schedule, move task: ScheduledTask) {
+    s.tasks.push(move task)
+}
+
+/// Copies of all registered tasks in registration order.
+pub fn Schedule.tasks(s: Schedule) -> Vec<ScheduledTask> {
+    s.tasks.clone()
+}
+
+/// Number of registered tasks.
+pub fn Schedule.len(s: Schedule) -> u64 {
+    s.tasks.len()
+}
+
+/// Tasks whose cron expression matches the UTC minute containing `epoch_ns`.
+pub fn Schedule.due(s: Schedule, epoch_ns: i64) -> Vec<ScheduledTask> {
+    let out: Vec<ScheduledTask> = []
+    for task in s.tasks {
+        if task.is_due(epoch_ns) {
+            out.push(task.clone())
+        }
+    }
+    out
+}
+
+/// Names of the tasks due at `epoch_ns`, in registration order.
+pub fn Schedule.due_names(s: Schedule, epoch_ns: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    for task in s.tasks {
+        if task.is_due(epoch_ns) {
+            out.push(task.name.clone())
+        }
+    }
+    out
+}
+
+/// `(name, next_epoch_ns)` for every task that has a next occurrence after `after_ns`, sorted by
+/// next run time (ties keep registration order).
+pub fn Schedule.upcoming(s: Schedule, after_ns: i64) -> Vec<(str, i64)> {
+    let out: Vec<(str, i64)> = []
+    for task in s.tasks {
+        if task.next_run(after_ns) is .Some(when) {
+            out.push((task.name.clone(), when))
+        }
+    }
+    out.sort_by { a, b => if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } }
+    out
+}
+
+/// Runs `body(name, epoch_ns)` for every task due at `epoch_ns` and returns the names executed.
+pub fn Schedule.run_due(s: Schedule, epoch_ns: i64, body: (str, i64) -> ()) -> Vec<str> {
+    let ran: Vec<str> = []
+    for task in s.due(epoch_ns) {
+        body(task.name.clone(), epoch_ns)
+        ran.push(task.name.clone())
+    }
+    ran
+}
+
+/// A [[Schedule]] plus the last UTC minute each task ran, so repeated calls inside one minute do
+/// not trigger the same task twice.
+pub struct Scheduler {
+    priv schedule: Schedule,
+    priv last_minute: Map<str, i64>,
+}
+
+/// Creates a scheduler over `schedule`.
+pub fn Scheduler.new(move schedule: Schedule) -> Scheduler {
+    Scheduler { schedule, last_minute: Map.new<str, i64>() }
+}
+
+/// The wrapped schedule.
+pub fn Scheduler.schedule(s: Scheduler) -> Schedule {
+    s.schedule.clone()
+}
+
+/// Runs every task due at `epoch_ns` that has not already run in the current UTC minute, calling
+/// `body(name, epoch_ns)`, and returns the names executed. A failed task does not mark the minute
+/// as run because the handler must return before the guard is recorded; callers that need
+/// retries should retry inside `body`.
+pub fn Scheduler.run_due(mut s: Scheduler, epoch_ns: i64, body: (str, i64) -> ()) -> Vec<str> {
+    let minute: i64 = epoch_ns / 60_000_000_000
+    let ran: Vec<str> = []
+    for task in s.schedule.due(epoch_ns) {
+        let already: bool = match s.last_minute.lookup(task.name.clone()) {
+            .Some(prev) => prev == minute,
+            .None => false,
+        }
+        if already { continue }
+        s.last_minute.insert(task.name.clone(), minute)
+        body(task.name.clone(), epoch_ns)
+        ran.push(task.name.clone())
+    }
+    ran
+}
+
+/// Clears the per-minute guard so tasks can run again in the current minute (useful in tests or
+/// after a clock reset).
+pub fn Scheduler.reset(mut s: Scheduler) {
+    s.last_minute.clear()
+}

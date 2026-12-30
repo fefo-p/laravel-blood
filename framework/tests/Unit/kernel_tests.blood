@@ -39,7 +39,7 @@ priv fn kernel_test_app() -> Application<()> {
 }
 
 test "application dispatch runs action routes through the Actions service and logs requests" {
-    provide { std.sys.Clock.Fixed, Log.Memory, KernelTestActions } {
+    provide { std.sys.Clock.Fixed, Log.Memory, RateLimiter.Memory, KernelTestActions } {
         let app: Application<()> = kernel_test_app()
         let res: Response = app.dispatch(Request.get("/hello"), ())
         assert res.status == 200
@@ -66,7 +66,7 @@ test "application dispatch runs action routes through the Actions service and lo
 }
 
 test "application dispatch renders handler failures and hides 500 details unless debug" {
-    provide { std.sys.Clock.Fixed, Log.Memory, KernelTestActions } {
+    provide { std.sys.Clock.Fixed, Log.Memory, RateLimiter.Memory, KernelTestActions } {
         let app: Application<()> = kernel_test_app()
         let hidden: Response = app.dispatch(Request.get("/fail"), ())
         assert hidden.status == 500 && hidden.text_body() == .Some("Internal Server Error\n")
@@ -116,7 +116,7 @@ test "application seeds web and api middleware groups and dispatches them in ord
     app.with_group("web", |mut web_router: Router<()>| {
         web_router.get_action("/hello", KA_HELLO)
     })
-    provide { std.sys.Clock.Fixed, Log.Memory, KernelTestActions } {
+    provide { std.sys.Clock.Fixed, Log.Memory, RateLimiter.Memory, KernelTestActions } {
         let res: Response = app.dispatch(Request.get("/hello"), ())
         assert res.status == 200
         assert res.header("X-Frame-Options") == .Some("DENY")
@@ -125,7 +125,7 @@ test "application seeds web and api middleware groups and dispatches them in ord
 }
 
 test "test client remembers cookies and headers and follows redirects" {
-    provide { std.sys.Clock.Fixed, Log.Memory, KernelTestActions } {
+    provide { std.sys.Clock.Fixed, Log.Memory, RateLimiter.Memory, KernelTestActions } {
         let app: Application<()> = kernel_test_app()
         let client: TestClient = TestClient.new()
         client.with_header("X-Test", "yes")

@@ -26,7 +26,7 @@ pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs 
 
 /// The `http.App` layer that serves the built application. It needs the app's `Actions` layer
 /// (which owns boot migrations and service-aware request handling) and `Log` for request lines.
-pub layer Http(move settings: laravel.AppSettings): http.App needs { laravel.Actions, laravel.Log } {
+pub layer Http(move settings: laravel.AppSettings): http.App needs { laravel.Actions, laravel.Log, laravel.RateLimiter } {
     let app: laravel.Application<()> = laravel.build_app_with(settings)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
