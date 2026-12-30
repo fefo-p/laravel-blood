@@ -32,7 +32,7 @@ Lista de verificación del `.env` de producción:
 APP_NAME="My App"
 APP_ENV=production
 APP_DEBUG=false
-APP_KEY=<generate with: openssl rand -hex 32>
+APP_KEY=<generate with: openssl rand -base64 32 or laravel-blood -k .>
 APP_HOST=127.0.0.1
 APP_PORT=8080
 SESSION_COOKIE=laravel_session
@@ -43,8 +43,8 @@ DB_CONNECTION=sqlite
 DB_DATABASE=/var/lib/myapp/database.db
 ```
 
-- `APP_ENV=production` deshabilita la salida de depuración y las rutas `/docs`, y el arranque rechaza un `APP_KEY` ausente o de marcador de posición.
-- Genera una clave nueva con `openssl rand -hex 32` (o `laravel-blood -k .` desde la raíz de la app) y almacénala solo en el servidor.
+- `APP_ENV=production` deshabilita la salida de depuración y las rutas `/docs`, y el arranque rechaza un `APP_KEY` ausente, de marcador de posición, corto o trivialmente débil.
+- Genera una clave nueva de al menos 32 bytes aleatorios con `openssl rand -base64 32` (opcionalmente con el prefijo `base64:`) o `laravel-blood -k .` desde la raíz de la app, y almacénala solo en el servidor.
 - Establece `SESSION_SECURE=true` siempre que los usuarios accedan a la app por HTTPS, incluido cuando TLS termine en Nginx/Apache.
 - Deja `CORS_ALLOWED_ORIGINS` vacío para denegar todas las llamadas de API de origen cruzado, o enumera los orígenes exactos del navegador autorizados a llamar a `/api/*`.
 - Para `mysql` o `pgsql`, establece `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` y `DB_PASSWORD`; mantén los listeners de la base de datos privados y termina TLS en un proxy de confianza.
@@ -286,6 +286,6 @@ Si Apache está detrás de un balanceador de carga externo, usa `RequestHeader s
 - **Comprobaciones de estado y registros**: apunta tu monitor de disponibilidad a `/health` (o `/api/health`); mantén `storage/logs/` en un volumen con rotación o en el journal de systemd, ya que `Log.File` no tiene rotación integrada. Los registros no contienen secretos de sesión, pero trátalos como datos operativos.
 - **Copias de seguridad**: haz copias de seguridad del archivo SQLite (o de la base de datos del servidor) y de `.env`; para restablecer una base de datos local de prueba, elimina `database.db*` después de detener el servicio.
 - **Actualizaciones**: compila el nuevo binario con `blood build laravel.main -o myapp`, haz una copia de seguridad de la base de datos, detén el servicio, sustituye `/srv/myapp/myapp` e inícialo de nuevo. Las migraciones pendientes se ejecutan automáticamente al arrancar mediante `Migrator.up`; nunca edites archivos de migración ya publicados porque una deriva de checksum hace fallar el arranque con `sql.Error.MigrationMismatch`.
-- **Solución de problemas**: si el servicio sale inmediatamente, ejecuta `journalctl -u myapp -n 50`; un `APP_KEY` de marcador de posición fuera de `local`/`testing` hace fallar el arranque por diseño. Si Nginx/Apache responde `502 Bad Gateway`, confirma que `curl -fsS http://127.0.0.1:8080/health` funcione y revisa la configuración de SELinux/firewall.
+- **Solución de problemas**: si el servicio sale inmediatamente, ejecuta `journalctl -u myapp -n 50`; un `APP_KEY` de marcador de posición, corto o trivialmente débil fuera de `local`/`testing` hace fallar el arranque por diseño. Si Nginx/Apache responde `502 Bad Gateway`, confirma que `curl -fsS http://127.0.0.1:8080/health` funcione y revisa la configuración de SELinux/firewall.
 
 Anterior: [Capítulo 12 — Patrones avanzados y puesta en producción](12-advanced-openapi-inertia-deployment.md) · [Índice de documentación](README.md)

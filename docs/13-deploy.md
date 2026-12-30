@@ -32,7 +32,7 @@ Production `.env` checklist:
 APP_NAME="My App"
 APP_ENV=production
 APP_DEBUG=false
-APP_KEY=<generate with: openssl rand -hex 32>
+APP_KEY=<generate with: openssl rand -base64 32 or laravel-blood -k .>
 APP_HOST=127.0.0.1
 APP_PORT=8080
 SESSION_COOKIE=laravel_session
@@ -43,8 +43,8 @@ DB_CONNECTION=sqlite
 DB_DATABASE=/var/lib/myapp/database.db
 ```
 
-- `APP_ENV=production` disables debug output and the `/docs` routes, and boot refuses a missing or placeholder `APP_KEY`.
-- Generate a fresh key with `openssl rand -hex 32` (or `laravel-blood -k .` from the app root) and store it only on the server.
+- `APP_ENV=production` disables debug output and the `/docs` routes, and boot refuses a missing, placeholder, short, or trivially weak `APP_KEY`.
+- Generate a fresh key of at least 32 random bytes with `openssl rand -base64 32` (optionally prefix the output with `base64:`) or `laravel-blood -k .` from the app root, and store it only on the server.
 - Set `SESSION_SECURE=true` whenever users reach the app over HTTPS, including when TLS terminates at Nginx/Apache.
 - Leave `CORS_ALLOWED_ORIGINS` empty to deny all cross-origin API calls, or list exact browser origins allowed to call `/api/*`.
 - For `mysql` or `pgsql`, set `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD`; keep database listeners private and terminate TLS at a trusted proxy.
@@ -286,6 +286,6 @@ If Apache is behind an external load balancer, use `RequestHeader set X-Forwarde
 - **Health checks and logs**: point your uptime monitor at `/health` (or `/api/health`); keep `storage/logs/` on a rotating volume or systemd journal since `Log.File` has no built-in rotation. Logs contain no session secrets, but treat them as operational data.
 - **Backups**: back up the SQLite file (or server database) and `.env`; to reset a local test database, delete `database.db*` after stopping the service.
 - **Updates**: build the new binary with `blood build laravel.main -o myapp`, back up the database, stop the service, replace `/srv/myapp/myapp`, and start it again. Pending migrations run automatically on boot through `Migrator.up`; never edit released migration files because checksum drift fails boot with `sql.Error.MigrationMismatch`.
-- **Troubleshooting**: if the service exits immediately, run `journalctl -u myapp -n 50`; a placeholder `APP_KEY` outside `local`/`testing` fails boot by design. If Nginx/Apache answers `502 Bad Gateway`, confirm `curl -fsS http://127.0.0.1:8080/health` works and check SELinux/firewall settings.
+- **Troubleshooting**: if the service exits immediately, run `journalctl -u myapp -n 50`; a placeholder, short, or trivially weak `APP_KEY` outside `local`/`testing` fails boot by design. If Nginx/Apache answers `502 Bad Gateway`, confirm `curl -fsS http://127.0.0.1:8080/health` works and check SELinux/firewall settings.
 
 Previous: [Chapter 12 — Advanced patterns and shipping](12-advanced-openapi-inertia-deployment.md) · [Docs index](README.md)

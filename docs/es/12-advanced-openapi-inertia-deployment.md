@@ -92,7 +92,7 @@ Consulta el [Capítulo 13 — Despliegue](13-deploy.md) para ver las configuraci
 | Servidor web | `app.Http` (`http.App`) + `serve_app` | `TestClient` / `http.call` |
 
 Lista de verificación antes de compartir o alojar:
-1. Establece un `APP_KEY` aleatorio y fuerte en `.env` (CSRF + firma de cookies) y mantén `.env` fuera del control de versiones. El arranque rechaza una clave ausente o vacía, o el marcador de posición de inicio, fuera de `local`/`testing`.
+1. Establece un `APP_KEY` aleatorio y fuerte de al menos 32 bytes en `.env` (CSRF, cookies/URLs firmadas y cifrado; genéralo con `laravel-blood -k .` u `openssl rand -base64 32`, opcionalmente con el prefijo `base64:`) y mantén `.env` fuera del control de versiones. El arranque rechaza una clave ausente o vacía, el marcador de posición de inicio, claves cortas y claves trivialmente débiles fuera de `local`/`testing`.
 2. Ejecuta `blood check`, `blood test`, `blood lint` (0 hallazgos) y el lint de OpenAPI.
 3. Establece `APP_ENV=production`, `APP_DEBUG=false`; configura el driver de base de datos y las credenciales. El modo de depuración se fuerza a apagado automáticamente fuera de `local`/`testing`, pero mantén `APP_DEBUG=false` explícito por claridad.
 4. Establece `CORS_ALLOWED_ORIGINS` en una lista de permitidos explícita, separada por comas, de orígenes del navegador que puedan llamar a `/api/*`; déjala vacía para denegar todas las peticiones de origen cruzado. CORS se monta solo en el grupo `api`.

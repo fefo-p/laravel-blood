@@ -27,7 +27,7 @@ Banderas opcionales útiles:
 ./laravel-blood -v               # print installer/framework version (same as --version)
 ./laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
 ./laravel-blood --update         # from an app root: update all app files to the latest version
-./laravel-blood --update 0.31.0  # from an app root: update to a specific version
+./laravel-blood --update 0.31.1  # from an app root: update to a specific version
 ```
 
 `-k`/`--generate-key` genera 32 bytes aleatorios codificados como `APP_KEY=base64:...`. En una instalación nueva, la clave de marcador de `.env.example` se reemplaza automáticamente. Si el `.env` de una aplicación existente ya tiene una `APP_KEY` real, ejecutar `laravel-blood -k <existing-app-dir>` muestra una advertencia con el valor actual y pregunta si se debe reemplazar (`[y/N]`); responde `y` o `yes` para reemplazarla; de lo contrario, conserva el valor existente y no reescribe los archivos fuente.
@@ -68,7 +68,7 @@ Ambos devuelven JSON como `{"status":"ok"}`.
 
 La página de inicio del esqueleto también tiene un botón **Read the docs** en `local` y `testing`. Enlaza a `/docs`, que redirige a `/docs/README.md`; los capítulos de la guía se sirven desde el directorio `docs/` incluido en `/docs/{file}` (por ejemplo `/docs/01-hello-world.md`) y las traducciones al español en `/docs/es/{file}` como HTML con estilo renderizado por el paquete visor `laravel_markdown` predeterminado (`vendor/laravel_markdown/`, `namespace markdown`). Los enlaces Markdown entre capítulos (`01-hello-world.md`, `02-language-basics.md`, ...) funcionan en el navegador, la barra del visor cambia entre English y Español, los encabezados reciben ids de ancla para enlaces de fragmento, y los bloques de código cercados de Blood, bash/sh, env, config, nginx, apache, JSON y XML se resaltan con colores de tokens para que los ejemplos destaquen en el visor. Las URL de los enlaces se comprueban por esquema (`http:`, `https:`, `mailto:` o rutas/fragmentos relativos; los esquemas inseguros se muestran como texto plano). Fuera de `local`/`testing` las rutas `/docs` no se registran, el visor responde `404` y la página de inicio oculta el enlace a la documentación.
 
-`blood run` carga `.env` en cada inicio (si el archivo existe; de lo contrario se aplican los valores predeterminados), se niega a arrancar cuando `APP_KEY` falta o sigue siendo el marcador fuera de `local`/`testing`, selecciona la base de datos desde `DB_CONNECTION` (`sqlite` por defecto, archivo `database.db`), restringe los archivos de base de datos SQLite y sus archivos auxiliares a `0600`, ejecuta las migraciones pendientes, configura las sesiones y se enlaza a `APP_HOST:APP_PORT`. Detenlo con `Ctrl-C`.
+`blood run` carga `.env` en cada inicio (si el archivo existe; de lo contrario se aplican los valores predeterminados), se niega a arrancar cuando `APP_KEY` falta, sigue siendo el marcador, tiene menos de 32 bytes o es trivialmente débil fuera de `local`/`testing` (genéralo con `laravel-blood -k .` u `openssl rand -base64 32`), selecciona la base de datos desde `DB_CONNECTION` (`sqlite` por defecto, archivo `database.db`), restringe los archivos de base de datos SQLite y sus archivos auxiliares a `0600`, ejecuta las migraciones pendientes, configura las sesiones y se enlaza a `APP_HOST:APP_PORT`. Detenlo con `Ctrl-C`.
 
 ## Paso 4 — Cambiar la página de inicio
 

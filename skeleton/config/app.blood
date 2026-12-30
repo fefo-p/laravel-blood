@@ -83,19 +83,74 @@ pub fn parse_cors_origins(raw: str) -> Vec<str> {
     out
 }
 
+/// Minimum key material required for `APP_KEY` outside `local`/`testing`.
+pub const APP_KEY_MIN_BYTES: u64 = 32
+
+/// Minimum number of distinct byte values required to reject trivially repetitive keys.
+pub const APP_KEY_MIN_DISTINCT_BYTES: u64 = 10
+
 /// Whether `value` is empty or one of the known development placeholders.
 pub fn is_placeholder_app_key(value: str) -> bool {
     let trimmed: str = value.trim().clone()
     trimmed.len() == 0 || trimmed == APP_KEY_PLACEHOLDER || trimmed == "helix-dev-key-change-me"
 }
 
-/// Refuses placeholder or empty `APP_KEY` values outside `local` and `testing`.
+priv fn has_repeated_pattern(bytes: [u8]) -> bool {
+    let n: u64 = bytes.len()
+    for period in 1..n {
+        if n % period != 0 { continue }
+        let same: bool = for i in period..n {
+            if bytes[i] != bytes[i % period] {
+                break false
+            }
+        } else {
+            true
+        }
+        if same { return true }
+    }
+    false
+}
+
+priv fn key_material_is_strong(bytes: [u8]) -> bool {
+    if bytes.len() < APP_KEY_MIN_BYTES { return false }
+    if has_repeated_pattern(bytes) { return false }
+    let seen: Vec<u8> = []
+    for b in bytes {
+        if !seen.contains(b) {
+            seen.push(b)
+            if seen.len() >= APP_KEY_MIN_DISTINCT_BYTES { return true }
+        }
+    }
+    false
+}
+
+/// Whether `value` carries at least 32 bytes of key material and enough distinct bytes to reject
+/// trivial values. `base64:<standard base64>` keys are decoded before checking; any other string
+/// is checked as raw key material.
+pub fn app_key_has_sufficient_entropy(value: str) -> bool {
+    let trimmed: str = value.trim().clone()
+    if trimmed.starts_with("base64:") {
+        let raw: str = trimmed[7..].clone()
+        let decoded: Option<Vec<u8>> = try {
+            .Some(std.enc.base64_decode_vec_with(std.bytes.of_str(raw), .Standard, .Strict)?)
+        } catch {
+            std.Malformed { .. } => .None,
+        }
+        let .Some(bytes) = decoded else { return false }
+        return key_material_is_strong(bytes.view_of())
+    }
+    let bytes: [u8] = trimmed
+    key_material_is_strong(bytes)
+}
+
+/// Refuses empty, placeholder, short, or trivially weak `APP_KEY` values outside `local` and
+/// `testing`.
 pub fn validate_app_key(settings: AppSettings) -> () fails { laravel.ConfigError } {
     let env: str = settings.app_env.trim().lower()
     if env == "local" || env == "testing" { return }
-    if is_placeholder_app_key(settings.app_key) {
+    if is_placeholder_app_key(settings.app_key) || !app_key_has_sufficient_entropy(settings.app_key) {
         fail laravel.ConfigError {
-            message: "APP_KEY must be set to a strong random value outside local/testing",
+            message: "APP_KEY must be at least 32 bytes of strong random key material outside local/testing (generate with `laravel-blood -k .` or `openssl rand -base64 32`)",
         }
     }
 }

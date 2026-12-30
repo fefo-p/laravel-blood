@@ -58,9 +58,18 @@ test "home, health, API health, and compiled CSS respond" {
         assert skeleton_key_rejected(AppSettings { app_env: "production" })
         assert skeleton_key_rejected(AppSettings { app_env: "staging", app_key: "" })
         assert skeleton_key_rejected(AppSettings { app_env: " Production ", app_key: "laravel-bloodline-dev-key-change-me" })
-        assert !skeleton_key_rejected(AppSettings { app_env: "production", app_key: "production-key-0123456789abcdef" })
-        assert !skeleton_key_rejected(AppSettings { app_env: "local" })
-        assert !skeleton_key_rejected(AppSettings { app_env: "testing" })
+        assert skeleton_key_rejected(AppSettings { app_env: "production", app_key: "x" })
+        assert skeleton_key_rejected(AppSettings { app_env: "production", app_key: "production-key-0123456789abcdef" })
+        assert skeleton_key_rejected(AppSettings { app_env: "production", app_key: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" })
+        assert skeleton_key_rejected(AppSettings { app_env: "production", app_key: "0123456789abcdef0123456789abcdef" })
+        assert skeleton_key_rejected(AppSettings { app_env: "production", app_key: "base64:eHh4eHh4eHh4eHh4eHh4eA==" })
+        assert skeleton_key_rejected(AppSettings { app_env: "production", app_key: "base64:eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHg=" })
+        assert skeleton_key_rejected(AppSettings { app_env: "production", app_key: "base64:not-base64!!" })
+        assert !skeleton_key_rejected(AppSettings { app_env: "production", app_key: "base64:MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY=" })
+        assert !skeleton_key_rejected(AppSettings { app_env: "production", app_key: "production-key-0123456789abcdef-strong" })
+        assert !skeleton_key_rejected(AppSettings { app_env: "production", app_key: "0123456789abcdefghijklmnopqrstuv" })
+        assert !skeleton_key_rejected(AppSettings { app_env: "local", app_key: "x" })
+        assert !skeleton_key_rejected(AppSettings { app_env: "testing", app_key: "x" })
         let application: laravel.Application<()> = laravel.build_app()
         let client: laravel.TestClient = laravel.TestClient.new()
 
@@ -280,7 +289,7 @@ test "production settings hide docs and require a real APP_KEY" {
     let production: AppSettings = AppSettings {
         app_env: "production",
         app_version: "1.2.3",
-        app_key: "production-key-0123456789abcdef",
+        app_key: "base64:MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY=",
     }
     provide {
         std.sys.Clock.Fixed,

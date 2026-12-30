@@ -93,7 +93,7 @@ See [Chapter 13 — Deploy](13-deploy.md) for complete Nginx and Apache configur
 
 Checklist before sharing/hosting:
 
-1. Set a strong random `APP_KEY` in `.env` (CSRF + cookie signing) and keep `.env` out of version control. Boot refuses a missing/empty key or the starter placeholder outside `local`/`testing`.
+1. Set a strong random `APP_KEY` of at least 32 bytes in `.env` (CSRF, signed cookies/URLs, and encryption; generate with `laravel-blood -k .` or `openssl rand -base64 32`, optionally prefixed with `base64:`) and keep `.env` out of version control. Boot refuses a missing/empty key, the starter placeholder, short keys, and trivially weak keys outside `local`/`testing`.
 2. Run `blood check`, `blood test`, `blood lint` (0 findings), and OpenAPI lint.
 3. Set `APP_ENV=production`, `APP_DEBUG=false`; configure the database driver and credentials. Debug mode is forced off automatically outside `local`/`testing`, but keep `APP_DEBUG=false` explicit for clarity.
 4. Set `CORS_ALLOWED_ORIGINS` to an explicit comma-separated allowlist of browser origins that may call `/api/*`; leave it empty to deny all cross-origin requests. CORS is mounted only on the `api` group.
