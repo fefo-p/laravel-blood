@@ -148,7 +148,7 @@ Están disponibles `forget(event)`, `has_listeners`, `listener_count`, `event_na
 
 Los despliegues escriben las líneas de peticiones y errores en `storage/logs/laravel.log` (y en stderr), así que da al usuario del servicio un directorio `storage/logs/` escribible y envíalo al journal de systemd o a un rotador de logs; consulta [Capítulo 13 — Despliegue](13-deploy.md).
 
-Operaciones del servicio `laravel.Log`: `write(level, message)`, `info`, `warn`, `error`, `entries()`, `clear()`.
+Operaciones del servicio `laravel.Log`: `write(level, message)`, `debug`, `info`, `notice`, `warn`/`warning`, `error`, `critical`, `alert`, `emergency`, `min_level()`, `set_min_level(level)`, `configure(level)`, `entries()`, `clear()`. Los niveles siguen el orden de Laravel/PSR-3 (`debug < info < notice < warning < error < critical < alert < emergency`; `warn` se acepta como alias de `warning`). Las entradas por debajo del nivel mínimo se descartan antes de llegar a cualquier capa. El mínimo por defecto es `info` y se lee de `LOG_LEVEL` en `.env` (si falta o es inválido vuelve a `info`); la app de inicio llama a `Log.set_min_level(settings.log_level)` al arrancar.
 
 - `Log.Stdio` (predeterminado; requiere `std.sys.Stdio`) escribe `[level] message` en stderr.
 - `Log.Json` (requiere `std.sys.Stdio`) escribe `{"level":...,"message":...}` como una línea JSON por registro en stderr.

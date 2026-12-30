@@ -27,6 +27,7 @@ pub struct AppSettings {
     pub mail_helo_domain: str = "localhost",
     pub mail_timeout_ms: u64 = 10_000,
     pub notification_channels: Vec<str> = ["mail", "database"],
+    pub log_level: str = "info",
 }
 
 /// Fallback settings used when no configuration is supplied (tests, tools).
@@ -234,11 +235,12 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
         mail_helo_domain: cfg.get("MAIL_HELO_DOMAIN", "localhost"),
         mail_timeout_ms: cfg.u64("MAIL_TIMEOUT_MS", 10_000),
         notification_channels,
+        log_level: parse_log_level(cfg.get("LOG_LEVEL", "info")),
     }
 }
 
 /// Every configuration key the application reads; listed keys can be overridden by real process env vars.
-pub fn config_keys() -> [str; 65] {
+pub fn config_keys() -> [str; 66] {
     [
         "APP_NAME",
         "APP_ENV",
@@ -270,6 +272,7 @@ pub fn config_keys() -> [str; 65] {
         "MAIL_HELO_DOMAIN",
         "MAIL_TIMEOUT_MS",
         "NOTIFICATION_CHANNELS",
+        "LOG_LEVEL",
         "REDIS_HOST",
         "REDIS_PORT",
         "REDIS_USERNAME",

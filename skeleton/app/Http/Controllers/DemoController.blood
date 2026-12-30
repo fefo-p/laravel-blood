@@ -144,8 +144,8 @@ fn demo_page_intro(kind: str, spanish: bool) -> str {
 
 fn demo_log_note(spanish: bool) -> str {
     demo_tr(spanish,
-        "Después de cada acción, consulta storage/logs/laravel.log (o los registros de Log.Memory en las pruebas). Las peticiones también escriben una línea info por solicitud.",
-        "After each action, check storage/logs/laravel.log (or Log.Memory entries in tests). Requests also write one info line per request.")
+        "Después de cada acción, consulta storage/logs/laravel.log (o los registros de Log.Memory en las pruebas). Las peticiones también escriben una línea info por solicitud; las entradas por debajo de LOG_LEVEL se descartan.",
+        "After each action, check storage/logs/laravel.log (or Log.Memory entries in tests). Requests also write one info line per request; entries below LOG_LEVEL are dropped.")
 }
 
 fn demo_config_rows(settings: laravel.AppSettings, kind: str, spanish: bool) -> Vec<(str, str)> {
@@ -221,6 +221,10 @@ fn demo_config_rows(settings: laravel.AppSettings, kind: str, spanish: bool) -> 
                 "Signed-in user id, or 0 for guests"),
         ))
     }
+    rows.push((
+        demo_tr(spanish, "Nivel mínimo de log", "Minimum log level"),
+        settings.log_level.clone(),
+    ))
     rows.push((
         "Log",
         demo_tr(spanish,

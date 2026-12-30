@@ -49,6 +49,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     app.Http(settings.clone()),
                     app.HttpWorker(settings.clone()),
                 } {
+                    laravel.Log.set_min_level(settings.log_level.clone())
                     if app.is_worker_request() {
                         app.handle_worker_request(settings, connection)?
                     } else {
@@ -69,6 +70,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     app.Http(settings.clone()),
                     app.HttpWorker(settings.clone()),
                 } {
+                    laravel.Log.set_min_level(settings.log_level.clone())
                     if app.is_worker_request() {
                         app.handle_worker_request(settings, connection)?
                     } else {
@@ -100,6 +102,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     app.Http(settings.clone()),
                     app.HttpWorker(settings.clone()),
                 } {
+                    laravel.Log.set_min_level(settings.log_level.clone())
                     if app.is_worker_request() {
                         app.handle_worker_request(settings, "pgsql")?
                     } else {
@@ -120,6 +123,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     app.Http(settings.clone()),
                     app.HttpWorker(settings.clone()),
                 } {
+                    laravel.Log.set_min_level(settings.log_level.clone())
                     if app.is_worker_request() {
                         app.handle_worker_request(settings, "pgsql")?
                     } else {
@@ -144,6 +148,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     app.Http(settings.clone()),
                     app.HttpWorker(settings.clone()),
                 } {
+                    laravel.Log.set_min_level(settings.log_level.clone())
                     if app.is_worker_request() {
                         app.handle_worker_request(settings, connection)?
                     } else {
@@ -164,6 +169,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     app.Http(settings.clone()),
                     app.HttpWorker(settings.clone()),
                 } {
+                    laravel.Log.set_min_level(settings.log_level.clone())
                     if app.is_worker_request() {
                         app.handle_worker_request(settings, connection)?
                     } else {

@@ -103,11 +103,16 @@ test "home, health, API health, and compiled CSS respond" {
         assert mail_settings.mail_from_address == "demo@example.test" && mail_settings.mail_encryption == "starttls"
         assert mail_settings.mail_helo_domain == "demo.local" && mail_settings.mail_timeout_ms == 1234
         assert default_mail.notification_channels == ["mail", "database"]
+        assert default_mail.log_level == "info"
         let channels_config: Config = Config.from_pairs([
             ("NOTIFICATION_CHANNELS", "email, DB, sms"),
+            ("LOG_LEVEL", " WARN "),
         ])
         let tuned: AppSettings = AppSettings.from_config(channels_config)
         assert tuned.notification_channels == ["mail", "database", "sms"]
+        assert tuned.log_level == "warning"
+        let invalid_log_level: Config = Config.from_pairs([("LOG_LEVEL", "verbose")])
+        assert AppSettings.from_config(invalid_log_level).log_level == "info"
         assert AppSettings.default().cors_allowed_origins.len() == 0
         let origins: Vec<str> = parse_cors_origins(" https://one.test , ,https://two.test ")
         assert origins.len() == 2 && origins[0] == "https://one.test" && origins[1] == "https://two.test"
@@ -722,6 +727,7 @@ test "docs interactive demos show configuration and log every action" {
         assert notification_page.see("Demo: queue a notification")
         assert notification_page.see("mail,database")
         assert notification_page.see("Sms.Log")
+        assert notification_page.see("Minimum log level")
         assert notification_page.see("DatabaseQueue")
 
         let spanish_page: laravel.TestResponse = client.get(application, "/docs/es/demo/mail")

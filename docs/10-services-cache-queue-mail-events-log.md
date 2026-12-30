@@ -147,7 +147,7 @@ pub fn record_activity(event: str, payload: str) -> str needs { laravel.Log } {
 
 Deployments write request and error lines to `storage/logs/laravel.log` (and stderr), so give the service user a writable `storage/logs/` directory and ship it to systemd journal or a log rotator; see [Chapter 13 — Deploy](13-deploy.md).
 
-`laravel.Log` service operations: `write(level, message)`, `info`, `warn`, `error`, `entries()`, `clear()`.
+`laravel.Log` service operations: `write(level, message)`, `debug`, `info`, `notice`, `warn`/`warning`, `error`, `critical`, `alert`, `emergency`, `min_level()`, `set_min_level(level)`, `configure(level)`, `entries()`, `clear()`. Levels follow Laravel/PSR-3 ordering (`debug < info < notice < warning < error < critical < alert < emergency`; `warn` is accepted as an alias for `warning`). Entries below the minimum level are dropped before reaching any layer. The minimum defaults to `info` and is read from `LOG_LEVEL` in `.env` (invalid or missing values fall back to `info`); the starter calls `Log.set_min_level(settings.log_level)` at boot.
 
 - `Log.Stdio` (default; needs `std.sys.Stdio`) writes `[level] message` to stderr.
 - `Log.Json` (needs `std.sys.Stdio`) writes `{"level":...,"message":...}` one JSON line per record to stderr.
