@@ -1,9 +1,74 @@
 /// Structured application logging behind the `Log` service. `Application.dispatch` writes one
 /// request line per request and logs handler failures; application code may write its own lines.
+/// Every sink filters entries below the configured minimum level (default `info`), matching
+/// Laravel/PSR-3 level ordering: debug < info < notice < warning < error < critical < alert <
+/// emergency (`warn` is accepted as an alias for `warning`). Configure the threshold with
+/// `Log.set_min_level`/`Log.configure` (for example from `LOG_LEVEL`).
 /// `Log.Stdio` is the default (stderr), `Log.Json` writes JSON lines to stderr, `Log.File(path)`
 /// appends JSON lines to a file and mirrors them to stderr, `Log.Memory` records lines for tests,
 /// and `Log.Null` discards them.
 namespace laravel
+
+/// Minimum-level fallback used when `LOG_LEVEL` is missing or invalid.
+pub const LOG_DEFAULT_MIN_LEVEL: str = "info"
+
+/// Canonical PSR-3/Laravel level names.
+pub const LOG_LEVEL_DEBUG: str = "debug"
+pub const LOG_LEVEL_INFO: str = "info"
+pub const LOG_LEVEL_NOTICE: str = "notice"
+pub const LOG_LEVEL_WARNING: str = "warning"
+pub const LOG_LEVEL_ERROR: str = "error"
+pub const LOG_LEVEL_CRITICAL: str = "critical"
+pub const LOG_LEVEL_ALERT: str = "alert"
+pub const LOG_LEVEL_EMERGENCY: str = "emergency"
+
+/// Normalizes a level name to its canonical lowercase spelling, mapping `warn` to `warning`.
+/// Returns `None` for unknown names.
+pub fn canonical_log_level(raw: str) -> Option<str> {
+    let name: str = std.text.ascii_lower_str(raw.trim().clone())
+    if name == "debug" { return .Some(LOG_LEVEL_DEBUG.clone()) }
+    if name == "info" { return .Some(LOG_LEVEL_INFO.clone()) }
+    if name == "notice" { return .Some(LOG_LEVEL_NOTICE.clone()) }
+    if name == "warn" || name == "warning" { return .Some(LOG_LEVEL_WARNING.clone()) }
+    if name == "error" { return .Some(LOG_LEVEL_ERROR.clone()) }
+    if name == "critical" { return .Some(LOG_LEVEL_CRITICAL.clone()) }
+    if name == "alert" { return .Some(LOG_LEVEL_ALERT.clone()) }
+    if name == "emergency" { return .Some(LOG_LEVEL_EMERGENCY.clone()) }
+    .None
+}
+
+/// Whether `raw` is a recognized log level (aliases such as `warn` accepted).
+pub fn is_valid_log_level(raw: str) -> bool {
+    canonical_log_level(raw) is .Some(_)
+}
+
+/// Parses `raw` into a canonical min level, falling back to [[LOG_DEFAULT_MIN_LEVEL]] when empty
+/// or unknown.
+pub fn parse_log_level(raw: str) -> str {
+    canonical_log_level(raw) ?? LOG_DEFAULT_MIN_LEVEL.clone()
+}
+
+/// Numeric severity rank (debug = 0 .. emergency = 7). Unknown levels are treated as `info`.
+pub fn log_level_rank(level: str) -> i32 {
+    match canonical_log_level(level) {
+        .Some(name) => {
+            if name == LOG_LEVEL_DEBUG { 0 }
+            else if name == LOG_LEVEL_INFO { 1 }
+            else if name == LOG_LEVEL_NOTICE { 2 }
+            else if name == LOG_LEVEL_WARNING { 3 }
+            else if name == LOG_LEVEL_ERROR { 4 }
+            else if name == LOG_LEVEL_CRITICAL { 5 }
+            else if name == LOG_LEVEL_ALERT { 6 }
+            else { 7 }
+        },
+        .None => 1,
+    }
+}
+
+/// Whether an entry at `level` should be written when the minimum is `min_level`.
+pub fn log_level_allows(min_level: str, level: str) -> bool {
+    log_level_rank(min_level) <= log_level_rank(level)
+}
 
 /// One recorded log line.
 @derive(std.Json, Eq, Show)
@@ -12,18 +77,48 @@ pub struct LogRecord {
     pub message: str,
 }
 
-/// Application log sink. `entries` and `clear` expose recorded lines for `Log.Memory`; the
-/// production `Log.Stdio` layer returns an empty list and ignores `clear`.
+/// Application log sink. `write` applies the minimum-level threshold and calls `write_raw`;
+/// layers implement `write_raw`, `min_level`, and `set_min_level`. `entries` and `clear` expose
+/// recorded lines for `Log.Memory`; the production `Log.Stdio` layer returns an empty list and
+/// ignores `clear`.
 pub service Log default Log.Stdio {
-    fn write(level: str, message: str)
+    fn write_raw(level: str, message: str)
+    fn min_level() -> str
+    fn set_min_level(level: str)
+    fn write(level: str, message: str) {
+        if log_level_allows(Log.min_level(), level) {
+            Log.write_raw(level, message)
+        }
+    }
+    fn configure(level: str) {
+        Log.set_min_level(level)
+    }
+    fn debug(message: str) {
+        Log.write("debug", message)
+    }
     fn info(message: str) {
         Log.write("info", message)
+    }
+    fn notice(message: str) {
+        Log.write("notice", message)
     }
     fn warn(message: str) {
         Log.write("warn", message)
     }
+    fn warning(message: str) {
+        Log.write("warning", message)
+    }
     fn error(message: str) {
         Log.write("error", message)
+    }
+    fn critical(message: str) {
+        Log.write("critical", message)
+    }
+    fn alert(message: str) {
+        Log.write("alert", message)
+    }
+    fn emergency(message: str) {
+        Log.write("emergency", message)
     }
     fn entries() -> Vec<LogRecord> {
         []
@@ -31,16 +126,53 @@ pub service Log default Log.Stdio {
     fn clear() {}
 }
 
+priv fn log_min_shared() -> std.sync.Shared<std.sync.Mutex<str>> {
+    std.sync.Shared.new_mutex<str>(LOG_DEFAULT_MIN_LEVEL.clone())
+}
+
+priv fn log_min_read(minimum: std.sync.Shared<std.sync.Mutex<str>>) -> str {
+    std.sync.Shared.with_mutex<str, str>(minimum, |mut data: str| -> str {
+        data.clone()
+    })
+}
+
+priv fn log_min_write(minimum: std.sync.Shared<std.sync.Mutex<str>>, level: str) {
+    let normalized: str = parse_log_level(level)
+    std.sync.Shared.with_mutex<str, ()>(minimum, |mut data: str| -> () {
+        let _ = std.mem.replace(mut data, normalized.clone())
+    })
+}
+
 /// Writes `[level] message` to stderr. Provide it with `std.sys.Stdio` (or `std.sys.Host`).
 pub layer Log.Stdio: Log needs { std.sys.Stdio } {
-    fn write(level: str, message: str) {
+    let minimum: std.sync.Shared<std.sync.Mutex<str>> = log_min_shared()
+
+    fn min_level() -> str {
+        log_min_read(minimum)
+    }
+
+    fn set_min_level(level: str) {
+        log_min_write(minimum, level)
+    }
+
+    fn write_raw(level: str, message: str) {
         std.sys.Stdio.eprintln("[$level] $message")
     }
 }
 
 /// Writes one JSON object per line (`{"level":...,"message":...}`) to stderr.
 pub layer Log.Json: Log needs { std.sys.Stdio } {
-    fn write(level: str, message: str) {
+    let minimum: std.sync.Shared<std.sync.Mutex<str>> = log_min_shared()
+
+    fn min_level() -> str {
+        log_min_read(minimum)
+    }
+
+    fn set_min_level(level: str) {
+        log_min_write(minimum, level)
+    }
+
+    fn write_raw(level: str, message: str) {
         std.sys.Stdio.eprintln(std.json.encode(LogRecord { level: level.clone(), message: message.clone() }))
     }
 }
@@ -50,7 +182,17 @@ pub layer Log.Json: Log needs { std.sys.Stdio } {
 /// file and `std.sys.Stdio` for the mirror. If the file cannot be written, the line is still sent
 /// to stderr and a warning naming the path is printed.
 pub layer Log.File(path: str): Log needs { std.sys.Fs, std.sys.Stdio } {
-    fn write(level: str, message: str) {
+    let minimum: std.sync.Shared<std.sync.Mutex<str>> = log_min_shared()
+
+    fn min_level() -> str {
+        log_min_read(minimum)
+    }
+
+    fn set_min_level(level: str) {
+        log_min_write(minimum, level)
+    }
+
+    fn write_raw(level: str, message: str) {
         let line: str = std.json.encode(LogRecord { level: level.clone(), message: message.clone() })
         std.sys.Stdio.eprintln(line)
         append_log_line(path, line)
@@ -95,8 +237,17 @@ priv fn append_to_log_file(path: str, line: str) needs { std.sys.Fs } fails { st
 /// Records log lines in memory for tests (`Log.Memory` is the default test layer).
 pub layer Log.Memory: Log {
     let records: std.sync.Shared<std.sync.Mutex<Vec<LogRecord>>> = std.sync.Shared.new_mutex<Vec<LogRecord>>([])
+    let minimum: std.sync.Shared<std.sync.Mutex<str>> = log_min_shared()
 
-    fn write(level: str, message: str) {
+    fn min_level() -> str {
+        log_min_read(minimum)
+    }
+
+    fn set_min_level(level: str) {
+        log_min_write(minimum, level)
+    }
+
+    fn write_raw(level: str, message: str) {
         std.sync.Shared.with_mutex<Vec<LogRecord>, ()>(records, |mut items: Vec<LogRecord>| -> () {
             items.push(LogRecord { level: level.clone(), message: message.clone() })
         })
@@ -117,5 +268,15 @@ pub layer Log.Memory: Log {
 
 /// Discards every log line.
 pub layer Log.Null: Log {
-    fn write(_level: str, _message: str) {}
+    let minimum: std.sync.Shared<std.sync.Mutex<str>> = log_min_shared()
+
+    fn min_level() -> str {
+        log_min_read(minimum)
+    }
+
+    fn set_min_level(level: str) {
+        log_min_write(minimum, level)
+    }
+
+    fn write_raw(_level: str, _message: str) {}
 }

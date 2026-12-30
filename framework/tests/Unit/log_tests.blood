@@ -27,3 +27,98 @@ test "file log layer appends json lines and mirrors them to stderr" {
         assert Log.entries().len() == 0
     }
 }
+
+test "log levels have PSR-3 ordering and parse fallbacks" {
+    assert log_level_rank("debug") == 0
+    assert log_level_rank("info") == 1
+    assert log_level_rank("notice") == 2
+    assert log_level_rank("warn") == 3
+    assert log_level_rank("warning") == 3
+    assert log_level_rank("error") == 4
+    assert log_level_rank("critical") == 5
+    assert log_level_rank("alert") == 6
+    assert log_level_rank("emergency") == 7
+    assert log_level_rank("unknown") == 1
+    assert canonical_log_level(" WARN ") == .Some("warning")
+    assert canonical_log_level("nope") is .None
+    assert is_valid_log_level("error") && !is_valid_log_level("nope")
+    assert parse_log_level(" DEBUG ") == "debug"
+    assert parse_log_level("warn") == "warning"
+    assert parse_log_level("") == "info"
+    assert parse_log_level("bogus") == "info"
+    assert log_level_allows("info", "info")
+    assert log_level_allows("info", "error")
+    assert !log_level_allows("info", "debug")
+    assert log_level_allows("warning", "warn")
+    assert !log_level_allows("error", "warning")
+    assert log_level_allows("debug", "audit")
+}
+
+test "log service filters entries below the configured minimum level" {
+    provide { Log.Memory } {
+        assert Log.min_level() == "info"
+        Log.debug("too quiet")
+        Log.info("request")
+        Log.notice("note")
+        Log.warn("careful")
+        Log.error("boom")
+        let records: Vec<LogRecord> = Log.entries()
+        assert records.len() == 4
+        assert records[0].message == "request"
+        assert records[1].level == "notice"
+        assert records[2].level == "warn"
+        assert records[3].level == "error"
+
+        Log.clear()
+        Log.set_min_level("ERROR")
+        assert Log.min_level() == "error"
+        Log.warn("dropped")
+        Log.error("kept")
+        Log.critical("critical")
+        Log.alert("alert")
+        Log.emergency("emergency")
+        Log.warning("dropped too")
+        Log.debug("dropped debug")
+        let filtered: Vec<LogRecord> = Log.entries()
+        assert filtered.len() == 4
+        assert filtered[0].message == "kept"
+        assert filtered[1].level == "critical"
+        assert filtered[2].level == "alert"
+        assert filtered[3].level == "emergency"
+
+        Log.clear()
+        Log.configure("warn")
+        assert Log.min_level() == "warning"
+        Log.info("nope")
+        Log.warning("yes")
+        let warns: Vec<LogRecord> = Log.entries()
+        assert warns.len() == 1 && warns[0].message == "yes"
+
+        Log.clear()
+        Log.set_min_level("not-a-level")
+        assert Log.min_level() == "info"
+        Log.debug("filtered")
+        Log.info("allowed")
+        assert Log.entries().len() == 1
+
+        Log.clear()
+        Log.set_min_level("debug")
+        Log.debug("now visible")
+        assert Log.entries().len() == 1 && Log.entries()[0].level == "debug"
+    }
+}
+
+test "json log layer respects minimum level" {
+    provide { std.sys.Stdio.Capture, Log.Json } {
+        Log.set_min_level("warn")
+        Log.debug("hidden")
+        Log.info("hidden too")
+        Log.warning("visible warning")
+        Log.error("visible error")
+        let out: str = std.sys.Stdio.Capture.stderr_text()?
+        assert !out.contains("hidden")
+        assert out.contains("{\"level\":\"warning\",\"message\":\"visible warning\"}")
+        assert out.contains("{\"level\":\"error\",\"message\":\"visible error\"}")
+        assert out.lines().len() == 2
+    }
+}
