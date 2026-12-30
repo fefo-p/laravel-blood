@@ -16,7 +16,7 @@ This public repository is both the **installer download page** and the **framewo
 
 ## Prerequisites
 
-- **Blood 0.0.26** toolchain with `blood` on your `PATH`. Laravel Bloodline pins `toolchain: "0.0.26"` in every generated app.
+- **Blood 0.0.27** toolchain with `blood` on your `PATH`. Laravel Bloodline pins `toolchain: "0.0.27"` in every generated app.
   Install Blood on macOS/Linux with:
   ```sh
   curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
@@ -148,7 +148,7 @@ Generated application layout:
 
 ```text
 my-app/
-  workspace.blood          # members [".", "vendor/*"], toolchain 0.0.26, capability grants
+  workspace.blood          # members [".", "vendor/*"], toolchain 0.0.27, capability grants
   package.blood            # app package (entry: laravel.main) with .Path deps to vendor/*
   package.lock             # locked Blood dependencies (http, sql, sql.sqlite, sql.pg, pg, config, ...)
   .env.example             # every config key with defaults
