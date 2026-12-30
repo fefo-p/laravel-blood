@@ -324,6 +324,42 @@ test "now_ms uses Unix epoch wall-clock milliseconds" {
     }
 }
 
+test "starter boot encrypts database session payloads" {
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Fixed,
+        sql.sqlite.Memory,
+        laravel.Sessions.Database,
+    } {
+        let settings: AppSettings = AppSettings {
+            app_env: "production",
+            app_key: "base64:MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY=",
+        }
+        app.boot_app(settings.clone())?
+        let now: u64 = app.now_ms()
+        let session: laravel.Session = laravel.Sessions.begin(laravel.Request.get("/"), now)?
+        session.put("auth.id", "1")
+        session.flash("flash", "welcome")
+        let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
+        let values: str = sql.scalar<str>(
+            "SELECT values_json FROM sessions WHERE session_id = ? LIMIT 1",
+            [sql.text(cookie.value.clone())],
+        )?
+        let flash: str = sql.scalar<str>(
+            "SELECT flash_json FROM sessions WHERE session_id = ? LIMIT 1",
+            [sql.text(cookie.value.clone())],
+        )?
+        assert values.starts_with("v1.")
+        assert flash.starts_with("v1.")
+        assert !values.contains("auth.id") && !values.contains("\"1\"")
+        assert !flash.contains("welcome")
+        let resumed_req: laravel.Request = laravel.Request.get("/")
+            .with_cookie(settings.session_cookie, cookie.value)
+        let resumed: laravel.Session = laravel.Sessions.begin(resumed_req, now + 1)?
+        assert resumed.get("auth.id") == .Some("1")
+    }
+}
+
 test "production settings hide docs and require a real APP_KEY" {
     let production: AppSettings = AppSettings {
         app_env: "production",

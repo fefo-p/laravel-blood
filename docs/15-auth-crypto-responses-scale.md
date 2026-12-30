@@ -16,7 +16,7 @@ assert enc.decrypt(tampered_payload) is .None            // tampering/wrong key 
 
 `Encrypter.from_bytes(key)` accepts 16- or 32-byte keys; `encrypt_hex_digest(value)` is an HMAC-SHA256 keyed digest helper.
 
-Enable payload encryption for the SQL session store (values_json and flash_json become `v1.` ciphertext):
+The starter enables payload encryption for database/Redis session stores in `boot_app(settings)` with `Sessions.use_encryption(settings.app_key)` (values_json and flash_json become `v1.` AES-GCM ciphertext). To wire a custom session layer manually:
 
 ```blood
 provide { sql.sqlite.Open(db_path, .{}), std.sys.Random.Live, Sessions.Database } {
@@ -26,7 +26,7 @@ provide { sql.sqlite.Open(db_path, .{}), std.sys.Random.Live, Sessions.Database 
 }
 ```
 
-Rows written before encryption was enabled are treated as empty after enabling it.
+Rows written before encryption was enabled (or before an `APP_KEY` rotation) are treated as empty after enabling/changing the key, so users start fresh sessions; run `Sessions.gc` or clear old rows if you want to reclaim them immediately.
 
 ## Password hashing upgrades
 

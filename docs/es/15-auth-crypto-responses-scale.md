@@ -15,7 +15,7 @@ assert enc.decrypt(manipulado) is .None                  // manipulación o clav
 
 `Encrypter.from_bytes(key)` acepta claves de 16 o 32 bytes; `encrypt_hex_digest(valor)` es un HMAC-SHA256 con clave.
 
-Para cifrar las sesiones SQL (`values_json` y `flash_json` pasan a ser cifrado `v1.`):
+El starter cifra las sesiones de base de datos/Redis en `boot_app(settings)` con `Sessions.use_encryption(settings.app_key)` (`values_json` y `flash_json` pasan a cifrado AES-GCM `v1.`). Para conectar una capa de sesión personalizada manualmente:
 
 ```blood
 provide { sql.sqlite.Open(db_path, .{}), std.sys.Random.Live, Sessions.Database } {
@@ -23,6 +23,8 @@ provide { sql.sqlite.Open(db_path, .{}), std.sys.Random.Live, Sessions.Database 
     Sessions.use_encryption(settings.app_key)
 }
 ```
+
+Las filas escritas antes de activar el cifrado (o antes de rotar `APP_KEY`) se tratan como vacías tras activar/cambiar la clave, así que los usuarios inician sesiones nuevas; ejecuta `Sessions.gc` o limpia las filas antiguas para recuperarlas de inmediato.
 
 ## Mejoras de hash de contraseñas
 

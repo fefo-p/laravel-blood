@@ -118,7 +118,7 @@ pub fn BroadcastConfig.websocket_url(config: BroadcastConfig) -> str {
     out.push(normalize_broadcast_prefix(config.path_prefix))
     out.push("/app/")
     out.push(config.app_key.trim())
-    out.push("?protocol=7&client=laravel-blood&version=0.31.5&flash=false")
+    out.push("?protocol=7&client=laravel-blood&version=0.31.6&flash=false")
     out
 }
 

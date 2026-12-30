@@ -8,7 +8,7 @@ The `laravel.Sessions` service stores key/value and flash data per cookie.
 
 Production layer in `public/index.blood`: `Sessions.Database` stores JSON maps in the `sessions` table (migration version 900001, auto-applied at boot) and derives unpredictable session ids from a per-boot CSPRNG secret via HMAC-SHA256. Tests use `Sessions.Memory` (in-process, same CSPRNG id derivation). Both require `std.sys.Random` to be provided (`std.sys.Host` supplies `Random.Live` in `main`; tests provide `std.sys.Random.Fixed`).
 
-Session payloads (`values_json` / `flash_json`) are stored as plaintext JSON in the database. The starter only stores the authenticated user id and flash messages there; avoid putting passwords, API tokens, or other secrets in session values — keep a reference/id in the session and re-fetch sensitive records when needed. The SQLite database and its WAL/SHM/journal sidecars are restricted to `0600` by `harden_sqlite_database` before opening.
+Session payloads (`values_json` / `flash_json`) are stored as `v1.` AES-GCM ciphertext because the starter's `boot_app` calls `Sessions.use_encryption(settings.app_key)` for database and Redis session layers. Keep `APP_KEY` secret and stable: rotating it (or enabling encryption on an older app with plaintext rows) invalidates/ignores existing session payloads, so affected users start fresh sessions. Even encrypted, prefer storing only references/ids rather than secrets in session values. The SQLite database and its WAL/SHM/journal sidecars are restricted to `0600` by `harden_sqlite_database` before opening.
 
 ### Configure once at boot
 
@@ -18,10 +18,11 @@ laravel.Sessions.configure(
     settings.session_lifetime_ms,  // idle lifetime in milliseconds
     settings.session_secure,       // Secure flag from SESSION_SECURE (true behind HTTPS)
     "Lax",                         // SameSite policy: Lax, Strict, or None
-)? 
+)?
+laravel.Sessions.use_encryption(settings.app_key)  // AES-GCM "v1." session payloads
 ```
 
-`boot_app(settings)` in `app/Services/AppService.blood` calls this when the `AppActions` layer is constructed and runs `Sessions.gc(now_ms())` once. The starter's `start_session` helper (used by `begin_web` and the other session-entry helpers) also runs `Sessions.gc(now)` before `Sessions.begin`, so expired sessions are reclaimed lazily on session-bearing requests without a separate scheduler. `Sessions.Database` applies its own schema migration automatically; `Sessions.Memory` is for tests/process-local development.
+`boot_app(settings)` in `app/Services/AppService.blood` calls this when the `AppActions` layer is constructed, enables `Sessions.use_encryption(settings.app_key)`, and runs `Sessions.gc(now_ms())` once. The starter's `start_session` helper (used by `begin_web` and the other session-entry helpers) also runs `Sessions.gc(now)` before `Sessions.begin`, so expired sessions are reclaimed lazily on session-bearing requests without a separate scheduler. `Sessions.Database` applies its own schema migration automatically; `Sessions.Memory` is for tests/process-local development (encryption is a no-op there).
 
 `now_ms()` in `app/Http/Controllers/WebHelpers.blood` returns Unix epoch milliseconds from the wall clock (`std.sys.Clock.wall()`, clamped to `0` before the epoch), matching signed URLs, action tokens, API token expiry, cache TTLs, and session timestamps. Use `std.perf.now_ns()` only for monotonic durations such as rate-limit windows or elapsed-time measurements, never for persisted expiry timestamps.
 

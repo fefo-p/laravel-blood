@@ -294,12 +294,13 @@ pub layer Http(move settings: laravel.AppSettings): http.App needs { laravel.Act
 
 `Application.dispatch` ejecuta el enrutamiento, el middleware global y de grupo, la acción, la conversión/registro de errores y el registro de peticiones. `HandlerError` lleva un estado/mensaje; los mensajes 4xx se muestran, los mensajes 5xx se registran mediante `Log.error` y se ocultan a menos que `APP_DEBUG=true` en `local`/`testing` (o `with_debug(true)`). El `Application.handle` simple omite `Actions` y responde a las rutas de acción con `500 Action route requires Application.dispatch`.
 
-Paso de arranque: `boot_app(settings)` en `app/Services/AppService.blood` ejecuta las migraciones pendientes y configura `Sessions` una vez por construcción de capa:
+Paso de arranque: `boot_app(settings)` en `app/Services/AppService.blood` ejecuta las migraciones pendientes, configura `Sessions` y activa el cifrado de cargas de sesión una vez por construcción de capa:
 
 ```blood
-pub fn boot_app(settings: laravel.AppSettings) -> () needs { sql.Db, laravel.Sessions } fails { sql.Error } {
+pub fn boot_app(settings: laravel.AppSettings) -> () needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let _applied: u64 = laravel.Migrator.up(migrations())?
     laravel.Sessions.configure(settings.session_cookie, settings.session_lifetime_ms, false, "Lax")?
+    laravel.Sessions.use_encryption(settings.app_key)
 }
 ```
 

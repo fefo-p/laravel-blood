@@ -66,6 +66,7 @@ pub fn boot_app(settings: laravel.AppSettings) -> () needs { sql.Db, laravel.Ses
     laravel.validate_app_key(settings)?
     let _applied: u64 = laravel.Migrator.up(migrations())?
     laravel.Sessions.configure(settings.session_cookie, settings.session_lifetime_ms, settings.session_secure, "Lax")?
+    laravel.Sessions.use_encryption(settings.app_key)
     let _expired: u64 = laravel.Sessions.gc(now_ms())?
 }
 ```

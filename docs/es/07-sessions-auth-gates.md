@@ -8,7 +8,7 @@ El servicio `laravel.Sessions` almacena datos de clave/valor y datos flash por c
 
 Capa de producción en `public/index.blood`: `Sessions.Database` almacena mapas JSON en la tabla `sessions` (versión de migración 900001, aplicada automáticamente al arrancar) y deriva ids de sesión impredecibles a partir de un secreto CSPRNG por arranque mediante HMAC-SHA256. Las pruebas usan `Sessions.Memory` (en proceso, con la misma derivación de ids con CSPRNG). Ambos requieren que se proporcione `std.sys.Random` (`std.sys.Host` proporciona `Random.Live` en `main`; las pruebas proporcionan `std.sys.Random.Fixed`).
 
-Las cargas de sesión (`values_json` / `flash_json`) se almacenan como JSON en texto plano en la base de datos. El starter solo almacena el id del usuario autenticado y los mensajes flash; evita poner contraseñas, tokens de API u otros secretos en los valores de sesión: guarda una referencia/id en la sesión y vuelve a consultar los registros sensibles cuando sea necesario. La base de datos SQLite y sus archivos auxiliares WAL/SHM/journal quedan restringidos a `0600` mediante `harden_sqlite_database` antes de abrirla.
+Las cargas de sesión (`values_json` / `flash_json`) se almacenan como cifrado AES-GCM `v1.` porque el `boot_app` del starter llama a `Sessions.use_encryption(settings.app_key)` para las capas de sesión de base de datos y Redis. Mantén `APP_KEY` secreta y estable: rotarla (o activar el cifrado en una app antigua con filas en texto plano) invalida/ignora las cargas de sesión existentes, de modo que los usuarios afectados inician sesiones nuevas. Aun cifradas, prefiere guardar solo referencias/ids en lugar de secretos en los valores de sesión. La base de datos SQLite y sus archivos auxiliares WAL/SHM/journal quedan restringidos a `0600` mediante `harden_sqlite_database` antes de abrirla.
 
 ### Configurar una vez al arrancar
 
@@ -18,10 +18,11 @@ laravel.Sessions.configure(
     settings.session_lifetime_ms,  // idle lifetime in milliseconds
     settings.session_secure,       // Secure flag from SESSION_SECURE (true behind HTTPS)
     "Lax",                         // SameSite policy: Lax, Strict, or None
-)? 
+)?
+laravel.Sessions.use_encryption(settings.app_key)  // cargas de sesión AES-GCM "v1."
 ```
 
-`boot_app(settings)` en `app/Services/AppService.blood` llama a esto cuando se construye la capa `AppActions` y ejecuta `Sessions.gc(now_ms())` una vez. El helper `start_session` del starter (usado por `begin_web` y los demás helpers de entrada de sesión) también ejecuta `Sessions.gc(now)` antes de `Sessions.begin`, de modo que las sesiones expiradas se recuperan de forma perezosa en las peticiones con sesión sin necesidad de un planificador independiente. `Sessions.Database` aplica su propia migración de esquema automáticamente; `Sessions.Memory` es para pruebas/desarrollo local al proceso.
+`boot_app(settings)` en `app/Services/AppService.blood` llama a esto cuando se construye la capa `AppActions`, activa `Sessions.use_encryption(settings.app_key)` y ejecuta `Sessions.gc(now_ms())` una vez. El helper `start_session` del starter (usado por `begin_web` y los demás helpers de entrada de sesión) también ejecuta `Sessions.gc(now)` antes de `Sessions.begin`, de modo que las sesiones expiradas se recuperan de forma perezosa en las peticiones con sesión sin necesidad de un planificador independiente. `Sessions.Database` aplica su propia migración de esquema automáticamente; `Sessions.Memory` es para pruebas/desarrollo local al proceso (el cifrado es no-op allí).
 
 `now_ms()` en `app/Http/Controllers/WebHelpers.blood` devuelve milisegundos Unix epoch del reloj de pared (`std.sys.Clock.wall()`, acotado a `0` antes de la época), coherente con URLs firmadas, tokens de acción, caducidad de tokens API, TTL de caché y marcas de sesión. Usa `std.perf.now_ns()` solo para duraciones monótonas como ventanas de límite de peticiones o medición de tiempo transcurrido, nunca para expiraciones persistidas.
 
