@@ -295,7 +295,7 @@ pub fn Notifications.send(
     recipient: NotificationRecipient,
     config: NotificationConfig,
     now_ms: u64,
-) -> NotificationReport needs { Mail, Sms, sql.Db } fails { sql.Error } {
+) -> NotificationReport needs { Mail, Sms, Broadcast, Log, sql.Db } fails { sql.Error } {
     let channels: Vec<str> = Notifications.resolve_channels(n, config)
     let results: Vec<NotificationChannelResult> = []
     let database_id: Option<i64> = .None
@@ -342,6 +342,33 @@ pub fn Notifications.send(
                     detail: recipient.phone.clone(),
                 })
             }
+            continue
+        }
+        if channel == NOTIFICATION_CHANNEL_BROADCAST {
+            if recipient.broadcast_channel.trim().len() == 0 {
+                results.push(NotificationChannelResult {
+                    channel: channel.clone(),
+                    delivered: false,
+                    detail: "missing broadcast channel",
+                })
+            } else {
+                let payload: str = std.json.encode(n.clone())
+                let subscribers: u64 = Broadcast.publish(recipient.broadcast_channel, "notification", payload)
+                results.push(NotificationChannelResult {
+                    channel: channel.clone(),
+                    delivered: true,
+                    detail: "${recipient.broadcast_channel} ($subscribers subscribers)",
+                })
+            }
+            continue
+        }
+        if channel == NOTIFICATION_CHANNEL_LOG {
+            Log.info("notification [${n.level}] ${n.title}: ${n.body}")
+            results.push(NotificationChannelResult {
+                channel: channel.clone(),
+                delivered: true,
+                detail: "logged",
+            })
             continue
         }
         results.push(NotificationChannelResult {

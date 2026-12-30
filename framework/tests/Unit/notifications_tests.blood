@@ -82,7 +82,7 @@ test "notification recipients and channel resolution support defaults and overri
 }
 
 test "notification mail channel sends through Mail and reports missing recipients" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory, Sms.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory, Sms.Memory, Broadcast.Memory, Log.Memory } {
         Mail.clear()
         let config: NotificationConfig = NotificationConfig { channels: ["email"], from: "notify@example.test" }
         let recipient: NotificationRecipient = NotificationRecipient.new(0).with_email("ada@example.test")
@@ -113,7 +113,7 @@ test "notification mail channel sends through Mail and reports missing recipient
 }
 
 test "notification database channel stores inbox rows alongside other selected channels" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory, Sms.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory, Sms.Memory, Broadcast.Memory, Log.Memory } {
         Mail.clear()
         let config: NotificationConfig = NotificationConfig { channels: ["db", "email"], from: "notify@example.test" }
         let recipient: NotificationRecipient = NotificationRecipient.new(9).with_email("ada@example.test")
@@ -147,7 +147,7 @@ test "notification database channel stores inbox rows alongside other selected c
 }
 
 test "notification sms channel sends through Sms and reports missing phones" {
-    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory, Sms.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory, Sms.Memory, Broadcast.Memory, Log.Memory } {
         Sms.clear()
         let config: NotificationConfig = NotificationConfig { channels: ["sms"], from: "notify@example.test" }
         let recipient: NotificationRecipient = NotificationRecipient.new(0).with_phone("+5491100000000")
@@ -171,5 +171,69 @@ test "notification sms channel sends through Sms and reports missing phones" {
         assert missing.failed_channels() == ["sms"]
         assert missing.results[0].detail == "missing phone recipient"
         assert Sms.len() == 1
+    }
+}
+
+test "notification broadcast and log channels deliver to subscribers and logs" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory, Sms.Memory, Broadcast.Memory, Log.Memory } {
+        Broadcast.clear()
+        Log.clear()
+        assert Broadcast.subscribe("users.9", "conn-1")
+        let config: NotificationConfig = NotificationConfig { channels: ["broadcast", "log"], from: "notify@example.test" }
+        let recipient: NotificationRecipient = NotificationRecipient.new(9).with_broadcast_channel("users.9")
+        let n: Notification = Notification.new("Deploy", "Version 1 is live").with_level("success")
+        let report: NotificationReport = Notifications.send(n, recipient, config, 1_000)?
+        assert report.channels == ["broadcast", "log"]
+        assert report.all_delivered()
+        assert report.results[0].detail == "users.9 (1 subscribers)"
+        let pending: Vec<BroadcastMessage> = Broadcast.pending("conn-1")
+        assert pending.len() == 1
+        assert pending[0].channel == "users.9" && pending[0].event == "notification"
+        assert pending[0].data.contains("\"title\":\"Deploy\"")
+        let records: Vec<LogRecord> = Log.entries()
+        assert records.len() == 1
+        assert records[0].message == "notification [success] Deploy: Version 1 is live"
+
+        let missing: NotificationReport = Notifications.send(
+            Notification.new("No channel", "Body"),
+            NotificationRecipient.guest(),
+            NotificationConfig { channels: ["broadcast"], from: "notify@example.test" },
+            2_000,
+        )?
+        assert missing.failed_channels() == ["broadcast"]
+        assert missing.results[0].detail == "missing broadcast channel"
+
+        let unknown: NotificationReport = Notifications.send(
+            Notification.new("Unknown", "Body"),
+            recipient,
+            NotificationConfig { channels: ["push"], from: "notify@example.test" },
+            3_000,
+        )?
+        assert unknown.failed_channels() == ["push"]
+        assert unknown.results[0].detail == "unsupported notification channel `push`"
+    }
+}
+
+test "notification dispatch supports multiple channels in one call" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory, Sms.Memory, Broadcast.Memory, Log.Memory } {
+        Mail.clear()
+        Sms.clear()
+        Broadcast.clear()
+        Log.clear()
+        assert Broadcast.subscribe("users.5", "conn-5")
+        let recipient: NotificationRecipient = NotificationRecipient.new(5)
+            .with_email("ada@example.test")
+            .with_phone("+5491100000000")
+            .with_broadcast_channel("users.5")
+        let config: NotificationConfig = NotificationConfig { channels: ["email", "db", "sms", "broadcast", "log"], from: "app@example.test" }
+        let n: Notification = Notification.new("Multi", "All channels")
+        let report: NotificationReport = Notifications.send(n, recipient, config, 4_000)?
+        assert report.channels == ["mail", "database", "sms", "broadcast", "log"]
+        assert report.all_delivered()
+        assert report.database_id is .Some(_)
+        assert Mail.len() == 1 && Sms.len() == 1
+        assert Broadcast.pending("conn-5").len() == 1
+        assert Log.entries().len() == 1
+        assert Notifications.unread_count(5)? == 1
     }
 }
