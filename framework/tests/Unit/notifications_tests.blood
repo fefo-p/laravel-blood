@@ -80,3 +80,34 @@ test "notification recipients and channel resolution support defaults and overri
     assert report.failed_channels() == ["sms"]
     assert !report.all_delivered()
 }
+
+test "notification mail channel sends through Mail and reports missing recipients" {
+    provide { Mail.Memory } {
+        Mail.clear()
+        let config: NotificationConfig = NotificationConfig { channels: ["email"], from: "notify@example.test" }
+        let recipient: NotificationRecipient = NotificationRecipient.new(0).with_email("ada@example.test")
+        let n: Notification = Notification.new("Welcome", "Your account is ready")
+            .with_action("/dashboard", "Open dashboard")
+        let report: NotificationReport = Notifications.send(n, recipient, config, 1_000)
+        assert report.channels == ["mail"]
+        assert report.all_delivered()
+        assert report.delivered_channels() == ["mail"]
+        assert report.results[0].detail == "ada@example.test"
+        assert Mail.len() == 1
+        let .Some(sent) = Mail.last() else { assert false; return }
+        assert sent.subject == "Welcome"
+        assert sent.from == "notify@example.test" && sent.to == ["ada@example.test"]
+        assert (sent.text_body ?? "").contains("Open dashboard: /dashboard")
+
+        let missing: NotificationReport = Notifications.send(
+            Notification.new("No address", "Body"),
+            NotificationRecipient.guest(),
+            config,
+            2_000,
+        )
+        assert !missing.all_delivered()
+        assert missing.failed_channels() == ["mail"]
+        assert missing.results[0].detail == "missing email recipient"
+        assert Mail.len() == 1
+    }
+}

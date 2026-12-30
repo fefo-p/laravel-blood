@@ -267,6 +267,45 @@ pub fn Notifications.resolve_channels(n: Notification, config: NotificationConfi
     if configured.len() > 0 { configured } else { [NOTIFICATION_CHANNEL_MAIL.clone()] }
 }
 
+/// Dispatches `n` to `recipient` through every selected channel ([[Notification.via]] when set,
+/// otherwise [[NotificationConfig.channels]]). Each channel attempt is recorded in the returned
+/// [[NotificationReport]]; missing recipient routing data or unknown channels are reported as
+/// undelivered instead of aborting other channels.
+pub fn Notifications.send(
+    n: Notification,
+    recipient: NotificationRecipient,
+    config: NotificationConfig,
+    _now_ms: u64,
+) -> NotificationReport needs { Mail } {
+    let channels: Vec<str> = Notifications.resolve_channels(n, config)
+    let results: Vec<NotificationChannelResult> = []
+    for channel in channels {
+        if channel == NOTIFICATION_CHANNEL_MAIL {
+            if recipient.email.trim().len() == 0 {
+                results.push(NotificationChannelResult {
+                    channel: channel.clone(),
+                    delivered: false,
+                    detail: "missing email recipient",
+                })
+            } else {
+                Mail.send(n.to_mail(config.from, recipient.email))
+                results.push(NotificationChannelResult {
+                    channel: channel.clone(),
+                    delivered: true,
+                    detail: recipient.email.clone(),
+                })
+            }
+            continue
+        }
+        results.push(NotificationChannelResult {
+            channel: channel.clone(),
+            delivered: false,
+            detail: "unsupported notification channel `$channel`",
+        })
+    }
+    NotificationReport { channels, results, database_id: .None }
+}
+
 /// Table migration for `notifications` (reserved version `900006`).
 pub fn notification_migrations() -> Vec<Migration> {
     [Migration.new(900006, "laravel_create_notifications").create_table("notifications", |mut t: TableBuilder| {
