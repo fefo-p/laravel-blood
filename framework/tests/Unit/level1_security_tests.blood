@@ -62,6 +62,25 @@ test "rate limiter counts fixed windows, denies excess, and resets" {
     }
 }
 
+test "cache-backed rate limiter shares fixed windows and resets" {
+    provide { CacheStore.Memory, RateLimiter.Cache } {
+        let first: RateLimitResult = RateLimiter.hit("cache-api", 2, 1_000, 100)
+        assert first.allowed && first.remaining == 1
+        let second: RateLimitResult = RateLimiter.hit("cache-api", 2, 1_000, 200)
+        assert second.allowed && second.remaining == 0
+        let third: RateLimitResult = RateLimiter.hit("cache-api", 2, 1_000, 300)
+        assert !third.allowed && third.retry_after_secs == 1
+        let next_window: RateLimitResult = RateLimiter.hit("cache-api", 2, 1_000, 1_100)
+        assert next_window.allowed && next_window.remaining == 1
+        RateLimiter.reset("cache-api")
+        let after_reset: RateLimitResult = RateLimiter.hit("cache-api", 2, 1_000, 1_150)
+        assert after_reset.allowed && after_reset.remaining == 1
+        RateLimiter.clear()
+        let cleared: RateLimitResult = RateLimiter.hit("cache-api", 2, 1_000, 1_160)
+        assert cleared.allowed && cleared.remaining == 1
+    }
+}
+
 test "throttle keys scope by route and client identity" {
     let cfg: ThrottleConfig = ThrottleConfig.per_minute(5)
     let spoofed: Request = Request.new(.Get, "/orders").with_header("X-Forwarded-For", " 203.0.113.7 , 10.0.0.1")

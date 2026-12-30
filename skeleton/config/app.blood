@@ -177,7 +177,7 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
 }
 
 /// Every configuration key the application reads; listed keys can be overridden by real process env vars.
-pub fn config_keys() -> [str; 61] {
+pub fn config_keys() -> [str; 62] {
     [
         "APP_NAME",
         "APP_ENV",
@@ -185,6 +185,7 @@ pub fn config_keys() -> [str; 61] {
         "APP_KEY",
         "APP_HOST",
         "APP_PORT",
+        "HTTP_WORKERS",
         "SESSION_COOKIE",
         "SESSION_LIFETIME",
         "SESSION_SECURE",

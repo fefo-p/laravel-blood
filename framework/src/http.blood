@@ -585,6 +585,11 @@ pub fn Request.has_header(r: Request, name: str) -> bool {
     r.header(name) is .Some(_)
 }
 
+/// All request headers as owned `(name, value)` pairs in wire order.
+pub fn Request.headers(r: Request) -> Vec<(str, str)> {
+    r.header_pairs.clone()
+}
+
 /// Value of cookie `name` from the `Cookie` header, or `None`.
 pub fn Request.cookie(r: Request, name: str) -> Option<str> {
     match r.header("Cookie") {

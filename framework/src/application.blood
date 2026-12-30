@@ -503,12 +503,12 @@ pub fn error_response(req: Request, status: u16, message: str) -> Response {
 /// Registers catch-all routes for every concrete method on a `pkg/http` router. The framework's
 /// own router performs path and method matching inside `handle`.
 pub fn register_catch_all(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-    b.add(http.Method.Get, "/*path", 0u32)?
-    b.add(http.Method.Post, "/*path", 1u32)?
-    b.add(http.Method.Put, "/*path", 2u32)?
-    b.add(http.Method.Patch, "/*path", 3u32)?
-    b.add(http.Method.Delete, "/*path", 4u32)?
-    b.add(http.Method.Options, "/*path", 5u32)?
+    b.add_with_plan(http.Method.Get, "/*path", 0u32, http.BodyPlan.Worker {})?
+    b.add_with_plan(http.Method.Post, "/*path", 1u32, http.BodyPlan.Worker {})?
+    b.add_with_plan(http.Method.Put, "/*path", 2u32, http.BodyPlan.Worker {})?
+    b.add_with_plan(http.Method.Patch, "/*path", 3u32, http.BodyPlan.Worker {})?
+    b.add_with_plan(http.Method.Delete, "/*path", 4u32, http.BodyPlan.Worker {})?
+    b.add_with_plan(http.Method.Options, "/*path", 5u32, http.BodyPlan.Worker {})?
 }
 
 /// Serves a complete stateless (`S = ()`) application. Provide it beside the host services:

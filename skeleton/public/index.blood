@@ -6,9 +6,11 @@ namespace laravel
 /// `DB_CONNECTION` selects `sqlite` (default, file `DB_DATABASE` = `database.db`), `mysql`
 /// (`laravel.Mysql`), or `pgsql` (`sql.pg` pool). Production layers are database-backed:
 /// `Sessions.Database`, `CacheStore.Database`, `Log.File("storage/logs/laravel.log")`, `Mail.Log`, `app.AppActions`, and
-/// `app.Http`. See `.env.example` for every key.
-pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, laravel.ConfigError, std.os.Errno } {
-    provide { std.sys.Host, crypto.Unaudited, tls.Unaudited } {
+/// `app.Http`. Requests are offloaded to isolated worker child processes through `app.HttpWorker`
+/// and `http.WorkerPool` (`HTTP_WORKERS`) so slow handler I/O does not block the HTTP reactor. See
+/// `.env.example` for every key.
+pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std.os.Errno } {
+    provide { std.sys.Host, crypto.Unaudited, tls.Unaudited, std.tasks.Tasks = std.tasks.PoolTasks } {
         let config: laravel.Config = laravel.Config.load(".env", config_keys())?
         let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
         settings.app_version = load_app_version()
@@ -22,7 +24,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
                 password: db_password(config),
                 database: db_database(config, connection),
             }
-            if config.get("RATE_LIMITER", "memory").trim().lower() == "redis" {
+            if config.get("RATE_LIMITER", "cache").trim().lower() == "redis" {
                 provide {
                     laravel.Mysql(mysql_config),
                     laravel.Sessions.Database,
@@ -32,8 +34,13 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
                     laravel.RateLimiter.Redis(laravel.RedisConfig.from_config(config)),
                     app.AppActions(settings.clone()),
                     app.Http(settings.clone()),
+                    app.HttpWorker,
                 } {
-                    app.serve_app(config, settings, connection)?
+                    if app.is_worker_request() {
+                        app.handle_worker_request(settings, connection)?
+                    } else {
+                        app.serve_app(config, settings, connection)?
+                    }
                 }
             } else {
                 provide {
@@ -42,11 +49,16 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
                     laravel.Mail.Log,
-                    laravel.RateLimiter.Memory,
+                    laravel.RateLimiter.Cache,
                     app.AppActions(settings.clone()),
                     app.Http(settings.clone()),
+                    app.HttpWorker,
                 } {
-                    app.serve_app(config, settings, connection)?
+                    if app.is_worker_request() {
+                        app.handle_worker_request(settings, connection)?
+                    } else {
+                        app.serve_app(config, settings, connection)?
+                    }
                 }
             }
         } else if connection == "pgsql" || connection == "postgres" {
@@ -59,7 +71,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
             }
             let pool: sql.pg.Pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(pg_config))?
             defer sql.pg.Pool.close(pool)
-            if config.get("RATE_LIMITER", "memory").trim().lower() == "redis" {
+            if config.get("RATE_LIMITER", "cache").trim().lower() == "redis" {
                 provide {
                     sql.pg.Pooled(pool),
                     laravel.Sessions.Database,
@@ -69,8 +81,13 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
                     laravel.RateLimiter.Redis(laravel.RedisConfig.from_config(config)),
                     app.AppActions(settings.clone()),
                     app.Http(settings.clone()),
+                    app.HttpWorker,
                 } {
-                    app.serve_app(config, settings, "pgsql")?
+                    if app.is_worker_request() {
+                        app.handle_worker_request(settings, "pgsql")?
+                    } else {
+                        app.serve_app(config, settings, "pgsql")?
+                    }
                 }
             } else {
                 provide {
@@ -79,17 +96,22 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
                     laravel.Mail.Log,
-                    laravel.RateLimiter.Memory,
+                    laravel.RateLimiter.Cache,
                     app.AppActions(settings.clone()),
                     app.Http(settings.clone()),
+                    app.HttpWorker,
                 } {
-                    app.serve_app(config, settings, "pgsql")?
+                    if app.is_worker_request() {
+                        app.handle_worker_request(settings, "pgsql")?
+                    } else {
+                        app.serve_app(config, settings, "pgsql")?
+                    }
                 }
             }
         } else if connection == "sqlite" {
             let db_path: str = db_database(config, connection)
             harden_sqlite_database(db_path)?
-            if config.get("RATE_LIMITER", "memory").trim().lower() == "redis" {
+            if config.get("RATE_LIMITER", "cache").trim().lower() == "redis" {
                 provide {
                     sql.sqlite.Open(db_path, .{}),
                     laravel.Sessions.Database,
@@ -99,8 +121,13 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
                     laravel.RateLimiter.Redis(laravel.RedisConfig.from_config(config)),
                     app.AppActions(settings.clone()),
                     app.Http(settings.clone()),
+                    app.HttpWorker,
                 } {
-                    app.serve_app(config, settings, connection)?
+                    if app.is_worker_request() {
+                        app.handle_worker_request(settings, connection)?
+                    } else {
+                        app.serve_app(config, settings, connection)?
+                    }
                 }
             } else {
                 provide {
@@ -109,11 +136,16 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
                     laravel.Mail.Log,
-                    laravel.RateLimiter.Memory,
+                    laravel.RateLimiter.Cache,
                     app.AppActions(settings.clone()),
                     app.Http(settings.clone()),
+                    app.HttpWorker,
                 } {
-                    app.serve_app(config, settings, connection)?
+                    if app.is_worker_request() {
+                        app.handle_worker_request(settings, connection)?
+                    } else {
+                        app.serve_app(config, settings, connection)?
+                    }
                 }
             }
         } else {

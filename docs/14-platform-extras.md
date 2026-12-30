@@ -6,7 +6,7 @@ All of these follow the framework's explicit style: plain functions and structs,
 
 ## Rate limiting
 
-`RateLimiter` is a service with an in-process fixed-window layer, `RateLimiter.Memory`, and a shared Redis layer, `RateLimiter.Redis`:
+`RateLimiter` is a service with an in-process fixed-window layer, `RateLimiter.Memory`, a cache-backed shared layer, `RateLimiter.Cache` (`CacheStore.Database`/`CacheStore.Redis`), and a dedicated Redis layer, `RateLimiter.Redis`:
 
 ```blood
 provide { RateLimiter.Memory } {
@@ -29,7 +29,7 @@ provide {
 }
 ```
 
-`RateLimiter.Memory` counters are per-process and reset on restart. For multiple instances set `RATE_LIMITER=redis` in `.env` (the starter wires `RateLimiter.Redis` when selected) or enforce limits at the edge (for example Nginx `limit_req`). `RateLimiter.Redis` uses an atomic Lua fixed-window script and fails closed when Redis is unreachable.
+`RateLimiter.Memory` counters are per-process and reset on restart. The starter uses `RateLimiter.Cache` by default so counters survive restarts and are shared across its worker child processes (via the database-backed `CacheStore.Database`); for multiple instances set `RATE_LIMITER=redis` in `.env` (the starter wires `RateLimiter.Redis` when selected) or enforce limits at the edge (for example Nginx `limit_req`). `RateLimiter.Cache` stores counters with the configured `CacheStore` and fails closed on storage errors. `RateLimiter.Redis` uses an atomic Lua fixed-window script and fails closed when Redis is unreachable.
 
 Attach throttling to routes with `Middleware.Throttle`:
 
@@ -46,7 +46,7 @@ app.with(Middleware.Throttle(cfg), |mut r: Router<()>| {
 
 Clients are keyed by the `cookie` when configured and present, otherwise by the trusted forwarded header when `header` is configured and the request peer is in `trusted_proxies`, otherwise by the request peer address (`Request.with_peer_addr` / `Request.from_http_with_peer`), otherwise `"anonymous"`. `header` is empty by default and spoofable headers such as `X-Forwarded-For` are ignored unless the peer is trusted; `X-Forwarded-For` chains are walked from right to left so client-supplied leading entries cannot reset the quota. `trusted_proxies` accepts exact IPv4/IPv6 addresses, IPv4 CIDRs, `loopback`, or explicit `"*"`. Requests created synthetically or by transports that do not expose a peer address are never trusted and key as `"anonymous"` unless a cookie is configured. When `by_route` is enabled (the default), the key also includes the route name (or path), so every route has its own quota. Denied requests get `429 Too Many Requests` with `Retry-After`, `X-RateLimit-Limit`, and `X-RateLimit-Remaining: 0`.
 
-`Application.handle` and `Application.dispatch` require the `RateLimiter` service; the starter app provides `laravel.RateLimiter.Memory` by default (or `laravel.RateLimiter.Redis` with `RATE_LIMITER=redis`) in `public/index.blood` and `laravel.RateLimiter.Memory` in its tests.
+`Application.handle` and `Application.dispatch` require the `RateLimiter` service; the starter app provides `laravel.RateLimiter.Cache` by default (or `laravel.RateLimiter.Redis` with `RATE_LIMITER=redis`) in `public/index.blood` and `laravel.RateLimiter.Memory` in its tests.
 
 ## Temporary signed URLs
 

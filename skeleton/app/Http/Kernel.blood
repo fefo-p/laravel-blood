@@ -40,8 +40,205 @@ pub layer Http(move settings: laravel.AppSettings): http.App needs { laravel.Act
     }
 }
 
-/// Binds `APP_HOST:APP_PORT` and serves the `http.App` layer. `APP_PORT` defaults to 8080.
-pub fn serve_app(config: laravel.Config, settings: laravel.AppSettings, connection: str) -> () needs { http.App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { laravel.ConfigError, std.sys.IoError, http.RouteConflict } {
+/// One request/response header pair in the worker-process wire envelope.
+@derive(std.Json)
+pub struct WorkerHeader {
+    pub name: str,
+    pub value: str,
+}
+
+/// Serialized request sent to a worker child process on stdin.
+@derive(std.Json)
+pub struct WorkerRequestEnvelope {
+    pub method: str,
+    pub target: str,
+    pub headers: Vec<WorkerHeader>,
+    pub body_b64: str,
+    pub peer_addr: str,
+}
+
+/// Serialized response written by a worker child process on stdout.
+@derive(std.Json)
+pub struct WorkerResponseEnvelope {
+    pub status: u16,
+    pub headers: Vec<WorkerHeader>,
+    pub body_b64: str,
+}
+
+/// Whether this process was spawned as an isolated HTTP worker request handler.
+pub fn is_worker_request() -> bool needs { std.sys.Env } {
+    let marker: str = "--laravel-blood-worker-request"
+    if std.sys.Env.arg(0) is .Some(arg) {
+        if arg == marker { return true }
+    }
+    if std.sys.Env.arg(1) is .Some(arg) {
+        return arg == marker
+    }
+    false
+}
+
+priv fn worker_response_from_laravel(res: laravel.Response) -> WorkerResponseEnvelope {
+    let headers: Vec<WorkerHeader> = []
+    for (name, value) in res.headers {
+        headers.push(WorkerHeader { name: name.clone(), value: value.clone() })
+    }
+    WorkerResponseEnvelope {
+        status: res.status,
+        headers,
+        body_b64: std.enc.base64_str(res.body.view_of(), .Standard),
+    }
+}
+
+priv fn worker_error_envelope(status: u16, message: str) -> WorkerResponseEnvelope {
+    let headers: Vec<WorkerHeader> = [
+        WorkerHeader { name: "Content-Type", value: "text/plain; charset=utf-8" },
+    ]
+    let body: str = "$message\n"
+    WorkerResponseEnvelope {
+        status,
+        headers,
+        body_b64: std.enc.base64_str(std.bytes.of_str(body), .Standard),
+    }
+}
+
+/// Reads one serialized request from stdin, dispatches it through the app, and writes the
+/// serialized response to stdout. Runs inside a worker child process with its own DB connections.
+pub fn handle_worker_request(settings: laravel.AppSettings, connection: str) -> () needs { laravel.Actions, laravel.Log, laravel.RateLimiter, std.sys.Stdio } fails { std.sys.IoError } {
+    let _ = connection
+    let input: std.bytes.Bytes = std.sys.Stdio.read_all_bytes(16_777_216)?
+    let text: Option<str> = try {
+        .Some(std.bytes.to_str(input.view_of())?)
+    } catch { std.Malformed { .. } => .None }
+    let response: WorkerResponseEnvelope = match text {
+        .None => worker_error_envelope(500, "Worker request was not valid UTF-8"),
+        .Some(raw) => {
+            let parsed: Option<WorkerRequestEnvelope> = try {
+                .Some(std.json.decode<WorkerRequestEnvelope>(raw)?)
+            } catch { std.json.Bad { .. } => .None }
+            match parsed {
+                .None => worker_error_envelope(500, "Worker request was not valid JSON"),
+                .Some(envelope) => {
+                    let WorkerRequestEnvelope { method, target, headers, body_b64, peer_addr } = envelope
+                    let parsed_method: laravel.Method = laravel.Method.parse(method) ?? .Get
+                    let req: laravel.Request = laravel.Request.new(parsed_method, target)
+                    for header in headers {
+                        req = req.with_header(header.name, header.value)
+                    }
+                    let body: Vec<u8> = try {
+                        std.enc.base64_decode_vec_with(std.bytes.of_str(body_b64), .Standard, .Strict)?
+                    } catch { std.Malformed { .. } => Vec.new<u8>() }
+                    let req: laravel.Request = req.with_body(move body)
+                    req.peer_addr = peer_addr
+                    let application: laravel.Application<()> = laravel.build_app_with(settings)
+                    let res: laravel.Response = application.dispatch(req, ())
+                    worker_response_from_laravel(res)
+                },
+            }
+        },
+    }
+    let encoded: str = std.json.encode(response)
+    std.sys.Stdio.write_out(std.bytes.of_str(encoded))?
+}
+
+priv fn worker_request_envelope(req: laravel.Request) -> WorkerRequestEnvelope {
+    let headers: Vec<WorkerHeader> = []
+    for (name, value) in laravel.Request.headers(req) {
+        headers.push(WorkerHeader { name: name.clone(), value: value.clone() })
+    }
+    let target: str = if req.query_string.len() > 0 {
+        "${req.path}?${req.query_string}"
+    } else {
+        req.path.clone()
+    }
+    let body: [u8] = laravel.Request.raw_body(req)
+    WorkerRequestEnvelope {
+        method: req.method.as_str(),
+        target,
+        headers,
+        body_b64: std.enc.base64_str(body, .Standard),
+        peer_addr: req.peer_addr.clone(),
+    }
+}
+
+priv fn run_worker_child(envelope: WorkerRequestEnvelope) -> Option<Vec<u8>> needs { std.sys.Process } {
+    let program: Option<str> = try {
+        .Some(std.sys.Process.self_path()?)
+    } catch { std.sys.IoError { .. } => .None }
+    let .Some(program) = program else { return .None }
+    let cmd: std.sys.Command = std.sys.command(program)
+    std.sys.arg(mut cmd, "--laravel-blood-worker-request")
+    let child: std.sys.PipeChild = std.sys.spawn_stdin(cmd) catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let payload: str = std.json.encode(envelope)
+    let written: Result<(), std.sys.IoError> = try {
+        child.write_all(std.bytes.of_str(payload))?;
+        .Ok(())
+    } catch { err => .Err(err) }
+    if written is .Err(_) {
+        child.abort()
+        return .None
+    }
+    child.close_stdin()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let read: Result<u64, std.sys.IoError> = try {
+            .Ok(child.read_some(mut out)?)
+        } catch { err => .Err(err) }
+        match read {
+            .Ok(0) => break,
+            .Ok(_) => (),
+            .Err(_) => {
+                child.abort()
+                return .None
+            },
+        }
+    }
+    let closed: Result<std.sys.Output, std.sys.IoError> = try {
+        .Ok(child.close()?)
+    } catch { err => .Err(err) }
+    match closed {
+        .Ok(_) => .Some(std.bytes.Bytes.into_vec(move out)),
+        .Err(_) => .None,
+    }
+}
+
+/// `http.WorkerHandler` layer that runs each request in an isolated child process, keeping
+/// blocking handler I/O (sleep, DB, SMTP, outbound HTTP) off the event-loop reactor.
+pub layer HttpWorker: http.WorkerHandler needs { std.sys.Process } {
+    fn handle(_meta: http.RequestMeta, mut raw: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        let req: laravel.Request = laravel.Request.from_http(raw)
+        let envelope: WorkerRequestEnvelope = worker_request_envelope(req)
+        let .Some(bytes) = run_worker_child(envelope) else {
+            return http.Outcome.Reply(http.Response.text(500, "Worker process failed"))
+        }
+        let encoded: Option<str> = try {
+            .Some(std.bytes.to_str(bytes.view_of())?)
+        } catch { std.Malformed { .. } => .None }
+        let .Some(encoded) = encoded else {
+            return http.Outcome.Reply(http.Response.text(500, "Worker response was not UTF-8"))
+        }
+        let parsed: Option<WorkerResponseEnvelope> = try {
+            .Some(std.json.decode<WorkerResponseEnvelope>(encoded)?)
+        } catch { std.json.Bad { .. } => .None }
+        let .Some(response) = parsed else {
+            return http.Outcome.Reply(http.Response.text(500, "Worker response was not valid JSON"))
+        }
+        let headers: Vec<(str, str)> = []
+        for header in response.headers {
+            headers.push((header.name.clone(), header.value.clone()))
+        }
+        let body: Vec<u8> = try {
+            std.enc.base64_decode_vec_with(std.bytes.of_str(response.body_b64), .Standard, .Strict)?
+        } catch { std.Malformed { .. } => Vec.new<u8>() }
+        let res: laravel.Response = laravel.Response { status: response.status, headers, body }
+        http.Outcome.Reply(res.to_http())
+    }
+}
+
+/// Binds `APP_HOST:APP_PORT`, runs the HTTP worker pool, and serves the app through
+/// `http.Exchange` so blocking handlers do not stall the reactor. `APP_PORT` defaults to 8080.
+pub fn serve_app(config: laravel.Config, settings: laravel.AppSettings, connection: str) -> () needs { http.App, http.WorkerHandler, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { laravel.ConfigError } {
     let port: u16 = config.u16("APP_PORT", 8080)
     let host: str = config.get("APP_HOST", "127.0.0.1").trim().clone()
     let addr: u32 = if host == "0.0.0.0" {
@@ -56,5 +253,40 @@ pub fn serve_app(config: laravel.Config, settings: laravel.AppSettings, connecti
     }
     let banner: str = "${settings.app_name} (${settings.app_env}) listening on http://${host}:${port} [db: $connection]"
     std.sys.Stdio.eprintln(banner)
-    http.serve_with(port, http.ServeOptions { addr }, { _ => .Continue })?
+    let workers: u64 = config.u64("HTTP_WORKERS", 0)
+    let pool: http.WorkerPool = http.WorkerPool.new(http.WorkerConfig { workers }) catch {
+        err => fail laravel.ConfigError { message: "could not start HTTP worker pool: $err" },
+    }
+    defer pool.release()
+    provide { http.SseHub.None } {
+        scope {
+            let pool_task: std.tasks.Task<(), std.tasks.NoError> = fork { pool.run() }
+            let served: bool = try {
+                provide {
+                    http.WorkerLane.FromPool(pool),
+                    http.Exchange.FromApp,
+                    http.Ticker.None,
+                    http.PipeLane.None,
+                } {
+                    http.serve_exchange(port, http.ServeOptions { addr })?
+                }
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+                http.RouteConflict.Duplicate { .. } => false,
+                http.RouteConflict.AmbiguousParam { .. } => false,
+                http.RouteConflict.AmbiguousAffix { .. } => false,
+                http.RouteConflict.DuplicateRouteId { .. } => false,
+                http.RouteConflict.InvalidPattern { .. } => false,
+                http.RouteConflict.BacktrackLimitExceeded { .. } => false,
+            }
+            pool.close()
+            if served {
+                std.tasks.Task.join_ok<()>(move pool_task)
+            } else {
+                std.tasks.Task.cancel(move pool_task)
+                fail laravel.ConfigError { message: "HTTP worker pool or server failed" }
+            }
+        }
+    }
 }
