@@ -15,7 +15,8 @@ pub struct RateLimitResult {
 
 /// Shared rate-limit counters. `hit` records one request for `key` in the current `window_ms`
 /// window and reports whether it is allowed. Ops cannot fail; `RateLimiter.Memory` is the
-/// in-process layer.
+/// in-process layer and `RateLimiter.Redis` shares counters across processes/instances. The Redis
+/// layer fails closed (denies with `Retry-After: 1`) when Redis is unreachable.
 pub service RateLimiter default RateLimiter.Memory {
     fn hit(key: str, limit: u64, window_ms: u64, now_ms: u64) -> RateLimitResult
     fn reset(key: str)
@@ -92,16 +93,20 @@ pub layer RateLimiter.Memory: RateLimiter {
 }
 
 /// Configuration for [[Middleware.Throttle]]. Clients are identified by `cookie` when set and
-/// present, otherwise by the first value of `header` (default `X-Forwarded-For`), otherwise by
-/// the literal `"anonymous"`. When `by_route` is enabled the identity is scoped to the route name
+/// present, otherwise by the trusted forwarded header when `header` is configured and the peer is
+/// in `trusted_proxies`, otherwise by the request peer address, otherwise by the literal
+/// `"anonymous"`. `header` is empty by default so spoofable headers are never trusted implicitly;
+/// for example set `header: "X-Forwarded-For"` together with the proxy IPs/CIDRs in
+/// `trusted_proxies`. When `by_route` is enabled the identity is scoped to the route name
 /// (falling back to the request path), so each route has its own quota.
 pub struct ThrottleConfig {
     pub limit: u64 = 60,
     pub window_ms: u64 = 60_000,
-    pub header: str = "X-Forwarded-For",
+    pub header: str = "",
     pub cookie: str = "",
     pub by_route: bool = true,
     pub message: str = "Too Many Requests",
+    pub trusted_proxies: Vec<str> = [],
 }
 
 /// Allows `limit` requests per 60-second window, scoped per route and client identity.
@@ -117,6 +122,127 @@ pub fn ThrottleConfig.per_second(limit: u64) -> ThrottleConfig {
 /// Allows `limit` requests per `window_ms` milliseconds.
 pub fn ThrottleConfig.in_window(limit: u64, window_ms: u64) -> ThrottleConfig {
     ThrottleConfig { limit, window_ms }
+}
+
+/// Sets the proxy header (for example `X-Forwarded-For`) consulted only for trusted peers.
+pub fn ThrottleConfig.with_header(move c: ThrottleConfig, header: str) -> ThrottleConfig {
+    c.header = header.clone()
+    c
+}
+
+/// Sets the proxy IP/CIDR allowlist whose forwarded headers are trusted.
+pub fn ThrottleConfig.with_trusted_proxies(move c: ThrottleConfig, proxies: Vec<str>) -> ThrottleConfig {
+    c.trusted_proxies = proxies.clone()
+    c
+}
+
+priv fn parse_ipv4_bits(text: str) -> Option<u64> {
+    let trimmed: str = text.trim().clone()
+    let parsed: Option<std.sys.Ipv4Addr> = try {
+        .Some(std.sys.Ipv4Addr.parse(trimmed)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match parsed {
+        .Some(ip) => .Some(ip.bits().to_u64()),
+        .None => .None,
+    }
+}
+
+priv fn canonical_ip(text: str) -> Option<str> {
+    let trimmed: str = text.trim().clone()
+    if trimmed.len() == 0 { return .None }
+    let v4: Option<std.sys.Ipv4Addr> = try {
+        .Some(std.sys.Ipv4Addr.parse(trimmed)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    if v4 is .Some(ip) { return .Some(ip.text()) }
+    let v6: Option<std.sys.Ipv6Addr> = try {
+        .Some(std.sys.Ipv6Addr.parse(trimmed)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match v6 {
+        .Some(ip) => .Some(ip.text()),
+        .None => .None,
+    }
+}
+
+priv fn is_loopback_ip(ip: str) -> bool {
+    if parse_ipv4_bits(ip) is .Some(bits) {
+        return ((bits >> 24) & 0xff) == 127
+    }
+    match canonical_ip(ip) {
+        .Some(text) => text == "::1",
+        .None => false,
+    }
+}
+
+priv fn ipv4_in_cidr(peer: str, rule: str) -> bool {
+    let slash: u64 = rule.find("/") ?? rule.len()
+    if slash >= rule.len() { return false }
+    let base_text: str = rule[..slash].trim().clone()
+    let prefix_text: str = rule[slash + 1..].trim().clone()
+    let prefix: u64 = std.num.parse_u64(prefix_text) catch {
+        std.Malformed { .. } => return false,
+        std.Overflow { .. } => return false,
+    }
+    if prefix > 32 { return false }
+    let .Some(base_bits) = parse_ipv4_bits(base_text) else { return false }
+    let .Some(peer_bits) = parse_ipv4_bits(peer) else { return false }
+    let mask: u64 = if prefix == 0 { 0u64 } else { (0xffffffffu64 << (32 - prefix)) & 0xffffffffu64 }
+    (peer_bits & mask) == (base_bits & mask)
+}
+
+/// Whether `peer` matches one of `trusted_proxies` (exact IPv4/IPv6, IPv4 CIDR, `loopback`, or
+/// explicit `"*"`). Empty peer addresses are never trusted.
+pub fn is_trusted_proxy(peer: str, trusted_proxies: Vec<str>) -> bool {
+    let peer_ip: str = match canonical_ip(peer) {
+        .Some(ip) => ip,
+        .None => return false,
+    }
+    for entry in trusted_proxies {
+        let rule: str = entry.trim().clone()
+        if rule.len() == 0 { continue }
+        if rule == "*" { return true }
+        if rule == "loopback" || rule == "localhost" {
+            if is_loopback_ip(peer_ip) { return true }
+            continue
+        }
+        if rule.contains("/") {
+            if ipv4_in_cidr(peer_ip, rule) { return true }
+            continue
+        }
+        if canonical_ip(rule) is .Some(rule_ip) {
+            if rule_ip == peer_ip { return true }
+        }
+    }
+    false
+}
+
+/// Resolves the client IP from a proxy header value and `peer`. For `X-Forwarded-For`, walks the
+/// comma-separated chain from right to left, skipping trusted proxies, so client-supplied leading
+/// entries cannot spoof the identity. Returns empty when the header has no valid client IP.
+pub fn forwarded_client_ip(raw: str, peer: str, trusted_proxies: Vec<str>) -> str {
+    let peer_ip: str = match canonical_ip(peer) {
+        .Some(ip) => ip,
+        .None => return "",
+    }
+    let chain: Vec<str> = []
+    for part in raw.split(",") {
+        if canonical_ip(part.trim()) is .Some(ip) {
+            chain.push(ip)
+        }
+    }
+    let current: str = peer_ip
+    let index: u64 = chain.len()
+    while index > 0 && is_trusted_proxy(current, trusted_proxies) {
+        index -= 1
+        let .Some(next) = chain.get_view(index) else { break }
+        current = next.to_owned()
+    }
+    current
 }
 
 /// Derives the limiter key for `req` under `cfg`.
@@ -143,16 +269,28 @@ priv fn client_identity(req: Request, cfg: ThrottleConfig) -> str {
             }
         }
     }
-    if cfg.header.len() > 0 {
+    let peer: str = req.peer_addr.trim().clone()
+    if cfg.header.len() > 0 && peer.len() > 0 && is_trusted_proxy(peer, cfg.trusted_proxies) {
         if req.header(cfg.header) is .Some(raw) {
-            let comma: u64 = raw.find(",") ?? raw.len()
-            let trimmed: str = raw[..comma].trim().clone()
-            if trimmed.len() > 0 {
+            let forwarded: str = if cfg.header.eq_ignore_ascii_case("X-Forwarded-For") {
+                forwarded_client_ip(raw, peer, cfg.trusted_proxies)
+            } else {
+                let comma: u64 = raw.find(",") ?? raw.len()
+                let first: str = raw[..comma].trim().clone()
+                canonical_ip(first) ?? ""
+            }
+            if forwarded.len() > 0 {
                 let out: str = "client:"
-                out.push(trimmed)
+                out.push(forwarded)
                 return out
             }
         }
+    }
+    if peer.len() > 0 {
+        let ip: str = canonical_ip(peer) ?? peer.clone()
+        let out: str = "client:"
+        out.push(ip)
+        return out
     }
     "anonymous"
 }

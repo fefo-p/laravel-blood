@@ -27,7 +27,7 @@ Banderas opcionales útiles:
 ./laravel-blood -v               # print installer/framework version (same as --version)
 ./laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
 ./laravel-blood --update         # from an app root: update all app files to the latest version
-./laravel-blood --update 0.31.2  # from an app root: update to a specific version
+./laravel-blood --update 0.31.3  # from an app root: update to a specific version
 ```
 
 `-k`/`--generate-key` genera 32 bytes aleatorios codificados como `APP_KEY=base64:...`. En una instalación nueva, la clave de marcador de `.env.example` se reemplaza automáticamente. Si el `.env` de una aplicación existente ya tiene una `APP_KEY` real, ejecutar `laravel-blood -k <existing-app-dir>` muestra una advertencia con el valor actual y pregunta si se debe reemplazar (`[y/N]`); responde `y` o `yes` para reemplazarla; de lo contrario, conserva el valor existente y no reescribe los archivos fuente.

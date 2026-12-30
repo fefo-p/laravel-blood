@@ -4,7 +4,7 @@ Este capítulo cubre los módulos añadidos más allá del ciclo de petición b�
 
 ## Límite de peticiones
 
-`RateLimiter` es un servicio con una capa en memoria, `RateLimiter.Memory`:
+`RateLimiter` es un servicio con una capa en memoria, `RateLimiter.Memory`, y una capa compartida en Redis, `RateLimiter.Redis`:
 
 ```blood
 provide { RateLimiter.Memory } {
@@ -13,19 +13,36 @@ provide { RateLimiter.Memory } {
     RateLimiter.reset("api:1.2.3.4")
     RateLimiter.clear()
 }
+
+provide {
+    std.sys.Host,
+    crypto.Unaudited,
+    tls.Unaudited,
+    RateLimiter.Redis(RedisConfig.from_config(config)),
+} {
+    // Los contadores se comparten entre procesos/instancias; si Redis falla se deniega (429).
+    let shared: RateLimitResult = RateLimiter.hit("api:1.2.3.4", 60, 60_000, 10_000)
+}
 ```
+
+Los contadores de `RateLimiter.Memory` son por proceso y se reinician tras un reinicio. Para varias instancias establece `RATE_LIMITER=redis` en `.env` (el starter conecta `RateLimiter.Redis` cuando se selecciona) o aplica límites en el borde (por ejemplo `limit_req` de Nginx). `RateLimiter.Redis` usa un script Lua atómico de ventana fija y falla cerrado si Redis no está disponible.
 
 Adjunta el middleware a rutas con `Middleware.Throttle`:
 
 ```blood
-app.with(Middleware.Throttle(ThrottleConfig.per_minute(30)), |mut r: Router<()>| {
+let cfg: ThrottleConfig = ThrottleConfig.per_minute(30)
+// o: ThrottleConfig { limit: 10, window_ms: 1_000, cookie: "laravel_session" }
+// tras un proxy local de confianza: ThrottleConfig.per_minute(30)
+//     .with_header("X-Forwarded-For")
+//     .with_trusted_proxies(settings.trusted_proxies)  // APP_TRUSTED_PROXIES
+app.with(Middleware.Throttle(cfg), |mut r: Router<()>| {
     r.post("/login", login_handler)
 })
 ```
 
-La clave usa la cookie configurada (`cookie`), si no la primera cabecera de `header` (por defecto `X-Forwarded-For`), si no `"anonymous"`. Con `by_route` (por defecto) también incluye el nombre de la ruta o la ruta, de modo que cada ruta tiene su propia cuota. Al exceder la cuota responde `429 Too Many Requests` con `Retry-After`, `X-RateLimit-Limit` y `X-RateLimit-Remaining: 0`.
+La clave usa la cookie configurada (`cookie`) si está presente; si no, la cabecera reenviada de confianza cuando `header` está configurada y el peer de la petición está en `trusted_proxies`; si no, la dirección del peer (`Request.with_peer_addr` / `Request.from_http_with_peer`); si no, `"anonymous"`. `header` está vacía por defecto y las cabeceras falsificables como `X-Forwarded-For` se ignoran salvo que el peer sea de confianza; las cadenas `X-Forwarded-For` se recorren de derecha a izquierda para que las entradas iniciales añadidas por el cliente no reinicien la cuota. `trusted_proxies` acepta IPv4/IPv6 exactas, CIDR IPv4, `loopback` o `"*"` explícito. Las peticiones sintéticas o de transportes que no exponen el peer nunca son de confianza y se agrupan como `"anonymous"` salvo que se configure cookie. Con `by_route` (por defecto) también incluye el nombre de la ruta o la ruta, de modo que cada ruta tiene su propia cuota. Al exceder la cuota responde `429 Too Many Requests` con `Retry-After`, `X-RateLimit-Limit` y `X-RateLimit-Remaining: 0`.
 
-`Application.handle` y `Application.dispatch` requieren el servicio `RateLimiter`; la app inicial provee `laravel.RateLimiter.Memory` en `public/index.blood` y en sus pruebas.
+`Application.handle` y `Application.dispatch` requieren el servicio `RateLimiter`; la app inicial provee `laravel.RateLimiter.Memory` por defecto (o `laravel.RateLimiter.Redis` con `RATE_LIMITER=redis`) en `public/index.blood` y `laravel.RateLimiter.Memory` en sus pruebas.
 
 ## URLs temporales firmadas
 

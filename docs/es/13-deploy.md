@@ -46,6 +46,7 @@ DB_DATABASE=/var/lib/myapp/database.db
 - `APP_ENV=production` deshabilita la salida de depuración y las rutas `/docs`, y el arranque rechaza un `APP_KEY` ausente, de marcador de posición, corto o trivialmente débil.
 - Genera una clave nueva de al menos 32 bytes aleatorios con `openssl rand -base64 32` (opcionalmente con el prefijo `base64:`) o `laravel-blood -k .` desde la raíz de la app, y almacénala solo en el servidor.
 - Establece `SESSION_SECURE=true` siempre que los usuarios accedan a la app por HTTPS, incluido cuando TLS termine en Nginx/Apache.
+- El límite de peticiones usa por defecto `RateLimiter.Memory` por proceso; para varias instancias establece `RATE_LIMITER=redis` (o provee `RateLimiter.Redis`) o aplica límites en el borde (por ejemplo `limit_req` de Nginx). Confía solo en las IPs de tu proxy en `APP_TRUSTED_PROXIES` y solo habilita cabeceras reenviadas en `ThrottleConfig` cuando el peer sea de confianza; `X-Forwarded-For` se ignora por defecto.
 - Deja `CORS_ALLOWED_ORIGINS` vacío para denegar todas las llamadas de API de origen cruzado, o enumera los orígenes exactos del navegador autorizados a llamar a `/api/*`.
 - Para `mysql` o `pgsql`, establece `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME` y `DB_PASSWORD`; mantén los listeners de la base de datos privados y termina TLS en un proxy de confianza.
 

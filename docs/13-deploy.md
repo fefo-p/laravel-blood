@@ -46,6 +46,7 @@ DB_DATABASE=/var/lib/myapp/database.db
 - `APP_ENV=production` disables debug output and the `/docs` routes, and boot refuses a missing, placeholder, short, or trivially weak `APP_KEY`.
 - Generate a fresh key of at least 32 random bytes with `openssl rand -base64 32` (optionally prefix the output with `base64:`) or `laravel-blood -k .` from the app root, and store it only on the server.
 - Set `SESSION_SECURE=true` whenever users reach the app over HTTPS, including when TLS terminates at Nginx/Apache.
+- Rate limiting defaults to per-process `RateLimiter.Memory`; for multi-instance deployments set `RATE_LIMITER=redis` (or provide `RateLimiter.Redis`) or enforce limits at the edge (for example Nginx `limit_req`). Trust only your proxy IPs in `APP_TRUSTED_PROXIES` and only enable forwarded headers for `ThrottleConfig` when the peer is trusted; `X-Forwarded-For` is ignored by default.
 - Leave `CORS_ALLOWED_ORIGINS` empty to deny all cross-origin API calls, or list exact browser origins allowed to call `/api/*`.
 - For `mysql` or `pgsql`, set `DB_CONNECTION`, `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, and `DB_PASSWORD`; keep database listeners private and terminate TLS at a trusted proxy.
 

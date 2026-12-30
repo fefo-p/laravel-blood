@@ -533,6 +533,120 @@ pub layer CacheStore.Redis(config: RedisConfig): CacheStore needs {
     }
 }
 
+priv const RATE_LIMIT_KEY_PREFIX: str = "laravel:ratelimit:"
+
+priv const RATE_LIMIT_LUA: str = "local cur=redis.call('GET',KEYS[1]); local now=tonumber(ARGV[1]); local win=tonumber(ARGV[2]); local lim=tonumber(ARGV[3]); local st=now; local n=0; if cur then local p=string.find(cur,':',1,true); if p then local s=tonumber(string.sub(cur,1,p-1)); local c=tonumber(string.sub(cur,p+1)); if s and c and now>=s and now-s<win then st=s; n=c end end end; local endt=st+win; if n>=lim then local w=0; if endt>now then w=endt-now end; return {0,w,n} end; n=n+1; local ttl=endt-now; if ttl<1 then ttl=1 end; redis.call('SET',KEYS[1],tostring(st)..':'..tostring(n),'PX',ttl); return {1,0,n}"
+
+priv fn redis_quiet(config: RedisConfig, args: Vec<str>) needs {
+    std.sys.Net,
+    std.sys.Dns,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.TlsRoots,
+    tls.Tls,
+} {
+    let outcome: Result<RedisReply, RedisError> = try {
+        .Ok(Redis.command(config, args)?)
+    } catch { err => .Err(err) }
+    let _ = outcome
+}
+
+priv fn redis_rate_reply(reply: RedisReply) -> Option<(u64, u64, u64)> {
+    match reply {
+        .Array(items) => {
+            let values: Vec<u64> = []
+            for item in items {
+                match item {
+                    .Integer(n) => {
+                        if n < 0 { return .None }
+                        values.push(n.to_u64())
+                    },
+                    _ => return .None,
+                }
+            }
+            if values.len() < 3 { return .None }
+            .Some((values[0], values[1], values[2]))
+        },
+        _ => .None,
+    }
+}
+
+/// Shared fixed-window rate limiter backed by Redis via an atomic Lua script. Counters survive
+/// process restarts and are shared across instances using the same Redis database. On Redis
+/// errors requests fail closed (`allowed: false`, `Retry-After: 1`).
+pub layer RateLimiter.Redis(config: RedisConfig): RateLimiter needs {
+    std.sys.Net,
+    std.sys.Dns,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.TlsRoots,
+    tls.Tls,
+} {
+    fn hit(key: str, limit: u64, window_ms: u64, now_ms: u64) -> RateLimitResult {
+        if limit == 0 {
+            return RateLimitResult { allowed: false, limit, remaining: 0, retry_after_secs: 0 }
+        }
+        if window_ms == 0 {
+            return RateLimitResult { allowed: true, limit, remaining: limit - 1, retry_after_secs: 0 }
+        }
+        let full_key: str = "$RATE_LIMIT_KEY_PREFIX$key"
+        let now_text: str = ""
+        now_text.push_u64(now_ms)
+        let window_text: str = ""
+        window_text.push_u64(window_ms)
+        let limit_text: str = ""
+        limit_text.push_u64(limit)
+        let outcome: Result<RedisReply, RedisError> = try {
+            .Ok(Redis.command(config, [
+                "EVAL",
+                RATE_LIMIT_LUA,
+                "1",
+                full_key,
+                now_text,
+                window_text,
+                limit_text,
+            ])?)
+        } catch { err => .Err(err) }
+        let reply: RedisReply = match outcome {
+            .Ok(value) => value,
+            .Err(_) => return RateLimitResult { allowed: false, limit, remaining: 0, retry_after_secs: 1 },
+        }
+        let .Some((allowed, wait_ms, used)) = redis_rate_reply(reply) else {
+            return RateLimitResult { allowed: false, limit, remaining: 0, retry_after_secs: 1 }
+        }
+        if allowed == 0 {
+            let retry_secs: u64 = (wait_ms + 999) / 1000
+            return RateLimitResult { allowed: false, limit, remaining: 0, retry_after_secs: retry_secs }
+        }
+        let remaining: u64 = if used >= limit { 0 } else { limit - used }
+        RateLimitResult { allowed: true, limit, remaining, retry_after_secs: 0 }
+    }
+
+    fn reset(key: str) {
+        let full_key: str = "$RATE_LIMIT_KEY_PREFIX$key"
+        redis_quiet(config, ["DEL", full_key])
+    }
+
+    fn clear() {
+        let outcome: Result<RedisReply, RedisError> = try {
+            .Ok(Redis.command(config, ["KEYS", "${RATE_LIMIT_KEY_PREFIX}*"])?)
+        } catch { err => .Err(err) }
+        let reply: RedisReply = match outcome {
+            .Ok(value) => value,
+            .Err(_) => return,
+        }
+        if reply is .Array(items) {
+            for item in items {
+                if item is .Bulk(.Some(key)) {
+                    redis_quiet(config, ["DEL", key.clone()])
+                }
+            }
+        }
+    }
+}
+
 @derive(Eq, Show)
 priv struct RedisSessionConfig {
     priv cookie_name: str = "laravel_session",

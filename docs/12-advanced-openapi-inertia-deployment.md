@@ -103,7 +103,7 @@ Checklist before sharing/hosting:
 8. Keep `/docs` disabled in production: the starter registers it only in `local`/`testing`, `DocsController` returns `404` elsewhere, and `markdown` rejects unsafe link schemes.
 9. SQLite files and sidecars are created `0600` by `harden_sqlite_database`; keep database directories owner-only as well. Session payloads are stored as plaintext JSON, so do not store secrets in session values.
 10. Back up the database file or server; reset local demo/development data with `rm -f database.db*`.
-11. Keep `package.lock` committed and run `blood pkg lock` after manifest changes (including adding vendor packages). Expired sessions are reclaimed lazily by `Sessions.gc` in the starter's boot and `start_session` paths; attach `Middleware.Throttle` (Chapter 14) or edge rate limiting if the app is exposed to untrusted traffic.
+11. Keep `package.lock` committed and run `blood pkg lock` after manifest changes (including adding vendor packages). Expired sessions are reclaimed lazily by `Sessions.gc` in the starter's boot and `start_session` paths; attach `Middleware.Throttle` (Chapter 14) or edge rate limiting if the app is exposed to untrusted traffic. Throttle keys use the request peer address by default and ignore spoofable headers; only enable `X-Forwarded-For` with `with_header` + `with_trusted_proxies` (or `APP_TRUSTED_PROXIES`) behind a trusted proxy. Use `RATE_LIMITER=redis` / `RateLimiter.Redis` or edge `limit_req` for multi-instance deployments.
 12. Put Nginx or Apache in front for TLS and proxy all traffic to `APP_HOST:APP_PORT` on loopback, or follow the direct binary setup in [Chapter 13](13-deploy.md).
 
 ## Limitations and current gaps

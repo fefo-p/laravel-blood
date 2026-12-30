@@ -15,6 +15,7 @@ pub struct AppSettings {
     pub session_lifetime_ms: u64 = 86_400_000,
     pub session_secure: bool = false,
     pub cors_allowed_origins: Vec<str> = [],
+    pub trusted_proxies: Vec<str> = [],
 }
 
 /// Fallback settings used when no configuration is supplied (tests, tools).
@@ -171,11 +172,12 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
         session_lifetime_ms: lifetime_ms,
         session_secure: cfg.bool("SESSION_SECURE", false),
         cors_allowed_origins: parse_cors_origins(cfg.get("CORS_ALLOWED_ORIGINS", "")),
+        trusted_proxies: parse_cors_origins(cfg.get("APP_TRUSTED_PROXIES", "")),
     }
 }
 
 /// Every configuration key the application reads; listed keys can be overridden by real process env vars.
-pub fn config_keys() -> [str; 59] {
+pub fn config_keys() -> [str; 61] {
     [
         "APP_NAME",
         "APP_ENV",
@@ -187,6 +189,8 @@ pub fn config_keys() -> [str; 59] {
         "SESSION_LIFETIME",
         "SESSION_SECURE",
         "CORS_ALLOWED_ORIGINS",
+        "APP_TRUSTED_PROXIES",
+        "RATE_LIMITER",
         "DB_CONNECTION",
         "DB_DATABASE",
         "DB_HOST",

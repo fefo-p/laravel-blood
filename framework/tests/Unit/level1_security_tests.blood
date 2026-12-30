@@ -64,14 +64,54 @@ test "rate limiter counts fixed windows, denies excess, and resets" {
 
 test "throttle keys scope by route and client identity" {
     let cfg: ThrottleConfig = ThrottleConfig.per_minute(5)
-    let req: Request = Request.new(.Get, "/orders").with_header("X-Forwarded-For", " 203.0.113.7 , 10.0.0.1")
-    req.route_name = "orders.index"
-    assert throttle_key(req, cfg) == "orders.index|client:203.0.113.7"
-    let other_route: Request = Request.new(.Get, "/users").with_header("X-Forwarded-For", "203.0.113.7")
+    let spoofed: Request = Request.new(.Get, "/orders").with_header("X-Forwarded-For", " 203.0.113.7 , 10.0.0.1")
+    spoofed.route_name = "orders.index"
+    assert throttle_key(spoofed, cfg) == "orders.index|anonymous"
+    let rotated_spoof: Request = Request.new(.Get, "/orders").with_header("X-Forwarded-For", "198.51.100.9")
+    rotated_spoof.route_name = "orders.index"
+    assert throttle_key(rotated_spoof, cfg) == "orders.index|anonymous"
+
+    let peer_req: Request = Request.new(.Get, "/orders")
+        .with_peer_addr("198.51.100.1")
+        .with_header("X-Forwarded-For", "203.0.113.7")
+    peer_req.route_name = "orders.index"
+    assert throttle_key(peer_req, cfg) == "orders.index|client:198.51.100.1"
+    let peer_other_header: Request = Request.new(.Get, "/orders")
+        .with_peer_addr("198.51.100.1")
+        .with_header("X-Forwarded-For", "203.0.113.8")
+    peer_other_header.route_name = "orders.index"
+    assert throttle_key(peer_other_header, cfg) == "orders.index|client:198.51.100.1"
+
+    let proxy_cfg: ThrottleConfig = ThrottleConfig {
+        limit: 5,
+        window_ms: 60_000,
+        header: "X-Forwarded-For",
+        trusted_proxies: ["127.0.0.1", "10.0.0.0/8"],
+    }
+    let proxied: Request = Request.new(.Get, "/orders")
+        .with_peer_addr("127.0.0.1")
+        .with_header("X-Forwarded-For", "203.0.113.7, 198.51.100.2, 10.0.0.5")
+    proxied.route_name = "orders.index"
+    assert throttle_key(proxied, proxy_cfg) == "orders.index|client:198.51.100.2"
+    let spoofed_chain: Request = Request.new(.Get, "/orders")
+        .with_peer_addr("127.0.0.1")
+        .with_header("X-Forwarded-For", "203.0.113.99, 198.51.100.2")
+    spoofed_chain.route_name = "orders.index"
+    assert throttle_key(spoofed_chain, proxy_cfg) == "orders.index|client:198.51.100.2"
+    let untrusted_peer: Request = Request.new(.Get, "/orders")
+        .with_peer_addr("198.51.100.3")
+        .with_header("X-Forwarded-For", "203.0.113.7")
+    untrusted_peer.route_name = "orders.index"
+    assert throttle_key(untrusted_peer, proxy_cfg) == "orders.index|client:198.51.100.3"
+    assert is_trusted_proxy("10.1.2.3", ["10.0.0.0/8"])
+    assert !is_trusted_proxy("", ["127.0.0.1", "*"])
+    assert is_trusted_proxy("::1", ["loopback"])
+
+    let other_route: Request = Request.new(.Get, "/users").with_peer_addr("198.51.100.1")
     other_route.route_name = "users.index"
-    assert throttle_key(other_route, cfg) == "users.index|client:203.0.113.7"
+    assert throttle_key(other_route, cfg) == "users.index|client:198.51.100.1"
     let unscoped: ThrottleConfig = ThrottleConfig { limit: 5, window_ms: 60_000, by_route: false }
-    assert throttle_key(req, unscoped) == "client:203.0.113.7"
+    assert throttle_key(peer_req, unscoped) == "client:198.51.100.1"
     let cookie_cfg: ThrottleConfig = ThrottleConfig { cookie: "laravel_session" }
     let with_cookie: Request = Request.new(.Get, "/orders").with_cookie("laravel_session", "abc")
     assert throttle_key(with_cookie, cookie_cfg) == "/orders|cookie:abc"
@@ -86,25 +126,43 @@ test "throttle middleware allows within limit and returns 429 with headers after
         let app: Application<()> = Application.new()
         app.with(Middleware.Throttle(ThrottleConfig { limit: 2, window_ms: 60_000, by_route: true }), |mut r: Router<()>| {
             r.get("/limited", lvl_echo)
+            r.get("/spoof", lvl_echo)
         })
-        let first: Response = app.handle(Request.get("/limited").with_header("X-Forwarded-For", "198.51.100.1"), ())
+        let first: Response = app.handle(Request.get("/limited")
+            .with_peer_addr("198.51.100.1")
+            .with_header("X-Forwarded-For", "1.2.3.4"), ())
         assert first.status == 200
-        let second: Response = app.handle(Request.get("/limited").with_header("X-Forwarded-For", "198.51.100.1"), ())
+        let second: Response = app.handle(Request.get("/limited")
+            .with_peer_addr("198.51.100.1")
+            .with_header("X-Forwarded-For", "5.6.7.8"), ())
         assert second.status == 200
-        let third: Response = app.handle(Request.get("/limited").with_header("X-Forwarded-For", "198.51.100.1"), ())
+        let third: Response = app.handle(Request.get("/limited")
+            .with_peer_addr("198.51.100.1")
+            .with_header("X-Forwarded-For", "9.9.9.9"), ())
         assert third.status == 429
         assert third.header("Retry-After") is .Some(_)
         assert third.header("X-RateLimit-Limit") == .Some("2")
         assert third.header("X-RateLimit-Remaining") == .Some("0")
         assert third.text_body() == .Some("Too Many Requests\n")
-        let other_ip: Response = app.handle(Request.get("/limited").with_header("X-Forwarded-For", "198.51.100.2"), ())
+        let other_ip: Response = app.handle(Request.get("/limited")
+            .with_peer_addr("198.51.100.2")
+            .with_header("X-Forwarded-For", "1.2.3.4"), ())
         assert other_ip.status == 200
         let json_req: Request = Request.get("/limited")
-            .with_header("X-Forwarded-For", "198.51.100.1")
+            .with_peer_addr("198.51.100.1")
             .with_header("Accept", "application/json")
         let json_res: Response = app.handle(json_req, ())
         assert json_res.status == 429
         let envelope: ErrorEnvelope = json_res.json_body<ErrorEnvelope>()?
         assert envelope.status == 429 && envelope.error == "Too Many Requests"
+
+        let spoof1: Response = app.handle(Request.get("/spoof").with_header("X-Forwarded-For", "1.2.3.4"), ())
+        assert spoof1.status == 200
+        let spoof2: Response = app.handle(Request.get("/spoof").with_header("X-Forwarded-For", "5.6.7.8"), ())
+        assert spoof2.status == 200
+        let spoof3: Response = app.handle(Request.get("/spoof").with_header("X-Forwarded-For", "9.9.9.9"), ())
+        assert spoof3.status == 429
+        let spoof4: Response = app.handle(Request.get("/spoof").with_header("X-Forwarded-For", "203.0.113.50"), ())
+        assert spoof4.status == 429
     }
 }

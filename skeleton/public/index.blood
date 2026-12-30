@@ -22,17 +22,32 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
                 password: db_password(config),
                 database: db_database(config, connection),
             }
-            provide {
-                laravel.Mysql(mysql_config),
-                laravel.Sessions.Database,
-                laravel.CacheStore.Database,
-                laravel.Log.File("storage/logs/laravel.log"),
-                laravel.Mail.Log,
-                laravel.RateLimiter.Memory,
-                app.AppActions(settings.clone()),
-                app.Http(settings.clone()),
-            } {
-                app.serve_app(config, settings, connection)?
+            if config.get("RATE_LIMITER", "memory").trim().lower() == "redis" {
+                provide {
+                    laravel.Mysql(mysql_config),
+                    laravel.Sessions.Database,
+                    laravel.CacheStore.Database,
+                    laravel.Log.File("storage/logs/laravel.log"),
+                    laravel.Mail.Log,
+                    laravel.RateLimiter.Redis(laravel.RedisConfig.from_config(config)),
+                    app.AppActions(settings.clone()),
+                    app.Http(settings.clone()),
+                } {
+                    app.serve_app(config, settings, connection)?
+                }
+            } else {
+                provide {
+                    laravel.Mysql(mysql_config),
+                    laravel.Sessions.Database,
+                    laravel.CacheStore.Database,
+                    laravel.Log.File("storage/logs/laravel.log"),
+                    laravel.Mail.Log,
+                    laravel.RateLimiter.Memory,
+                    app.AppActions(settings.clone()),
+                    app.Http(settings.clone()),
+                } {
+                    app.serve_app(config, settings, connection)?
+                }
             }
         } else if connection == "pgsql" || connection == "postgres" {
             let pg_config: pg.Config = pg.Config {
@@ -44,32 +59,62 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
             }
             let pool: sql.pg.Pool = sql.pg.Pool.open(sql.pg.PoolConfig.from_pg(pg_config))?
             defer sql.pg.Pool.close(pool)
-            provide {
-                sql.pg.Pooled(pool),
-                laravel.Sessions.Database,
-                laravel.CacheStore.Database,
-                laravel.Log.File("storage/logs/laravel.log"),
-                laravel.Mail.Log,
-                laravel.RateLimiter.Memory,
-                app.AppActions(settings.clone()),
-                app.Http(settings.clone()),
-            } {
-                app.serve_app(config, settings, "pgsql")?
+            if config.get("RATE_LIMITER", "memory").trim().lower() == "redis" {
+                provide {
+                    sql.pg.Pooled(pool),
+                    laravel.Sessions.Database,
+                    laravel.CacheStore.Database,
+                    laravel.Log.File("storage/logs/laravel.log"),
+                    laravel.Mail.Log,
+                    laravel.RateLimiter.Redis(laravel.RedisConfig.from_config(config)),
+                    app.AppActions(settings.clone()),
+                    app.Http(settings.clone()),
+                } {
+                    app.serve_app(config, settings, "pgsql")?
+                }
+            } else {
+                provide {
+                    sql.pg.Pooled(pool),
+                    laravel.Sessions.Database,
+                    laravel.CacheStore.Database,
+                    laravel.Log.File("storage/logs/laravel.log"),
+                    laravel.Mail.Log,
+                    laravel.RateLimiter.Memory,
+                    app.AppActions(settings.clone()),
+                    app.Http(settings.clone()),
+                } {
+                    app.serve_app(config, settings, "pgsql")?
+                }
             }
         } else if connection == "sqlite" {
             let db_path: str = db_database(config, connection)
             harden_sqlite_database(db_path)?
-            provide {
-                sql.sqlite.Open(db_path, .{}),
-                laravel.Sessions.Database,
-                laravel.CacheStore.Database,
-                laravel.Log.File("storage/logs/laravel.log"),
-                laravel.Mail.Log,
-                laravel.RateLimiter.Memory,
-                app.AppActions(settings.clone()),
-                app.Http(settings.clone()),
-            } {
-                app.serve_app(config, settings, connection)?
+            if config.get("RATE_LIMITER", "memory").trim().lower() == "redis" {
+                provide {
+                    sql.sqlite.Open(db_path, .{}),
+                    laravel.Sessions.Database,
+                    laravel.CacheStore.Database,
+                    laravel.Log.File("storage/logs/laravel.log"),
+                    laravel.Mail.Log,
+                    laravel.RateLimiter.Redis(laravel.RedisConfig.from_config(config)),
+                    app.AppActions(settings.clone()),
+                    app.Http(settings.clone()),
+                } {
+                    app.serve_app(config, settings, connection)?
+                }
+            } else {
+                provide {
+                    sql.sqlite.Open(db_path, .{}),
+                    laravel.Sessions.Database,
+                    laravel.CacheStore.Database,
+                    laravel.Log.File("storage/logs/laravel.log"),
+                    laravel.Mail.Log,
+                    laravel.RateLimiter.Memory,
+                    app.AppActions(settings.clone()),
+                    app.Http(settings.clone()),
+                } {
+                    app.serve_app(config, settings, connection)?
+                }
             }
         } else {
             let message: str = "Unsupported DB_CONNECTION `$connection`; use sqlite, mysql, or pgsql"

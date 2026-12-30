@@ -400,6 +400,8 @@ pub struct Request {
     pub params: Map<str, str>,
     pub route_name: str = "",
     pub request_id: str = "",
+    /// Peer IP address when known; empty for synthetic requests or transports that do not expose it.
+    pub peer_addr: str = "",
 }
 
 /// Builds a request from a method and target (`"/posts?page=2"`). The path is normalized to a
@@ -418,7 +420,19 @@ pub fn Request.new(method: Method, target: str) -> Request {
         params: Map.new<str, str>(),
         route_name: "",
         request_id: "",
+        peer_addr: "",
     }
+}
+
+/// Sets the peer IP address recorded on `r` (for example from a custom TCP server or test).
+pub fn Request.with_peer_addr(move r: Request, peer_addr: str) -> Request {
+    r.peer_addr = peer_addr.trim().clone()
+    r
+}
+
+/// Peer IP address recorded on `r`, or the empty string when unknown.
+pub fn Request.peer_addr(r: Request) -> str {
+    r.peer_addr.clone()
 }
 
 /// Convenience constructor for a `GET` request.
@@ -880,7 +894,15 @@ pub fn Request.from_http(raw: http.Request) -> Request {
         params: Map.new<str, str>(),
         route_name: "",
         request_id: "",
+        peer_addr: "",
     }
+}
+
+/// Builds a request from a `pkg/http` request and records the transport peer IP.
+pub fn Request.from_http_with_peer(raw: http.Request, peer_addr: str) -> Request {
+    let req: Request = Request.from_http(raw)
+    req.peer_addr = peer_addr.trim().clone()
+    req
 }
 
 priv fn split_target(target: str) -> (str, str) {

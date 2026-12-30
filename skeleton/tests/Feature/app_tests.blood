@@ -45,6 +45,11 @@ test "home, health, API health, and compiled CSS respond" {
             ("CORS_ALLOWED_ORIGINS", "https://spa.test,https://admin.test"),
         ])
         assert AppSettings.from_config(cors_config).cors_allowed_origins.len() == 2
+        let proxy_config: Config = Config.from_pairs([
+            ("APP_TRUSTED_PROXIES", " 127.0.0.1, ::1, 10.0.0.0/8 "),
+        ])
+        let proxies: Vec<str> = AppSettings.from_config(proxy_config).trusted_proxies
+        assert proxies.len() == 3 && proxies[0] == "127.0.0.1" && proxies[2] == "10.0.0.0/8"
         assert docs_enabled("local") && docs_enabled("testing")
         assert !docs_enabled("production") && !docs_enabled("staging")
         let manifest_path: str = if std.sys.Fs.exists("skeleton/package.blood")? {
