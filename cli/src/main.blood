@@ -1,7 +1,7 @@
 namespace cli
 
 /// Installer and framework version reported by `laravel-blood -v` / `--version`.
-pub const VERSION: str = "0.31.9"
+pub const VERSION: str = "0.31.10"
 
 /// Default public GitHub repository containing the framework source.
 pub const DEFAULT_REPO_URL: str = "https://github.com/fefo-p/laravel-blood.git"
