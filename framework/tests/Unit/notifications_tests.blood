@@ -82,13 +82,13 @@ test "notification recipients and channel resolution support defaults and overri
 }
 
 test "notification mail channel sends through Mail and reports missing recipients" {
-    provide { Mail.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory } {
         Mail.clear()
         let config: NotificationConfig = NotificationConfig { channels: ["email"], from: "notify@example.test" }
         let recipient: NotificationRecipient = NotificationRecipient.new(0).with_email("ada@example.test")
         let n: Notification = Notification.new("Welcome", "Your account is ready")
             .with_action("/dashboard", "Open dashboard")
-        let report: NotificationReport = Notifications.send(n, recipient, config, 1_000)
+        let report: NotificationReport = Notifications.send(n, recipient, config, 1_000)?
         assert report.channels == ["mail"]
         assert report.all_delivered()
         assert report.delivered_channels() == ["mail"]
@@ -104,10 +104,44 @@ test "notification mail channel sends through Mail and reports missing recipient
             NotificationRecipient.guest(),
             config,
             2_000,
-        )
+        )?
         assert !missing.all_delivered()
         assert missing.failed_channels() == ["mail"]
         assert missing.results[0].detail == "missing email recipient"
         assert Mail.len() == 1
+    }
+}
+
+test "notification database channel stores inbox rows alongside other selected channels" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, Mail.Memory } {
+        Mail.clear()
+        let config: NotificationConfig = NotificationConfig { channels: ["db", "email"], from: "notify@example.test" }
+        let recipient: NotificationRecipient = NotificationRecipient.new(9).with_email("ada@example.test")
+        let n: Notification = Notification.new("Invoice", "Payment received")
+            .with_level("success")
+            .with_action("/invoices/1", "View invoice")
+        let report: NotificationReport = Notifications.send(n, recipient, config, 5_000)?
+        assert report.channels == ["database", "mail"]
+        assert report.all_delivered()
+        assert report.database_id is .Some(_)
+        let .Some(id) = report.database_id else { assert false; return }
+        assert report.results[0].detail == "id=$id"
+        let inbox: Vec<StoredNotification> = Notifications.for_user(9, true)?
+        assert inbox.len() == 1
+        assert inbox[0].id == id
+        assert inbox[0].title == "Invoice" && inbox[0].body == "Payment received"
+        assert inbox[0].level == "success" && inbox[0].action_text == "View invoice"
+        assert Mail.len() == 1 && (Mail.last() ?? MailMessage.new("", "", "")).subject == "Invoice"
+
+        let db_only: NotificationConfig = NotificationConfig { channels: ["DB"], from: "notify@example.test" }
+        let second: NotificationReport = Notifications.send(
+            Notification.new("Reminder", "Pay now"),
+            NotificationRecipient.new(9),
+            db_only,
+            6_000,
+        )?
+        assert second.all_delivered()
+        assert second.database_id is .Some(_)
+        assert Notifications.unread_count(9)? == 2
     }
 }

@@ -275,10 +275,11 @@ pub fn Notifications.send(
     n: Notification,
     recipient: NotificationRecipient,
     config: NotificationConfig,
-    _now_ms: u64,
-) -> NotificationReport needs { Mail } {
+    now_ms: u64,
+) -> NotificationReport needs { Mail, sql.Db } fails { sql.Error } {
     let channels: Vec<str> = Notifications.resolve_channels(n, config)
     let results: Vec<NotificationChannelResult> = []
+    let database_id: Option<i64> = .None
     for channel in channels {
         if channel == NOTIFICATION_CHANNEL_MAIL {
             if recipient.email.trim().len() == 0 {
@@ -297,13 +298,23 @@ pub fn Notifications.send(
             }
             continue
         }
+        if channel == NOTIFICATION_CHANNEL_DATABASE {
+            let id: i64 = Notifications.push(recipient.user_id, n, now_ms)?
+            database_id = .Some(id)
+            results.push(NotificationChannelResult {
+                channel: channel.clone(),
+                delivered: true,
+                detail: "id=$id",
+            })
+            continue
+        }
         results.push(NotificationChannelResult {
             channel: channel.clone(),
             delivered: false,
             detail: "unsupported notification channel `$channel`",
         })
     }
-    NotificationReport { channels, results, database_id: .None }
+    NotificationReport { channels, results, database_id }
 }
 
 /// Table migration for `notifications` (reserved version `900006`).
