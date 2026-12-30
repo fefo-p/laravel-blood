@@ -10,8 +10,10 @@
 ///     provide { std.sys.Host, laravel.Mysql(MysqlConfig { host: "127.0.0.1", port: 3306,
 ///         user: "root", password: "secret", database: "app" }) } { ... }
 ///
-/// Limits: MySQL 8 accounts using `caching_sha2_password` are not supported without TLS; create
-/// the account with `mysql_native_password` (or use MariaDB). Packet splitting above 16 MiB,
+/// Limits: MySQL 8 accounts whose password uses `caching_sha2_password` are not supported without
+/// TLS; create the account with `mysql_native_password` (or use MariaDB). Accounts using
+/// `mysql_native_password` authenticate even when the server default plugin is
+/// `caching_sha2_password`. Packet splitting above 16 MiB,
 /// `LOAD DATA LOCAL`, multi-statements, and `RETURNING` (MySQL has none) are not supported.
 /// Plain TCP only: terminate TLS at a trusted proxy or keep the listener private.
 namespace laravel
@@ -168,6 +170,45 @@ priv fn slice_owned(data: [u8], from: u64, to: u64) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move out)
 }
 
+priv fn mysql_auth_salt(raw: [u8]) -> Vec<u8> {
+    let end: u64 = raw.len()
+    while end > 0 && raw[end - 1] == 0u8 { end -= 1 }
+    if end > 20 { end = 20 }
+    slice_owned(raw, 0, end)
+}
+
+priv fn mysql_client_capabilities(has_database: bool) -> u32 {
+    let caps: u32 = 0x000aa205u32
+    if has_database { caps | 0x00000008u32 } else { caps }
+}
+
+priv fn mysql_handshake_response(
+    config: MysqlConfig,
+    server_caps: u64,
+    salt: [u8],
+) -> Vec<u8> {
+    let caps: u32 = mysql_client_capabilities(config.database.len() > 0)
+    let auth: Vec<u8> = mysql_native_auth(config.password, salt)
+    let response: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128)
+    response.push_u32_le(caps)
+    response.push_u32_le(0x01000000u32)
+    response.push_byte(config.charset)
+    for _i in 0..23 { response.push_byte(0u8) }
+    response.push_str(config.user)
+    response.push_byte(0u8)
+    response.push_byte(auth.len().to_u8())
+    response.push_bytes(auth.view_of())
+    if config.database.len() > 0 {
+        response.push_str(config.database)
+        response.push_byte(0u8)
+    }
+    if (server_caps & 0x00080000) != 0 {
+        response.push_str("mysql_native_password")
+        response.push_byte(0u8)
+    }
+    std.bytes.Bytes.into_vec(move response)
+}
+
 priv fn mysql_native_auth(password: str, salt: [u8]) -> Vec<u8> {
     if password.len() == 0 {
         return Vec.new<u8>()
@@ -211,41 +252,11 @@ priv fn mysql_authenticate(fd: std.os.Fd, config: MysqlConfig) -> () needs { std
     let salt2_len: u64 = if auth_len > 8 { std.num.min<u64>(auth_len - 8, 13) } else { 13 }
     let salt2_end: u64 = std.num.min<u64>(pos6 + salt2_len, data.len())
     let salt2: Vec<u8> = slice_owned(data, pos6, salt2_end)
-    let pos7: u64 = salt2_end
-    let plugin: str = if pos7 < data.len() && (server_caps & 0x00080000) != 0 {
-        let end: u64 = find_nul(data, pos7)
-        std.bytes.to_str(data[pos7..end]) ?? "mysql_native_password"
-    } else {
-        "mysql_native_password"
-    }
-    let salt: Vec<u8> = []
-    for b in salt1 { if salt.len() < 20 { salt.push(b) } }
-    for b in salt2 { if b != 0u8 && salt.len() < 20 { salt.push(b) } }
-
-    let caps: u32 = 0x000a2205u32
-    let caps: u32 = if config.database.len() > 0 { caps | 0x00000008u32 } else { caps }
-    let auth: Vec<u8> = if plugin == "mysql_native_password" {
-        mysql_native_auth(config.password, salt.view_of())
-    } else {
-        Vec.new<u8>()
-    }
-    let response: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128)
-    response.push_u32_le(caps)
-    response.push_u32_le(0x01000000u32)
-    response.push_byte(config.charset)
-    for _i in 0..23 { response.push_byte(0u8) }
-    response.push_str(config.user)
-    response.push_byte(0u8)
-    response.push_byte(auth.len().to_u8())
-    response.push_bytes(auth.view_of())
-    if config.database.len() > 0 {
-        response.push_str(config.database)
-        response.push_byte(0u8)
-    }
-    if (server_caps & 0x00080000) != 0 {
-        response.push_str(plugin)
-        response.push_byte(0u8)
-    }
+    let raw_salt: Vec<u8> = []
+    for b in salt1 { raw_salt.push(b) }
+    for b in salt2 { raw_salt.push(b) }
+    let salt: Vec<u8> = mysql_auth_salt(raw_salt.view_of())
+    let response: Vec<u8> = mysql_handshake_response(config, server_caps, salt.view_of())
     send_packet(fd, 1u8, response.view_of())?
 
     loop {
@@ -259,8 +270,7 @@ priv fn mysql_authenticate(fd: std.os.Fd, config: MysqlConfig) -> () needs { std
             if name_end >= d.len() { fail sql.Error.Connection }
             let next_plugin: str = std.bytes.to_str(d[1..name_end]) ?? ""
             if next_plugin != "mysql_native_password" { fail sql.Error.Connection }
-            let salt_end: u64 = d.len()
-            let switch_salt: Vec<u8> = slice_owned(d, name_end + 1, salt_end)
+            let switch_salt: Vec<u8> = mysql_auth_salt(d[name_end + 1..])
             let native: Vec<u8> = mysql_native_auth(config.password, switch_salt.view_of())
             send_packet(fd, reply.seq + 1u8, native.view_of())?
             continue

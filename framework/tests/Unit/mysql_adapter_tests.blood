@@ -8,6 +8,30 @@ test "MySQL native password scramble matches the protocol vector" {
     let expected: [u8; 20] = [0x0f, 0x8b, 0x90, 0x33, 0xe0, 0x89, 0x7c, 0x0a, 0x83, 0x38, 0xeb, 0xe3, 0xde, 0xa9, 0x01, 0x0d, 0xda, 0x47, 0xab, 0x56]
     assert mysql_native_auth("secret", salt.view_of()) == expected
     assert mysql_native_auth("", salt.view_of()).len() == 0
+
+    let terminated: Vec<u8> = []
+    for b in bytes { terminated.push(b) }
+    terminated.push(0u8)
+    terminated.push(0u8)
+    let parsed: Vec<u8> = mysql_auth_salt(terminated.view_of())
+    assert parsed.len() == 20
+    assert mysql_native_auth("secret", parsed.view_of()) == expected
+
+    let config: MysqlConfig = MysqlConfig.new("127.0.0.1", 3306, "lbapp", "secret", "app")
+    let response: Vec<u8> = mysql_handshake_response(config, 0x00080000, salt.view_of())
+    let raw: [u8] = response.view_of()
+    let caps: u32 = raw[0].to_u32() | (raw[1].to_u32() << 8) | (raw[2].to_u32() << 16) | (raw[3].to_u32() << 24)
+    assert (caps & 0x00008000u32) != 0
+    assert (caps & 0x00080000u32) != 0
+    let user_end: u64 = find_nul(raw, 32)
+    assert raw[user_end + 1].to_u64() == 20
+    let auth_start: u64 = user_end + 2
+    let auth_end: u64 = auth_start + 20
+    assert slice_owned(raw, auth_start, auth_end) == expected
+    let db_end: u64 = find_nul(raw, auth_end)
+    let plugin_start: u64 = db_end + 1
+    let plugin_end: u64 = find_nul(raw, plugin_start)
+    assert (std.bytes.to_str(raw[plugin_start..plugin_end]) ?? "") == "mysql_native_password"
 }
 
 test "MySQL binding inlines escaped literals and ignores question marks in strings and comments" {
