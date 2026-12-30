@@ -94,6 +94,22 @@ test "MySQL binding inlines escaped literals and ignores question marks in strin
     assert quoted == "SELECT X'61000a0d1a'"
 }
 
+test "MySQL resolves hostnames through std.sys.Dns" {
+    provide { std.sys.Dns.Memory } {
+        std.sys.DnsTable.set("testing.test", ["127.0.0.1"])
+        let local: Vec<str> = mysql_resolve_addresses("localhost", 3306)?
+        assert local == ["127.0.0.1"]
+        let literal: Vec<str> = mysql_resolve_addresses("127.0.0.2", 3306)?
+        assert literal == ["127.0.0.2"]
+        let resolved: Vec<str> = mysql_resolve_addresses("testing.test", 3306)?
+        assert resolved == ["127.0.0.1"]
+        let missing: Result<Vec<str>, sql.Error> = try {
+            .Ok(mysql_resolve_addresses("missing.test", 3306)?)
+        } catch { err => .Err(err) }
+        assert missing == Result.Err { error: sql.Error.Connection }
+    }
+}
+
 test "MySQL identifier quoting uses backticks and doubles embedded backticks" {
     assert quote_ident_for(.Mysql, "posts") == "`posts`"
     assert quote_ident_for(.Mysql, "odd`name") == "`odd``name`"

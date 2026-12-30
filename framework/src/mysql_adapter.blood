@@ -19,7 +19,9 @@
 /// Plain TCP only: terminate TLS at a trusted proxy or keep the listener private.
 namespace laravel
 
-/// Connection settings for the [[Mysql]] layer. `host` must be an IPv4 literal or `localhost`.
+/// Connection settings for the [[Mysql]] layer. `host` may be an IPv4/IPv6 literal, `localhost`,
+/// or a hostname resolved through `std.sys.Dns` (for example a Laravel Herd site such as
+/// `testing.test`).
 pub struct MysqlConfig {
     pub host: str = "127.0.0.1",
     pub port: u16 = 3306,
@@ -36,7 +38,7 @@ pub fn MysqlConfig.new(host: str, port: u16, user: str, password: str, database:
 
 /// The MySQL `sql.Db` service layer. Needs `std.sys.Net`; fails `sql.Error` if connecting or
 /// authenticating fails.
-pub layer Mysql(config: MysqlConfig): sql.Db needs { std.sys.Net } fails { sql.Error } {
+pub layer Mysql(config: MysqlConfig): sql.Db needs { std.sys.Net, std.sys.Dns } fails { sql.Error } {
     let fd: std.os.Fd = mysql_connect(config)?
     defer std.sys.Net.close_quiet(move fd)
     let tx_ids: std.sync.Mutex<u64> = std.sync.Mutex.new<u64>(0)
@@ -101,19 +103,60 @@ priv struct MysqlResult {
     priv rows: sql.Rows,
 }
 
-priv fn mysql_connect(config: MysqlConfig) -> std.os.Fd needs { std.sys.Net } fails { sql.Error } {
+priv fn mysql_resolve_addresses(host: str, port: u16) -> Vec<str> needs { std.sys.Dns } fails { sql.Error } {
+    let addrs: Vec<str> = []
+    if host == "localhost" || host == "127.0.0.1" {
+        addrs.push("127.0.0.1")
+        return addrs
+    }
+    let literal: bool = try {
+        let _ = std.sys.SocketAddr.parse_ip(host, port)?
+        true
+    } catch { std.Malformed { .. } => false }
+    if literal {
+        addrs.push(host.clone())
+        return addrs
+    }
+    let resolved: Vec<str> = try {
+        std.sys.Dns.resolve(host)?
+    } catch {
+        _ => fail sql.Error.Connection,
+    }
+    for address in resolved {
+        addrs.push(address.clone())
+    }
+    addrs
+}
+
+priv fn mysql_connect(config: MysqlConfig) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { sql.Error } {
     let host: str = config.host.trim().clone()
-    let ip: std.sys.Ipv4Addr = if host == "localhost" || host == "127.0.0.1" {
-        std.sys.Ipv4Addr.LOCALHOST
-    } else {
-        std.sys.Ipv4Addr.parse(host) catch { _ => fail sql.Error.Connection }
+    let addrs: Vec<str> = mysql_resolve_addresses(host, config.port)?
+    if addrs.len() == 0 { fail sql.Error.Connection }
+    for address in addrs {
+        let parsed: std.sys.SocketAddr = std.sys.SocketAddr.parse_ip(address, config.port) catch {
+            std.Malformed { .. } => continue,
+        }
+        let connected: Result<std.os.Fd, std.sys.IoError> = try {
+            .Ok(std.sys.Net.connect(parsed, .None)?)
+        } catch { err => .Err(err) }
+        match connected {
+            .Ok(fd) => {
+                let authenticated: Result<(), sql.Error> = try {
+                    mysql_authenticate(fd, config)?
+                    .Ok(())
+                } catch { err => .Err(err) }
+                match authenticated {
+                    .Ok(_) => return fd,
+                    .Err(err) => {
+                        std.sys.Net.close_quiet(move fd)
+                        fail err
+                    },
+                }
+            },
+            .Err(_) => {},
+        }
     }
-    let fd: std.os.Fd = std.sys.Net.connect(std.sys.SocketAddr.v4(ip, config.port), .None) catch {
-        std.sys.IoError { .. } => fail sql.Error.Connection,
-    }
-    errdefer std.sys.Net.close_quiet(move fd)
-    mysql_authenticate(fd, config)?
-    fd
+    fail sql.Error.Connection
 }
 
 priv fn read_exact(fd: std.os.Fd, mut out: std.bytes.Bytes, want: u64) -> () needs { std.sys.Net } fails { sql.Error } {
