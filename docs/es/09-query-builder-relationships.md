@@ -163,7 +163,7 @@ let grouped: laravel.EagerManyStr<Project> = laravel.HasManyStr.eager_load(proje
 let in_design: Vec<Project> = laravel.EagerManyStr.get(grouped, "design")
 ```
 
-Los callbacks de clave de cadena devuelven `fn(...) -> str`; clona las claves prestadas antes de usarlas en consultas/mapas. La demo Helix de ejemplo (`demo/app/Services/DemoService.blood`) usa descriptores numéricos y de clave de cadena juntos.
+Los callbacks de clave de cadena devuelven `fn(...) -> str`; clona las claves prestadas antes de usarlas en consultas/mapas.
 
 ### Payloads del pivote
 
@@ -248,6 +248,6 @@ let nested: Vec<u64> = laravel.HasMany.eager_load_with_nested(
 2. Añade los modelos y repositorios `Comment`/`Tag`, además del pivote `note_tags` y las funciones de relación en `app/Services/AppService.blood`.
 3. En una acción de detalle de nota, carga la nota, llama a `BelongsTo` para el autor, `HasMany` para los comentarios, `BelongsToMany.get_with_pivot` para las etiquetas y `MorphMany` para los comentarios de tarea/proyecto si corresponde.
 4. Prefiere las versiones con carga anticipada en páginas de listado: `HasMany.eager_load` o `eager_load_with`, `BelongsTo.eager_load`, `MorphMany.eager_load`.
-5. Prueba el acceso perezoso, los mapas eager, el orden, las filas relacionadas ausentes y los valores de carga del pivote. Consulta `demo/tests/Feature/demo_tests.blood` (la prueba de relaciones de Helix) para un ejemplo completo.
+5. Prueba el acceso perezoso, los mapas eager, el orden, las filas relacionadas ausentes y los valores de carga del pivote. Consulta `framework/tests/Unit/relationships_tests.blood` para ejemplos completos.
 
 Siguiente: [Capítulo 10 — Servicios, caché, colas, correo, eventos y registro](10-services-cache-queue-mail-events-log.md).

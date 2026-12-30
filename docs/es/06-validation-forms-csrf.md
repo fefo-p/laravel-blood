@@ -76,7 +76,7 @@ assert bag.count() == result.error_count() || bag.is_empty()
 
 ## Renderizar errores en formularios web
 
-Los formularios web normalmente envían a una acción, redirigen de vuelta cuando falla la validación con errores y entrada anterior enviados como flash, y redirigen hacia adelante cuando tienen éxito. La demo Helix de este repositorio es una referencia completa (`demo/app/Http/Controllers/ProjectController.blood` y `demo/resources/views/projects.blood`); aquí hay un pequeño formulario de contacto autocontenido.
+Los formularios web normalmente envían a una acción, redirigen de vuelta cuando falla la validación con errores y entrada anterior enviados como flash, y redirigen hacia adelante cuando tienen éxito. El starter incluye formularios de registro/login/logout/reset/verificación en `app/Http/Controllers/AuthController.blood`; aquí hay un pequeño formulario de contacto autocontenido.
 
 ### 1. Acciones y rutas
 

@@ -1,0 +1,325 @@
+namespace app
+
+// Starter authentication pages: register, login, logout, account, password reset, and email
+// verification. Uses session cookies, CSRF-protected forms, PBKDF2 hashes, and stateful
+// single-use `ActionTokens`.
+
+fn render_auth_page(settings: laravel.AppSettings, title: str, template: str, csrf: str, flash: str) -> str {
+    let data: laravel.Input = laravel.Input.from_pairs([
+        ("csrf_token", csrf.clone()),
+        ("flash", flash.clone()),
+    ])
+    let content: str = laravel.View.render(template, data)
+    let shell: laravel.ShellPage = laravel.ShellPage {
+        title: title.clone(),
+        content,
+        flash: "",
+        csrf: "",
+    }
+    laravel.render_shell(settings, shell)
+}
+
+fn auth_form_page(req: laravel.Request, settings: laravel.AppSettings, title: str, template: str) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let ctx: WebContext = begin_web(req, settings)?
+    let page: str = render_auth_page(settings, title, template, ctx.csrf, ctx.flash)
+    laravel.Response.html(200, page).with_cookie(ctx.cookie)
+}
+
+fn flash_redirect(req: laravel.Request, settings: laravel.AppSettings, location: str, message: str) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let now: u64 = now_ms()
+    let session: laravel.Session = start_session(req, now)?
+    session.flash("flash", message)
+    let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
+    laravel.Response.see_other(location).with_cookie(cookie)
+}
+
+fn hash_password(password: str) -> str needs { std.sys.Random } {
+    let hasher: laravel.PasswordHasher = laravel.PasswordHasher.new()
+    let outcome: Option<str> = try {
+        .Some(hasher.make(password)?)
+    } catch {
+        std.crypto.Pbkdf2Error.InvalidIterations => .None,
+        std.crypto.Pbkdf2Error.EmptyOutput => .None,
+        std.crypto.Pbkdf2Error.OutputTooLong => .None,
+        std.os.Errno { .. } => .None,
+    }
+    outcome ?? ""
+}
+
+fn issue_action_token(purpose: laravel.TokenPurpose, user_id: i64, credential: str, now_ms: u64, ttl_ms: u64) -> Result<str, sql.Error> needs { sql.Db, std.sys.Random } fails { sql.Error } {
+    let outcome: Result<str, sql.Error> = try {
+        .Ok(laravel.ActionTokens.issue(purpose, user_id, credential, now_ms, ttl_ms)?)
+    } catch {
+        std.os.Errno { .. } => fail sql.Error.Usage,
+        err => fail err,
+    }
+    outcome
+}
+
+fn auth_mail(from: str, to: str, subject: str, body: str) needs { laravel.Mail } {
+    laravel.Mail.send(laravel.MailMessage.new(from, to, subject).text(body))
+}
+
+fn login_template() -> str {
+    r#"<section class="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+<h1 class="text-2xl font-bold">Sign in</h1>
+{{#if flash}}<p class="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{{ flash }}</p>{{/if}}
+<form method="post" action="/login" class="mt-6 space-y-4">
+<input type="hidden" name="_token" value="{{ csrf_token }}">
+<label class="block text-sm font-medium">Email<input class="mt-1 w-full rounded-lg border px-3 py-2" type="email" name="email" required></label>
+<label class="block text-sm font-medium">Password<input class="mt-1 w-full rounded-lg border px-3 py-2" type="password" name="password" required></label>
+<label class="flex items-center gap-2 text-sm"><input type="checkbox" name="remember" value="1"> Remember me</label>
+<button class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white" type="submit">Sign in</button>
+</form>
+<p class="mt-4 text-sm"><a class="text-indigo-600 hover:underline" href="/register">Create an account</a> · <a class="text-indigo-600 hover:underline" href="/password/forgot">Forgot password?</a></p>
+</section>"#
+}
+
+fn register_template() -> str {
+    r#"<section class="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+<h1 class="text-2xl font-bold">Create account</h1>
+{{#if flash}}<p class="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{{ flash }}</p>{{/if}}
+<form method="post" action="/register" class="mt-6 space-y-4">
+<input type="hidden" name="_token" value="{{ csrf_token }}">
+<label class="block text-sm font-medium">Name<input class="mt-1 w-full rounded-lg border px-3 py-2" name="name" required></label>
+<label class="block text-sm font-medium">Email<input class="mt-1 w-full rounded-lg border px-3 py-2" type="email" name="email" required></label>
+<label class="block text-sm font-medium">Password<input class="mt-1 w-full rounded-lg border px-3 py-2" type="password" name="password" required></label>
+<label class="block text-sm font-medium">Confirm password<input class="mt-1 w-full rounded-lg border px-3 py-2" type="password" name="password_confirmation" required></label>
+<button class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white" type="submit">Register</button>
+</form>
+<p class="mt-4 text-sm"><a class="text-indigo-600 hover:underline" href="/login">Back to sign in</a></p>
+</section>"#
+}
+
+fn forgot_template() -> str {
+    r#"<section class="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+<h1 class="text-2xl font-bold">Reset password</h1>
+{{#if flash}}<p class="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{{ flash }}</p>{{/if}}
+<form method="post" action="/password/forgot" class="mt-6 space-y-4">
+<input type="hidden" name="_token" value="{{ csrf_token }}">
+<label class="block text-sm font-medium">Email<input class="mt-1 w-full rounded-lg border px-3 py-2" type="email" name="email" required></label>
+<button class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white" type="submit">Send reset link</button>
+</form>
+</section>"#
+}
+
+fn reset_template() -> str {
+    r#"<section class="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+<h1 class="text-2xl font-bold">Choose a new password</h1>
+{{#if flash}}<p class="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{{ flash }}</p>{{/if}}
+<form method="post" action="/password/reset" class="mt-6 space-y-4">
+<input type="hidden" name="_token" value="{{ csrf_token }}">
+<input type="hidden" name="token" value="{{ token }}">
+<input type="hidden" name="email" value="{{ email }}">
+<label class="block text-sm font-medium">New password<input class="mt-1 w-full rounded-lg border px-3 py-2" type="password" name="password" required></label>
+<label class="block text-sm font-medium">Confirm password<input class="mt-1 w-full rounded-lg border px-3 py-2" type="password" name="password_confirmation" required></label>
+<button class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white" type="submit">Update password</button>
+</form>
+</section>"#
+}
+
+pub fn login_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    if laravel.Auth.require_guest(req, now_ms(), "/") is .Some(res) { return res }
+    auth_form_page(req, settings, "Sign in", login_template())?
+}
+
+pub fn login_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
+        ("email", "required|email|max:190"),
+        ("password", "required|string|min:8|max:200"),
+    ])
+    if result.failed() {
+        return flash_redirect(req, settings, "/login", "Please check your email and password.")?
+    }
+    let email: str = result.string("email") ?? ""
+    let password: str = result.string("password") ?? ""
+    let .Some(user) = user_by_email(email)? else {
+        return flash_redirect(req, settings, "/login", "Invalid email or password.")?
+    }
+    let hasher: laravel.PasswordHasher = laravel.PasswordHasher.new()
+    if !hasher.encoded_verify(password, user.password_hash) {
+        return flash_redirect(req, settings, "/login", "Invalid email or password.")?
+    }
+    let now: u64 = now_ms()
+    if hasher.needs_rehash(user.password_hash) {
+        let next_hash: str = hash_password(password)
+        if next_hash.len() > 0 { update_user_password(user.id, next_hash, now)? }
+    }
+    let session: laravel.Session = start_session(req, now)?
+    let remember: bool = req.input_value("remember").is_some()
+    if remember {
+        laravel.Auth.login_remember(mut session, user.id.to_u64())
+    } else {
+        laravel.Auth.login(mut session, user.id.to_u64())
+    }
+    session.flash("flash", "Welcome back, ${user.name}.")
+    let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
+    let res: laravel.Response = laravel.Response.see_other("/").with_cookie(cookie)
+    if remember {
+        let remember_cookie: laravel.Cookie = laravel.Auth.remember_cookie(settings.app_key, user.id.to_u64(), 2_592_000_000, now, settings.session_secure)
+        return res.with_cookie(remember_cookie)
+    }
+    res
+}
+
+pub fn register_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    if laravel.Auth.require_guest(req, now_ms(), "/") is .Some(res) { return res }
+    auth_form_page(req, settings, "Create account", register_template())?
+}
+
+pub fn register_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, laravel.Mail, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
+        ("name", "required|string|min:2|max:120"),
+        ("email", "required|email|max:190"),
+        ("password", "required|string|min:8|max:200|confirmed"),
+    ])
+    if result.failed() {
+        return flash_redirect(req, settings, "/register", "Please check the registration fields.")?
+    }
+    let name: str = result.string("name") ?? ""
+    let email: str = normalize_email(result.string("email") ?? "")
+    let password: str = result.string("password") ?? ""
+    if user_by_email(email)? is .Some(_) {
+        return flash_redirect(req, settings, "/register", "That email is already registered.")?
+    }
+    let now: u64 = now_ms()
+    let hash: str = hash_password(password)
+    if hash.len() == 0 {
+        return flash_redirect(req, settings, "/register", "Could not create the account. Try again.")?
+    }
+    let .Some(user) = create_user(name, email, hash, now)? else {
+        return flash_redirect(req, settings, "/register", "Could not create the account. Try again.")?
+    }
+    if issue_action_token(.EmailVerification, user.id, email, now, 86_400_000)? is .Ok(token) {
+        auth_mail(
+            settings.app_name,
+            email,
+            "Verify your email",
+            "Verify your account: /email/verify?token=$token&email=$email",
+        )
+    }
+    let session: laravel.Session = start_session(req, now)?
+    laravel.Auth.login(mut session, user.id.to_u64())
+    session.flash("flash", "Account created. Check your email to verify it.")
+    let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
+    laravel.Response.see_other("/").with_cookie(cookie)
+}
+
+pub fn logout_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let now: u64 = now_ms()
+    let session: laravel.Session = start_session(req, now)?
+    laravel.Auth.logout(mut session)
+    session.flash("flash", "You have been signed out.")
+    let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
+    laravel.Response.see_other("/login")
+        .with_cookie(cookie)
+        .with_cookie(laravel.Auth.clear_remember_cookie(settings.session_secure))
+}
+
+pub fn account_page(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let now: u64 = now_ms()
+    if laravel.Auth.require_user(req, now, "/login") is .Some(res) { return res }
+    let session: laravel.Session = start_session(req, now)?
+    let user_id: u64 = laravel.Auth.id(session) ?? 0
+    let .Some(user) = user_by_id(user_id.to_i64())? else {
+        return flash_redirect(req, settings, "/login", "Please sign in again.")?
+    }
+    let ctx: WebContext = begin_web(req, settings)?
+    let verified: str = if user.email_verified_at_ms is .Some(_) { "verified" } else { "unverified" }
+    let data: laravel.Input = laravel.Input.from_pairs([
+        ("name", user.name),
+        ("email", user.email),
+        ("verified", verified),
+        ("csrf_token", ctx.csrf.clone()),
+    ])
+    let content: str = laravel.View.render(r#"<section class="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+<h1 class="text-2xl font-bold">Account</h1>
+<p class="mt-2 text-slate-600">{{ name }} · {{ email }} ({{ verified }})</p>
+<form method="post" action="/logout" class="mt-6"><input type="hidden" name="_token" value="{{ csrf_token }}"><button class="rounded-lg border px-4 py-2 text-sm font-semibold" type="submit">Sign out</button></form>
+</section>"#, data)
+    let shell: laravel.ShellPage = laravel.ShellPage { title: "Account", content, flash: ctx.flash, csrf: ctx.csrf }
+    laravel.Response.html(200, laravel.render_shell(settings, shell)).with_cookie(ctx.cookie)
+}
+
+pub fn forgot_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    auth_form_page(req, settings, "Reset password", forgot_template())?
+}
+
+pub fn forgot_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, laravel.Mail, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
+        ("email", "required|email|max:190"),
+    ])
+    if result.failed() {
+        return flash_redirect(req, settings, "/password/forgot", "Enter a valid email address.")?
+    }
+    let email: str = normalize_email(result.string("email") ?? "")
+    let now: u64 = now_ms()
+    if user_by_email(email)? is .Some(user) {
+        if issue_action_token(.PasswordReset, user.id, user.password_hash, now, 3_600_000)? is .Ok(token) {
+            auth_mail(
+                settings.app_name,
+                email,
+                "Reset your password",
+                "Reset your password: /password/reset?token=$token&email=$email",
+            )
+        }
+    }
+    flash_redirect(req, settings, "/login", "If that email exists, a reset link has been sent.")?
+}
+
+pub fn reset_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let token: str = req.query("token") ?? ""
+    let email: str = req.query("email") ?? ""
+    let ctx: WebContext = begin_web(req, settings)?
+    let data: laravel.Input = laravel.Input.from_pairs([
+        ("csrf_token", ctx.csrf.clone()),
+        ("flash", ctx.flash.clone()),
+        ("token", token),
+        ("email", email),
+    ])
+    let content: str = laravel.View.render(reset_template(), data)
+    let shell: laravel.ShellPage = laravel.ShellPage { title: "Reset password", content, flash: "", csrf: "" }
+    laravel.Response.html(200, laravel.render_shell(settings, shell)).with_cookie(ctx.cookie)
+}
+
+pub fn reset_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
+        ("token", "required|string|min:16|max:200"),
+        ("email", "required|email|max:190"),
+        ("password", "required|string|min:8|max:200|confirmed"),
+    ])
+    if result.failed() {
+        return flash_redirect(req, settings, "/password/forgot", "Please check the reset fields.")?
+    }
+    let token: str = result.string("token") ?? ""
+    let email: str = normalize_email(result.string("email") ?? "")
+    let password: str = result.string("password") ?? ""
+    let now: u64 = now_ms()
+    let .Some(user) = user_by_email(email)? else {
+        return flash_redirect(req, settings, "/password/forgot", "Invalid or expired reset link.")?
+    }
+    if !laravel.ActionTokens.consume(.PasswordReset, token, user.id, user.password_hash, now)? {
+        return flash_redirect(req, settings, "/password/forgot", "Invalid or expired reset link.")?
+    }
+    let hash: str = hash_password(password)
+    if hash.len() == 0 {
+        return flash_redirect(req, settings, "/password/forgot", "Could not update the password.")?
+    }
+    update_user_password(user.id, hash, now)?
+    let _ = laravel.ActionTokens.revoke_all(user.id, now)?
+    flash_redirect(req, settings, "/login", "Password updated. Sign in with your new password.")?
+}
+
+pub fn verify_email(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let token: str = req.query("token") ?? ""
+    let email: str = normalize_email(req.query("email") ?? "")
+    let now: u64 = now_ms()
+    let .Some(user) = user_by_email(email)? else {
+        return flash_redirect(req, settings, "/login", "Invalid verification link.")?
+    }
+    if !laravel.ActionTokens.consume(.EmailVerification, token, user.id, email, now)? {
+        return flash_redirect(req, settings, "/login", "Invalid or expired verification link.")?
+    }
+    mark_email_verified(user.id, now)?
+    flash_redirect(req, settings, "/login", "Email verified. You can sign in.")?
+}

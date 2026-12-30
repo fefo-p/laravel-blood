@@ -1,0 +1,76 @@
+namespace app
+
+/// Minimal user row for the starter authentication scaffolding.
+@derive(sql.Row, Eq, Show)
+pub struct User {
+    pub id: i64,
+    pub name: str,
+    pub email: str,
+    pub password_hash: str,
+    pub email_verified_at_ms: Option<i64>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+/// Users table migration (application version `100001`).
+pub fn user_migrations() -> Vec<laravel.Migration> {
+    [laravel.Migration.new(100001, "create_users").create_table("users", |mut t: laravel.TableBuilder| {
+        t.id()
+        t.string("name", max: 120)
+        t.string("email", max: 190, unique: true)
+        t.string("password_hash", max: 255)
+        t.big_integer("email_verified_at_ms", nullable: true)
+        t.big_integer("created_at_ms")
+        t.big_integer("updated_at_ms")
+    })]
+}
+
+pub fn normalize_email(email: str) -> str {
+    std.text.ascii_lower_str(email.trim().clone())
+}
+
+pub fn user_by_email(email: str) -> Option<User> needs { sql.Db } fails { sql.Error } {
+    let normalized: str = normalize_email(email)
+    let found: Option<User> = sql.query_opt<User>(
+        "SELECT id, name, email, password_hash, email_verified_at_ms, created_at_ms, updated_at_ms FROM users WHERE email = ? LIMIT 1",
+        [sql.text(normalized)],
+    )?
+    found
+}
+
+pub fn user_by_id(user_id: i64) -> Option<User> needs { sql.Db } fails { sql.Error } {
+    let found: Option<User> = sql.query_opt<User>(
+        "SELECT id, name, email, password_hash, email_verified_at_ms, created_at_ms, updated_at_ms FROM users WHERE id = ? LIMIT 1",
+        [sql.int(user_id)],
+    )?
+    found
+}
+
+pub fn create_user(name: str, email: str, password_hash: str, now_ms: u64) -> Option<User> needs { sql.Db } fails { sql.Error } {
+    let normalized: str = normalize_email(email)
+    let stamp: i64 = stamp_i64(now_ms)
+    let _ = sql.exec(
+        "INSERT INTO users (name, email, password_hash, email_verified_at_ms, created_at_ms, updated_at_ms) VALUES (?, ?, ?, NULL, ?, ?)",
+        [sql.text(name.trim().clone()), sql.text(normalized), sql.text(password_hash), sql.int(stamp), sql.int(stamp)],
+    )?
+    user_by_email(normalized)?
+}
+
+pub fn update_user_password(user_id: i64, password_hash: str, now_ms: u64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "UPDATE users SET password_hash = ?, updated_at_ms = ? WHERE id = ?",
+        [sql.text(password_hash), sql.int(stamp_i64(now_ms)), sql.int(user_id)],
+    )?
+}
+
+pub fn mark_email_verified(user_id: i64, now_ms: u64) -> () needs { sql.Db } fails { sql.Error } {
+    let stamp: i64 = stamp_i64(now_ms)
+    let _ = sql.exec(
+        "UPDATE users SET email_verified_at_ms = ?, updated_at_ms = ? WHERE id = ?",
+        [sql.int(stamp), sql.int(stamp), sql.int(user_id)],
+    )?
+}
+
+priv fn stamp_i64(value: u64) -> i64 {
+    if value > std.i64.MAX.to_u64() { std.i64.MAX } else { value.to_i64() }
+}

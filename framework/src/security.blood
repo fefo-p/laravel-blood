@@ -77,26 +77,69 @@ pub fn Request.signed_cookie(r: Request, signer: CookieSigner, name: str) -> Opt
     signer.verify(raw)
 }
 
-/// Temporary signed URLs: HMAC-SHA256 over `path|expires_at_ms` appended as
-/// `?expires=<ms>&signature=<hex>`. Requests verify against the path and expiry in constant time.
+/// Temporary signed URLs: HMAC-SHA256 over the canonical path/query target, HTTP method, and
+/// `expires_at_ms`, appended as `?expires=<ms>&signature=<hex>`. Query parameters (except the
+/// reserved `expires`/`signature`) are canonicalized by sorting so reordering does not weaken or
+/// break signatures, and any added/removed/changed query parameter or HTTP method is rejected.
 pub struct SignedUrl {}
 
-/// Returns the hex HMAC signature binding `path` to `expires_at_ms` under `secret`.
-pub fn SignedUrl.signature(path: str, secret: str, expires_at_ms: u64) -> str {
+priv fn signed_query_segments(raw: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for piece in raw.split("&") {
+        let seg: str = piece.trim().clone()
+        if seg.len() > 0 { parts.push(seg) }
+    }
+    parts
+}
+
+priv fn signed_query_key(segment: str) -> str {
+    let eq: u64 = segment.find("=") ?? segment.len()
+    segment[..eq].trim().clone()
+}
+
+priv fn canonical_signed_query(raw: str, strip_auth: bool) -> str {
+    let parts: Vec<str> = []
+    for seg in signed_query_segments(raw) {
+        let key: str = signed_query_key(seg)
+        if strip_auth && (key == "expires" || key == "signature") { continue }
+        parts.push(seg.clone())
+    }
+    parts.sort()
+    std.text.join(parts, "&")
+}
+
+priv fn canonical_signed_target(path: str) -> str {
+    let q: u64 = path.find("?") ?? path.len()
+    let base: str = path[..q].clone()
+    let query: str = if q < path.len() { path[q + 1..].clone() } else { "" }
+    let canon: str = canonical_signed_query(query, false)
+    if canon.len() == 0 { base } else { "$base?$canon" }
+}
+
+/// Returns the hex HMAC signature binding `method`, canonical `path` (including its query), and
+/// `expires_at_ms` under `secret`.
+pub fn SignedUrl.signature_method(method: Method, path: str, secret: str, expires_at_ms: u64) -> str {
+    let target: str = canonical_signed_target(path)
     let message: str = ""
-    message.push(path)
+    message.push(method.as_str())
+    message.push("|")
+    message.push(target)
     message.push("|")
     message.push_u64(expires_at_ms)
     let mac: [u8; 32] = std.crypto.hmac_sha256(std.bytes.of_str(secret), std.bytes.of_str(message))
     std.enc.hex_str(mac)
 }
 
-/// Signs `path` so it is valid until `expires_at_ms` (Unix epoch milliseconds), returning
+/// Returns the hex HMAC signature for a GET URL; prefer [[SignedUrl.signature_method]] when the
+/// signed route accepts unsafe methods.
+pub fn SignedUrl.signature(path: str, secret: str, expires_at_ms: u64) -> str {
+    SignedUrl.signature_method(.Get, path, secret, expires_at_ms)
+}
+
+/// Signs `method` + `path` (including any query parameters) until `expires_at_ms`, returning
 /// `path?expires=<ms>&signature=<hex>` (or `&expires=...` when `path` already has a query).
-pub fn SignedUrl.sign(path: str, secret: str, expires_at_ms: u64) -> str {
-    let q: u64 = path.find("?") ?? path.len()
-    let sign_path: str = path[..q].clone()
-    let sig: str = SignedUrl.signature(sign_path, secret, expires_at_ms)
+pub fn SignedUrl.sign_method(method: Method, path: str, secret: str, expires_at_ms: u64) -> str {
+    let sig: str = SignedUrl.signature_method(method, path, secret, expires_at_ms)
     let sep: str = if path.contains("?") { "&" } else { "?" }
     let out: str = ""
     out.push(path)
@@ -108,14 +151,24 @@ pub fn SignedUrl.sign(path: str, secret: str, expires_at_ms: u64) -> str {
     out
 }
 
-/// Signs `path` for `ttl_ms` starting at `now_ms` (saturating at `u64.MAX`).
-pub fn SignedUrl.temporary(path: str, secret: str, ttl_ms: u64, now_ms: u64) -> str {
-    let expires: u64 = if now_ms > std.u64.MAX - ttl_ms { std.u64.MAX } else { now_ms + ttl_ms }
-    SignedUrl.sign(path, secret, expires)
+/// Signs a GET `path` so it is valid until `expires_at_ms` (Unix epoch milliseconds).
+pub fn SignedUrl.sign(path: str, secret: str, expires_at_ms: u64) -> str {
+    SignedUrl.sign_method(.Get, path, secret, expires_at_ms)
 }
 
-/// Verifies `req`'s path, `expires`, and `signature` query parameters at `now_ms`. Returns
-/// `false` when either parameter is missing/malformed, the signature does not match, or the URL
+/// Signs `method` + `path` for `ttl_ms` starting at `now_ms` (saturating at `u64.MAX`).
+pub fn SignedUrl.temporary_method(method: Method, path: str, secret: str, ttl_ms: u64, now_ms: u64) -> str {
+    let expires: u64 = if now_ms > std.u64.MAX - ttl_ms { std.u64.MAX } else { now_ms + ttl_ms }
+    SignedUrl.sign_method(method, path, secret, expires)
+}
+
+/// Signs a GET `path` for `ttl_ms` starting at `now_ms` (saturating at `u64.MAX`).
+pub fn SignedUrl.temporary(path: str, secret: str, ttl_ms: u64, now_ms: u64) -> str {
+    SignedUrl.temporary_method(.Get, path, secret, ttl_ms, now_ms)
+}
+
+/// Verifies `req`'s method, canonical path/query, `expires`, and `signature` at `now_ms`. Returns
+/// `false` when either parameter is missing/malformed/tampered, the method differs, or the URL
 /// has expired (`now_ms >= expires`).
 pub fn SignedUrl.verify(req: Request, secret: str, now_ms: u64) -> bool {
     let .Some(expires_text) = req.query("expires") else { return false }
@@ -125,7 +178,9 @@ pub fn SignedUrl.verify(req: Request, secret: str, now_ms: u64) -> bool {
         std.Overflow { .. } => return false,
     }
     if now_ms >= expires { return false }
-    let expected: str = SignedUrl.signature(req.path, secret, expires)
+    let canon: str = canonical_signed_query(req.query_string, true)
+    let target: str = if canon.len() == 0 { req.path.clone() } else { "${req.path}?$canon" }
+    let expected: str = SignedUrl.signature_method(req.method, target, secret, expires)
     constant_time_eq(signature.trim().clone(), expected)
 }
 

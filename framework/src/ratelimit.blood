@@ -93,8 +93,9 @@ pub layer RateLimiter.Memory: RateLimiter {
 }
 
 /// Cache-backed rate limiter (`CacheStore` service, including `CacheStore.Database` and
-/// `CacheStore.Redis`). Useful when handlers run in separate processes (for example the starter's
-/// worker children) so fixed-window counters remain shared. Storage errors fail closed.
+/// `CacheStore.Redis`). Uses one counter key per limiter bucket with a TTL equal to the window, via
+/// `CacheStore.increment_with_ttl`, so the first hit starts the fixed window atomically. Storage
+/// errors fail closed.
 pub layer RateLimiter.Cache: RateLimiter needs { CacheStore } {
     fn hit(key: str, limit: u64, window_ms: u64, now_ms: u64) -> RateLimitResult {
         if limit == 0 {
@@ -103,76 +104,33 @@ pub layer RateLimiter.Cache: RateLimiter needs { CacheStore } {
         if window_ms == 0 {
             return RateLimitResult { allowed: true, limit, remaining: limit - 1, retry_after_secs: 0 }
         }
-        let prefix: str = "laravel:ratelimit:$key"
-        let start_key: str = "$prefix:start"
-        let count_key: str = "$prefix:count"
-        let existing: Result<Option<str>, sql.Error> = try {
-            .Ok(CacheStore.get(start_key, now_ms)?)
-        } catch { err => .Err(err) }
-        let start_found: Option<str> = match existing {
-            .Ok(value) => value,
-            .Err(_) => return RateLimitResult { allowed: false, limit, remaining: 0, retry_after_secs: 1 },
-        }
-        let start: u64 = now_ms
-        let reuse: bool = false
-        if start_found is .Some(text) {
-            let parsed: Option<u64> = try {
-                .Some(std.num.parse_u64(text.trim())?)
-            } catch {
-                std.Malformed { .. } => .None,
-                std.Overflow { .. } => .None,
-            }
-            if parsed is .Some(stored) {
-                if now_ms >= stored && now_ms - stored < window_ms {
-                    start = stored
-                    reuse = true
-                }
-            }
-        }
-        if !reuse {
-            let start_text: str = ""
-            start_text.push_u64(start)
-            let start_written: Result<(), sql.Error> = try {
-                CacheStore.put_tagged(start_key, "laravel:ratelimit", start_text, .Some(window_ms), now_ms)?
-                .Ok(())
-            } catch { err => .Err(err) }
-            if start_written is .Err(_) {
-                return RateLimitResult { allowed: false, limit, remaining: 0, retry_after_secs: 1 }
-            }
-            let zero_written: Result<(), sql.Error> = try {
-                CacheStore.put_tagged(count_key, "laravel:ratelimit", "0", .Some(window_ms), now_ms)?
-                .Ok(())
-            } catch { err => .Err(err) }
-            if zero_written is .Err(_) {
-                return RateLimitResult { allowed: false, limit, remaining: 0, retry_after_secs: 1 }
-            }
-        }
+        let full_key: str = "laravel:ratelimit:$key"
         let counted: Result<i64, sql.Error> = try {
-            .Ok(CacheStore.increment(count_key, 1, now_ms)?)
+            .Ok(CacheStore.increment_with_ttl(full_key, 1, window_ms, now_ms)?)
         } catch { err => .Err(err) }
         let used: u64 = match counted {
             .Ok(value) => if value <= 0 { 0 } else { value.to_u64() },
             .Err(_) => return RateLimitResult { allowed: false, limit, remaining: 0, retry_after_secs: 1 },
         }
+        if used == 1 {
+            let tagged: Result<(), sql.Error> = try {
+                .Ok(CacheStore.tag_key(full_key, "laravel:ratelimit", now_ms)?)
+            } catch { err => .Err(err) }
+            let _ = tagged
+        }
         if used > limit {
-            let window_end: u64 = std.u64.saturating_add(start, window_ms)
-            let wait_ms: u64 = if window_end > now_ms { window_end - now_ms } else { 0 }
-            let retry_secs: u64 = (wait_ms + 999) / 1000
+            let retry_secs: u64 = (window_ms + 999) / 1000
             return RateLimitResult { allowed: false, limit, remaining: 0, retry_after_secs: retry_secs }
         }
         RateLimitResult { allowed: true, limit, remaining: limit - used, retry_after_secs: 0 }
     }
 
     fn reset(key: str) {
-        let prefix: str = "laravel:ratelimit:$key"
-        let start_removed: Result<bool, sql.Error> = try {
-            .Ok(CacheStore.forget("$prefix:start")?)
+        let full_key: str = "laravel:ratelimit:$key"
+        let removed: Result<bool, sql.Error> = try {
+            .Ok(CacheStore.forget(full_key)?)
         } catch { err => .Err(err) }
-        let count_removed: Result<bool, sql.Error> = try {
-            .Ok(CacheStore.forget("$prefix:count")?)
-        } catch { err => .Err(err) }
-        let _ = start_removed
-        let _ = count_removed
+        let _ = removed
     }
 
     fn clear() {
@@ -332,6 +290,28 @@ pub fn forwarded_client_ip(raw: str, peer: str, trusted_proxies: Vec<str>) -> st
         index -= 1
         let .Some(next) = chain.get_view(index) else { break }
         current = next.to_owned()
+    }
+    current
+}
+
+/// Resolves the rightmost untrusted client IP from a forwarded header chain, assuming the direct
+/// peer is a trusted proxy (used when a transport does not expose the socket peer but the operator
+/// configured a trusted proxy deployment). Returns the leftmost value when all hops are trusted.
+pub fn forwarded_chain_client_ip(raw: str, trusted_proxies: Vec<str>) -> str {
+    let chain: Vec<str> = []
+    for part in raw.split(",") {
+        if canonical_ip(part.trim()) is .Some(ip) {
+            chain.push(ip)
+        }
+    }
+    if chain.len() == 0 { return "" }
+    let index: u64 = chain.len()
+    let current: str = ""
+    while index > 0 {
+        index -= 1
+        let .Some(candidate) = chain.get_view(index) else { break }
+        current = candidate.to_owned()
+        if !is_trusted_proxy(current, trusted_proxies) { break }
     }
     current
 }

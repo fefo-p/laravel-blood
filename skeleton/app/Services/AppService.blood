@@ -3,16 +3,16 @@ namespace app
 /// Application migrations. Add files under `database/migrations/` and return them from here
 /// (see `docs/08-sql-and-migrations.md` for the migration DSL).
 pub fn migrations() -> Vec<laravel.Migration> {
-    []
+    app.user_migrations()
 }
 
 /// Boot step run when the `AppActions` layer is constructed: validate the application key, apply
 /// pending migrations, configure sessions from `.env`, and enable AES-GCM payload encryption for
 /// database/Redis session stores using `APP_KEY`.
 pub fn boot_app(settings: laravel.AppSettings) -> () needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error, laravel.ConfigError } {
-    laravel.validate_app_key(settings)?
+    laravel.validate_app_settings(settings)?
     let _applied: u64 = laravel.Migrator.up(migrations())?
-    laravel.Sessions.configure(settings.session_cookie, settings.session_lifetime_ms, settings.session_secure, "Lax")?
+    laravel.Sessions.configure(settings.session_cookie, settings.session_lifetime_ms, settings.session_secure, settings.session_same_site)?
     laravel.Sessions.use_encryption(settings.app_key)
     let _expired: u64 = laravel.Sessions.gc(now_ms())?
 }

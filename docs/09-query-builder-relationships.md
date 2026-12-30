@@ -248,6 +248,6 @@ let nested: Vec<u64> = laravel.HasMany.eager_load_with_nested(
 2. Add `Comment`/`Tag` models and repositories, plus `note_tags` pivot and relationship functions in `app/Services/AppService.blood`.
 3. In a note detail action, load the note, call `BelongsTo` for the author, `HasMany` for comments, `BelongsToMany.get_with_pivot` for tags, and `MorphMany` for task/project comments if applicable.
 4. Prefer eager versions on list pages: `HasMany.eager_load` or `eager_load_with`, `BelongsTo.eager_load`, `MorphMany.eager_load`.
-5. Test lazy access, eager maps, ordering, missing related rows, and pivot payload values. See `demo/tests/Feature/demo_tests.blood` (the Helix relationships test) for a complete example.
+5. Test lazy access, eager maps, ordering, missing related rows, and pivot payload values. See `framework/tests/Unit/relationships_tests.blood` for complete examples.
 
 Next: [Chapter 10 — Services, cache, queue, mail, events, and logging](10-services-cache-queue-mail-events-log.md).

@@ -134,7 +134,7 @@ fn verify_password(password: str, salt: str, expected: str) -> bool {
 - `hasher.with_iterations(1_000)` acelera las pruebas; mantén el valor predeterminado de 600k (o superior) en producción.
 - `verify` es de tiempo constante (`constant_time_eq`) y devuelve `false` ante resúmenes malformados.
 - Almacena el resumen junto con la sal (o una sal derivada del esquema como `"app:" + email`). Usa la **misma** construcción de sal al sembrar y al verificar; una discrepancia se comporta como una contraseña incorrecta.
-- La criptografía de Blood está en pre-alpha y no auditada; no la uses aún para secretos de producción de alto valor. No hay bcrypt/argon2 ni rehashing automático al iniciar sesión.
+- La criptografía de Blood está en pre-alpha y no auditada; no la uses aún para secretos de producción de alto valor. PBKDF2 soporta `needs_rehash` y migración a SHA-512 (capítulo 15); bcrypt/argon2 no están disponibles.
 
 ## Autorización con Gate
 
@@ -185,7 +185,7 @@ pub fn current_user(session: laravel.Session) -> Option<app.User> needs { sql.Db
 ```
 
 5. En el manejador POST protegido, comprueba `Auth.id(session)` y `Gate.can(...)`; redirige a `/login` cuando no esté autenticado y muestra una página HTML `403` cuando esté prohibido.
-6. Añade pruebas para: redirección de invitado, credenciales no válidas, inicio de sesión correcto y flash, rotación de la cookie de sesión, cierre de sesión, borrado prohibido y borrado permitido para admin. Consulta `demo/tests/Feature/demo_tests.blood` en el repositorio del framework para una implementación completa en Helix.
+6. Añade pruebas para: redirección de invitado, credenciales no válidas, inicio de sesión correcto y flash, rotación de la cookie de sesión, cierre de sesión, borrado prohibido y borrado permitido para admin. Consulta `skeleton/tests/Feature/app_tests.blood` para el flujo de auth/CSRF del starter.
 
 ## Errores comunes
 

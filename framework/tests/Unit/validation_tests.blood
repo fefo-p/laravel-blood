@@ -305,3 +305,43 @@ test "form request helper builds validators and error bags" {
     assert bag2.all().lookup("field") == .Some(["first problem", "second problem"])
     assert bag2.first("missing") is .None
 }
+
+test "network, MAC, date, and JSON validation rules" {
+    let input: Input = Input.from_pairs([
+        ("ip", "203.0.113.7"),
+        ("ip_bad", "999.1.1.1"),
+        ("ipv6", "2001:db8::1"),
+        ("ipv6_bad", "not-ip"),
+        ("mac", "02:42:ac:11:00:02"),
+        ("mac_hyphen", "02-42-AC-11-00-02"),
+        ("mac_bad", "02:42:ac:11:00"),
+        ("date", "2024-02-29"),
+        ("date_leap_bad", "2023-02-29"),
+        ("date_bad", "2024-13-01"),
+        ("json", "{\"ok\":true}"),
+        ("json_bad", "{nope"),
+    ])
+    let v: Validator = Validator.new(input)
+    v.rules("ip", "ip")
+    v.rules("ip_bad", "ip")
+    v.rules("ipv6", "ipv6")
+    v.rules("ipv6_bad", "ipv6")
+    v.rules("mac", "mac")
+    v.rules("mac_hyphen", "mac")
+    v.rules("mac_bad", "mac")
+    v.rules("date", "date")
+    v.rules("date_leap_bad", "date")
+    v.rules("date_bad", "date")
+    v.rules("json", "json")
+    v.rules("json_bad", "json")
+    let result: ValidationResult = v.validate()
+    assert result.error_count() == 6
+    assert result.first_error("ip") is .None && result.first_error("ip_bad") is .Some(_)
+    assert result.first_error("ipv6") is .None && result.first_error("ipv6_bad") is .Some(_)
+    assert result.first_error("mac") is .None && result.first_error("mac_hyphen") is .None && result.first_error("mac_bad") is .Some(_)
+    assert result.first_error("date") is .None && result.first_error("date_leap_bad") is .Some(_)
+    assert result.first_error("json") is .None && result.first_error("json_bad") is .Some(_)
+    assert valid_ipv4("127.0.0.1") && !valid_ipv4("127.0.0")
+    assert valid_ipv6("::1") && !valid_ipv6("1.2.3.4")
+    assert valid_date("2000-02-29") && !valid_date("1900-02-29") && !valid_date("2024-2-9")
+}

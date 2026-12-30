@@ -49,7 +49,18 @@ if stronger.needs_rehash(encoded) {
 
 ## Password reset & email verification tokens
 
-`ActionToken` issues stateless HMAC-SHA256 tokens bound to a purpose, user id, expiry, and application secret:
+Prefer the stateful **`ActionTokens`** API for password reset and email verification: it stores only a BLAKE3 hash of a random `at_...` token, binds purpose/user/credential fingerprint (current password hash or email), invalidates older tokens, supports revocation, and consumes a token atomically exactly once:
+
+```blood
+let token: str = ActionTokens.issue(.PasswordReset, user_id, current_password_hash, now_ms, 3_600_000)?
+// send /password/reset?token=$token to the user's email
+if ActionTokens.consume(.PasswordReset, token, user_id, current_password_hash, now_ms)? {
+    // update password; old tokens are revoked, credential change invalidates outstanding links
+}
+ActionTokens.revoke(user_id, .PasswordReset, now_ms)?
+```
+
+`ActionToken` remains available for stateless HMAC-SHA256 tokens bound to a purpose, user id, expiry, and application secret (not single-use):
 
 ```blood
 let token: str = ActionToken.issue(.PasswordReset, user_id, APP_KEY, now_ms, 3_600_000)

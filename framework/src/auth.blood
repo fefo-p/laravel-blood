@@ -225,3 +225,68 @@ pub fn PasswordHasher.needs_rehash(h: PasswordHasher, encoded: str) -> bool {
     }
     iterations != h.iterations.to_u64()
 }
+
+/// Guard-style auth check for handlers: resumes the session and returns `None` when logged in,
+/// otherwise a 401 JSON response for JSON clients or a redirect to `redirect` (default `/login`).
+/// Call at the top of a handler/controller or wrap it in a small helper.
+pub fn Auth.require_user(req: Request, now_ms: u64, redirect: str) -> Option<Response> needs { Sessions } {
+    let outcome: Result<Session, sql.Error> = try {
+        .Ok(Sessions.begin(req, now_ms)?)
+    } catch { err => .Err(err) }
+    let .Ok(session) = outcome else {
+        return .Some(error_response(req, 503, "Session unavailable"))
+    }
+    if Auth.check(session) { return .None }
+    if req.wants_json() {
+        return .Some(error_response(req, 401, "Unauthenticated"))
+    }
+    .Some(Response.redirect(redirect))
+}
+
+/// Inverse guard for login/register pages: redirects already-authenticated users to `redirect`.
+pub fn Auth.require_guest(req: Request, now_ms: u64, redirect: str) -> Option<Response> needs { Sessions } {
+    let outcome: Result<Session, sql.Error> = try {
+        .Ok(Sessions.begin(req, now_ms)?)
+    } catch { err => .Err(err) }
+    let .Ok(session) = outcome else {
+        return .Some(error_response(req, 503, "Session unavailable"))
+    }
+    if !Auth.check(session) { return .None }
+    if req.wants_json() {
+        return .Some(error_response(req, 403, "Already authenticated"))
+    }
+    .Some(Response.redirect(redirect))
+}
+
+/// Resolves the authenticated user from a signed remember-me cookie when no session is present.
+pub fn Auth.user_from_remember(req: Request, secret: str, now_ms: u64) -> Option<u64> {
+    let .Some(raw) = req.signed_cookie(CookieSigner.new(secret), "laravel_remember") else { return .None }
+    let pipe: u64 = raw.find("|") ?? return .None
+    let id_text: str = raw[..pipe].clone()
+    let expires_text: str = raw[pipe + 1..].clone()
+    let user_id: u64 = std.num.parse_u64(id_text.trim()) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    let expires: u64 = std.num.parse_u64(expires_text.trim()) catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if now_ms >= expires { return .None }
+    .Some(user_id)
+}
+
+/// Creates a signed long-lived remember-me cookie (`laravel_remember`) carrying user id and expiry.
+pub fn Auth.remember_cookie(secret: str, user_id: u64, ttl_ms: u64, now_ms: u64, secure: bool) -> Cookie {
+    let expires: u64 = if now_ms > std.u64.MAX - ttl_ms { std.u64.MAX } else { now_ms + ttl_ms }
+    let payload: str = "$user_id|$expires"
+    let signed: str = CookieSigner.new(secret).sign(payload)
+    let cookie: Cookie = Cookie.new("laravel_remember", signed).max_age(ttl_ms / 1000)
+    if secure { cookie.secure() } else { cookie }
+}
+
+/// Clears the remember-me cookie (expired `Max-Age=0`).
+pub fn Auth.clear_remember_cookie(secure: bool) -> Cookie {
+    let cookie: Cookie = Cookie.new("laravel_remember", "").max_age(0)
+    if secure { cookie.secure() } else { cookie }
+}

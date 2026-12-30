@@ -910,6 +910,20 @@ pub fn Request.from_http_with_peer(raw: http.Request, peer_addr: str) -> Request
     req
 }
 
+/// Resolves a client peer IP from trusted forwarded headers (`X-Forwarded-For`, then `X-Real-IP`)
+/// when `trusted_proxies` is non-empty. `pkg/http` does not expose the socket peer address, so the
+/// starter only trusts these headers when the operator explicitly configured the trusted proxy
+/// deployment (keep the app bound to loopback behind that proxy). With an empty allowlist the
+/// header is ignored and `peer_addr` stays empty.
+pub fn Request.with_trusted_forwarded_peer(move r: Request, trusted_proxies: Vec<str>) -> Request {
+    if r.peer_addr.len() > 0 || trusted_proxies.len() == 0 { return r }
+    let raw: str = r.header("X-Forwarded-For") ?? r.header("X-Real-IP") ?? ""
+    if raw.len() == 0 { return r }
+    let ip: str = forwarded_chain_client_ip(raw, trusted_proxies)
+    if ip.len() > 0 { r.peer_addr = ip }
+    r
+}
+
 priv fn split_target(target: str) -> (str, str) {
     let t: str = target.trim()
     if t.len() == 0 { return ("/", "") }

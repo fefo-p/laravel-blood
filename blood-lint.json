@@ -12,6 +12,8 @@
     "laravel.PageMeta",
     "laravel.PasswordHasher",
     "laravel.PivotPair",
+    "laravel.ActionTokens",
+    "laravel.MultipartConfig",
     "laravel.Faker",
     "laravel.Factory",
     "laravel.RangeSpec",

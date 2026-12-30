@@ -46,7 +46,7 @@ La clave usa la cookie configurada (`cookie`) si está presente; si no, la cabec
 
 ## URLs temporales firmadas
 
-Firma una ruta con `SignedUrl` (HMAC-SHA256 sobre la ruta y la caducidad):
+Firma un método y una ruta/query canónica con `SignedUrl` (HMAC-SHA256 sobre método, ruta con query ordenada y caducidad):
 
 ```blood
 let target: str = SignedUrl.temporary("/downloads/report.pdf", APP_KEY, 900_000, now_ms)
@@ -57,7 +57,7 @@ if !req.has_valid_signature(APP_KEY, now_ms) {
 }
 ```
 
-`SignedUrl.verify` comprueba ruta, `expires` y `signature` en tiempo constante; los parámetros de consulta existentes se conservan. `SignedUrl.sign(path, secret, expires_at_ms)` firma con caducidad explícita y `SignedUrl.signature(...)` devuelve solo la etiqueta hexadecimal.
+`SignedUrl.verify` comprueba el método HTTP, la ruta canónica con todos los parámetros de consulta no reservados (ordenados para que reordenarlos no invalide), `expires` y `signature`; cambiar/añadir/quitar parámetros o usar otro método invalida la firma. `SignedUrl.sign(path, secret, expires_at_ms)` firma una URL GET, `SignedUrl.sign_method(method, path, secret, expires_at_ms)` firma otro método y `SignedUrl.signature(...)` devuelve solo la etiqueta hexadecimal.
 
 ## Localización
 
@@ -97,7 +97,7 @@ let ran: Vec<str> = s.run_due(epoch_ns, { name, ts => run_task(name, ts) })
 
 ## Almacenamiento, subidas y respuestas de ficheros
 
-`Storage` es un almacén en memoria ruta→bytes; `LocalDisk` escribe bajo un directorio raíz y rechaza rutas con `..`:
+`Storage` es un almacén en memoria ruta→bytes; `LocalDisk` escribe bajo un directorio raíz y rechaza traversal y escapes por symlink canonicalizando raíz y candidato con `std.sys.Fs.resolve`:
 
 ```blood
 let store: Storage = Storage.new()
@@ -111,7 +111,7 @@ disk.exists("invoices/1.pdf")?
 disk.read("invoices/1.pdf")?
 ```
 
-`Multipart.parse(req)` decodifica cuerpos `multipart/form-data` en campos y `UploadedFile`:
+`Multipart.parse_with(req, MultipartConfig { max_body_bytes, max_file_bytes, max_field_bytes, max_parts })` decodifica cuerpos `multipart/form-data` con límites explícitos (por defecto: 16 MiB de cuerpo, 10 MiB por archivo, 1 MiB por campo, 1.000 partes); `Multipart.parse(req)` usa los valores por defecto. Valida los archivos con `UploadedFile.allowed_content_type` / `allowed_extension` y sanea nombres con `UploadedFile.safe_name`:
 
 ```blood
 if Multipart.parse(req) is .Some(form) {

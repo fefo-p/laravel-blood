@@ -8,3 +8,9 @@ pub struct Health {
 pub fn health() -> laravel.Response {
     laravel.Response.json(200, Health { status: "ok" })
 }
+
+/// Readiness probe: verifies the configured database with `SELECT 1` and returns 503 when it is
+/// unavailable. Liveness remains `/health`; `/ready` is for load balancers and orchestrators.
+pub fn health_ready() -> laravel.Response needs { sql.Db } {
+    laravel.Health.ready()
+}

@@ -7,6 +7,17 @@ priv layer WallClock(fixed_ns: i64): std.sys.Clock {
     fn sleep(_d: std.time.Duration) {}
 }
 
+priv fn settings_rejected(settings: AppSettings) -> bool {
+    let outcome: Result<(), laravel.ConfigError> = try {
+        let _: () = validate_app_settings(settings)?
+        .Ok(())
+    } catch { error => .Err(error) }
+    match outcome {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+}
+
 priv fn skeleton_key_rejected(settings: AppSettings) -> bool {
     let outcome: Result<(), laravel.ConfigError> = try {
         let _: () = validate_app_key(settings)?
@@ -16,6 +27,23 @@ priv fn skeleton_key_rejected(settings: AppSettings) -> bool {
         .Ok(_) => false,
         .Err(_) => true,
     }
+}
+
+
+priv fn form_token(html: str) -> str {
+    let marker: str = "name=\"_token\" value=\""
+    let start: u64 = html.find(marker) ?? return ""
+    let rest: str = html[start + marker.len()..].clone()
+    let end: u64 = rest.find("\"") ?? return ""
+    rest[..end].clone()
+}
+
+priv fn extract_query_value(text: str, key: str) -> str {
+    let marker: str = "$key="
+    let start: u64 = text.find(marker) ?? return ""
+    let rest: str = text[start + marker.len()..].clone()
+    let end: u64 = rest.find("&") ?? rest.find("\n") ?? rest.find(" ") ?? rest.len()
+    rest[..end].clone()
 }
 
 test "home, health, API health, and compiled CSS respond" {
@@ -123,6 +151,13 @@ test "home, health, API health, and compiled CSS respond" {
         let api_health: laravel.TestResponse = client.get(application, "/api/health")
         assert api_health.status_is(200)
         assert (api_health.text() ?? "").contains("\"status\":\"ok\"")
+        let ready: laravel.TestResponse = client.get(application, "/ready")
+        assert ready.status_is(200)
+        assert ready.see("\"status\":\"ok\"")
+        assert ready.see("\"database\":\"ok\"")
+        let api_ready: laravel.TestResponse = client.get(application, "/api/ready")
+        assert api_ready.status_is(200)
+        assert api_ready.see("\"database\":\"ok\"")
 
         let docs_redirect: laravel.TestResponse = client.get(application, "/docs")
         assert docs_redirect.status_is(302)
@@ -289,6 +324,8 @@ test "home, health, API health, and compiled CSS respond" {
 
         assert application.url("home", []) == .Some("/")
         assert application.url("api.health", []) == .Some("/api/health")
+        assert application.url("ready", []) == .Some("/ready")
+        assert application.url("api.ready", []) == .Some("/api/ready")
         assert application.url("docs", []) == .Some("/docs")
         assert application.url("docs.page", [("file", "README.md")]) == .Some("/docs/README.md")
         assert application.url("docs.es", []) == .Some("/docs/es")
@@ -336,12 +373,14 @@ test "starter boot encrypts database session payloads" {
     provide {
         WallClock(1_798_649_897_123_456_789),
         std.sys.Random.Fixed,
+        std.sys.SystemFs,
         sql.sqlite.Memory,
         laravel.Sessions.Database,
     } {
         let settings: AppSettings = AppSettings {
             app_env: "production",
             app_key: "base64:MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY=",
+            session_secure: true,
         }
         app.boot_app(settings)?
         let now: u64 = app.now_ms()
@@ -373,6 +412,7 @@ test "production settings hide docs and require a real APP_KEY" {
         app_env: "production",
         app_version: "1.2.3",
         app_key: "base64:MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY=",
+        session_secure: true,
     }
     provide {
         std.sys.Clock.Fixed,
@@ -439,5 +479,113 @@ test "SQLite hardening restricts the database and sidecar permissions to owner-o
             }
         }
         assert (std.sys.Fs.stat(db_path)?.mode & 0o777) == 0o600
+    }
+}
+
+test "auth scaffolding registers, verifies email, logs in/out, and resets password" {
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Live,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        app.AppActions(AppSettings { app_env: "testing" }),
+        app.Http(AppSettings { app_env: "testing" }),
+    } {
+        let settings: AppSettings = AppSettings { app_env: "testing" }
+        let application: laravel.Application<()> = build_app_with(settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+
+        let register_page: laravel.TestResponse = client.get(application, "/register")
+        assert register_page.status_is(200)
+        let csrf: str = form_token(register_page.text() ?? "")
+        assert csrf.len() == 64
+        let registered: laravel.TestResponse = client.post_form(
+            application,
+            "/register",
+            "_token=$csrf&name=Ada&email=Ada%40Example.com&password=password123&password_confirmation=password123",
+        )
+        assert registered.status_is(303) && registered.location() == .Some("/")
+        assert client.cookie("laravel_session") is .Some(_)
+        let .Some(user) = app.user_by_email("ada@example.com")? else { assert false; return }
+        assert user.email == "ada@example.com"
+        assert user.password_hash.starts_with("pbkdf2_sha256$")
+        assert Mail.len() == 1
+
+        // Verify the emailed token and mark the account verified.
+        let mail_text: str = (Mail.last() ?? MailMessage.new("", "", "")).text_body ?? ""
+        let verify_token: str = extract_query_value(mail_text, "token")
+        assert verify_token.starts_with("at_")
+        let verified: laravel.TestResponse = client.get(application, "/email/verify?token=$verify_token&email=ada%40example.com")
+        assert verified.status_is(303) && verified.location() == .Some("/login")
+        let updated: Option<app.User> = app.user_by_id(user.id)?
+        assert updated is .Some(u) && u.email_verified_at_ms is .Some(_)
+
+        // Start a fresh session and login with the registered credentials.
+        let fresh: laravel.TestClient = laravel.TestClient.new()
+        let login_page: laravel.TestResponse = fresh.get(application, "/login")
+        let login_csrf: str = form_token(login_page.text() ?? "")
+        let wrong: laravel.TestResponse = fresh.post_form(
+            application,
+            "/login",
+            "_token=$login_csrf&email=ada%40example.com&password=wrongpassword",
+        )
+        assert wrong.status_is(303) && wrong.location() == .Some("/login")
+        let login_csrf2: str = form_token(fresh.get(application, "/login").text() ?? "")
+        let logged_in: laravel.TestResponse = fresh.post_form(
+            application,
+            "/login",
+            "_token=$login_csrf2&email=ada%40example.com&password=password123&remember=1",
+        )
+        assert logged_in.status_is(303) && logged_in.location() == .Some("/")
+        assert fresh.cookie("laravel_remember") is .Some(_)
+        let account: laravel.TestResponse = fresh.get(application, "/account")
+        assert account.status_is(200) && account.see("ada@example.com") && account.see("verified")
+        let account_csrf: str = form_token(account.text() ?? "")
+        let logged_out: laravel.TestResponse = fresh.post_form(application, "/logout", "_token=$account_csrf")
+        assert logged_out.status_is(303) && logged_out.location() == .Some("/login")
+        let guarded: laravel.TestResponse = fresh.get(application, "/account")
+        assert guarded.status_is(302) && guarded.location() == .Some("/login")
+
+        // Password reset with a stateful single-use ActionToken.
+        let before_mail: u64 = Mail.len()
+        let forgot_page: laravel.TestResponse = fresh.get(application, "/password/forgot")
+        let forgot_csrf: str = form_token(forgot_page.text() ?? "")
+        let forgot: laravel.TestResponse = fresh.post_form(
+            application,
+            "/password/forgot",
+            "_token=$forgot_csrf&email=ada%40example.com",
+        )
+        assert forgot.status_is(303) && forgot.location() == .Some("/login")
+        assert Mail.len() == before_mail + 1
+        let reset_text: str = (Mail.last() ?? MailMessage.new("", "", "")).text_body ?? ""
+        let reset_token: str = extract_query_value(reset_text, "token")
+        assert reset_token.starts_with("at_")
+        let reset_page: laravel.TestResponse = fresh.get(application, "/password/reset?token=$reset_token&email=ada%40example.com")
+        assert reset_page.status_is(200)
+        let reset_csrf: str = form_token(reset_page.text() ?? "")
+        let reset: laravel.TestResponse = fresh.post_form(
+            application,
+            "/password/reset",
+            "_token=$reset_csrf&token=$reset_token&email=ada%40example.com&password=newpassword123&password_confirmation=newpassword123",
+        )
+        assert reset.status_is(303) && reset.location() == .Some("/login")
+        let replay: laravel.TestResponse = fresh.post_form(
+            application,
+            "/password/reset",
+            "_token=$reset_csrf&token=$reset_token&email=ada%40example.com&password=anotherpass123&password_confirmation=anotherpass123",
+        )
+        assert replay.status_is(303) && replay.location() == .Some("/password/forgot")
+        let login_csrf3: str = form_token(fresh.get(application, "/login").text() ?? "")
+        let new_login: laravel.TestResponse = fresh.post_form(
+            application,
+            "/login",
+            "_token=$login_csrf3&email=ada%40example.com&password=newpassword123",
+        )
+        assert new_login.status_is(303) && new_login.location() == .Some("/")
     }
 }

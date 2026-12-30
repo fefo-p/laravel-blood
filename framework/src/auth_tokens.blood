@@ -309,3 +309,163 @@ priv fn stamp_i64(value: u64) -> i64 {
 priv fn saturating_add_u64(a: u64, b: u64) -> u64 {
     if std.u64.MAX - a < b { std.u64.MAX } else { a + b }
 }
+
+/// Stateful single-use action tokens for password reset and email verification. Tokens are random
+/// (32-byte hex with `at_` prefix), only their BLAKE3 hash is stored, and each token is bound to a
+/// purpose, user, and credential fingerprint (for example the current password hash or email).
+pub struct ActionTokens {}
+
+/// Table migration for one-time action tokens (reserved version `900008`).
+pub fn action_token_migrations() -> Vec<Migration> {
+    [Migration.new(900008, "laravel_create_action_tokens").create_table("action_tokens", |mut t: TableBuilder| {
+        t.id()
+        t.string("token_hash", max: 64, unique: true)
+        t.string("purpose", max: 32)
+        t.big_integer("user_id")
+        t.string("credential_hash", max: 64)
+        t.big_integer("created_at_ms")
+        t.big_integer("expires_at_ms")
+        t.big_integer("consumed_at_ms", nullable: true)
+        t.big_integer("revoked_at_ms", nullable: true)
+        t.index(["user_id", "purpose"])
+    })]
+}
+
+priv fn action_token_hash(plaintext: str) -> str {
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(plaintext))
+    std.enc.hex_str(digest)
+}
+
+/// Keyed digest of a credential value (password hash, email, or other account state) bound into
+/// an [[ActionTokens]] token. Pass the current value when issuing and when consuming.
+pub fn ActionTokens.credential_fingerprint(credential: str) -> str {
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(credential))
+    std.enc.hex_str(digest)
+}
+
+/// Issues a single-use token for `purpose`/`user_id`, invalidating prior active tokens of the same
+/// purpose/user. `credential` should be the current password hash or email (the value checked again
+/// on consumption, so password/email changes invalidate outstanding tokens).
+pub fn ActionTokens.issue(
+    purpose: TokenPurpose,
+    user_id: i64,
+    credential: str,
+    now_ms: u64,
+    ttl_ms: u64,
+) -> str needs { sql.Db, std.sys.Random } fails { sql.Error, std.os.Errno } {
+    let _ = Migrator.up(action_token_migrations())?
+    let random: Vec<u8> = std.sys.Random.bytes(32)?
+    let plaintext: str = "at_"
+    plaintext.push(std.enc.hex_str(random.view_of()))
+    let hash: str = action_token_hash(plaintext)
+    let credential_hash: str = ActionTokens.credential_fingerprint(credential)
+    let created: i64 = stamp_i64(now_ms)
+    let expires_u64: u64 = if now_ms > std.u64.MAX - ttl_ms { std.u64.MAX } else { now_ms + ttl_ms }
+    let expires: i64 = stamp_i64(expires_u64)
+    let purpose_text: str = purpose_label(purpose)
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        provide { sql.InTx(tx.id()) } {
+            let _ = sql.exec(
+                "UPDATE action_tokens SET revoked_at_ms = ? WHERE user_id = ? AND purpose = ? AND consumed_at_ms IS NULL AND revoked_at_ms IS NULL",
+                [sql.int(created), sql.int(user_id), sql.text(purpose_text.clone())],
+            )?
+            let _ = sql.exec(
+                "INSERT INTO action_tokens (token_hash, purpose, user_id, credential_hash, created_at_ms, expires_at_ms, consumed_at_ms, revoked_at_ms) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)",
+                [
+                    sql.text(hash.clone()),
+                    sql.text(purpose_text.clone()),
+                    sql.int(user_id),
+                    sql.text(credential_hash.clone()),
+                    sql.int(created),
+                    sql.int(expires),
+                ],
+            )?
+        }
+    })?
+    plaintext
+}
+
+/// Consumes a valid token atomically exactly once. Returns `false` for unknown/malformed/reused/
+/// revoked/expired tokens, wrong purpose/user, or a different credential fingerprint.
+pub fn ActionTokens.consume(
+    purpose: TokenPurpose,
+    token: str,
+    user_id: i64,
+    credential: str,
+    now_ms: u64,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(action_token_migrations())?
+    if token.len() < 16 || !token.starts_with("at_") { return false }
+    let hash: str = action_token_hash(token)
+    let credential_hash: str = ActionTokens.credential_fingerprint(credential)
+    let stamp: i64 = stamp_i64(now_ms)
+    let changed: i64 = sql.exec(
+        "UPDATE action_tokens SET consumed_at_ms = ? WHERE token_hash = ? AND purpose = ? AND user_id = ? AND credential_hash = ? AND consumed_at_ms IS NULL AND revoked_at_ms IS NULL AND expires_at_ms > ?",
+        [
+            sql.int(stamp),
+            sql.text(hash),
+            sql.text(purpose_label(purpose)),
+            sql.int(user_id),
+            sql.text(credential_hash),
+            sql.int(stamp),
+        ],
+    )?
+    changed == 1
+}
+
+/// Whether a token is currently valid without consuming it. Prefer [[ActionTokens.consume]] for
+/// the actual password change/verification step so it cannot be replayed.
+pub fn ActionTokens.verify(
+    purpose: TokenPurpose,
+    token: str,
+    user_id: i64,
+    credential: str,
+    now_ms: u64,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(action_token_migrations())?
+    if token.len() < 16 || !token.starts_with("at_") { return false }
+    let hash: str = action_token_hash(token)
+    let credential_hash: str = ActionTokens.credential_fingerprint(credential)
+    let found: Option<i64> = sql.scalar_opt<i64>(
+        "SELECT 1 FROM action_tokens WHERE token_hash = ? AND purpose = ? AND user_id = ? AND credential_hash = ? AND consumed_at_ms IS NULL AND revoked_at_ms IS NULL AND expires_at_ms > ? LIMIT 1",
+        [
+            sql.text(hash),
+            sql.text(purpose_label(purpose)),
+            sql.int(user_id),
+            sql.text(credential_hash),
+            sql.int(stamp_i64(now_ms)),
+        ],
+    )?
+    found is .Some(_)
+}
+
+/// Revokes every active token for `user_id`/`purpose` and returns how many changed.
+pub fn ActionTokens.revoke(user_id: i64, purpose: TokenPurpose, now_ms: u64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(action_token_migrations())?
+    let changed: i64 = sql.exec(
+        "UPDATE action_tokens SET revoked_at_ms = ? WHERE user_id = ? AND purpose = ? AND consumed_at_ms IS NULL AND revoked_at_ms IS NULL",
+        [sql.int(stamp_i64(now_ms)), sql.int(user_id), sql.text(purpose_label(purpose))],
+    )?
+    changed.to_u64()
+}
+
+/// Revokes every active action token for `user_id` and returns how many changed.
+pub fn ActionTokens.revoke_all(user_id: i64, now_ms: u64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(action_token_migrations())?
+    let changed: i64 = sql.exec(
+        "UPDATE action_tokens SET revoked_at_ms = ? WHERE user_id = ? AND consumed_at_ms IS NULL AND revoked_at_ms IS NULL",
+        [sql.int(stamp_i64(now_ms)), sql.int(user_id)],
+    )?
+    changed.to_u64()
+}
+
+/// Deletes expired/consumed/revoked rows older than `before_ms` and returns how many were removed.
+pub fn ActionTokens.cleanup(before_ms: u64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let _ = Migrator.up(action_token_migrations())?
+    let cutoff: i64 = stamp_i64(before_ms)
+    let changed: i64 = sql.exec(
+        "DELETE FROM action_tokens WHERE expires_at_ms <= ? OR (consumed_at_ms IS NOT NULL AND consumed_at_ms <= ?) OR (revoked_at_ms IS NOT NULL AND revoked_at_ms <= ?)",
+        [sql.int(cutoff), sql.int(cutoff), sql.int(cutoff)],
+    )?
+    changed.to_u64()
+}

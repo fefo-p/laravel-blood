@@ -26,6 +26,45 @@ pub fn UploadedFile.text(file: UploadedFile) -> Option<str> {
     }
 }
 
+/// Lowercase extension of the uploaded filename without the dot (empty when absent).
+pub fn UploadedFile.extension(file: UploadedFile) -> str {
+    let name: str = file.filename.trim().clone()
+    let slash: u64 = name.rfind("/") ?? 0
+    let base: str = if name.contains("/") || name.contains("\\") { name[slash + 1..].clone() } else { name.clone() }
+    let dot: u64 = base.rfind(".") ?? base.len()
+    if dot >= base.len() || dot == 0 { return "" }
+    std.text.ascii_lower_str(base[dot + 1..].clone())
+}
+
+/// Whether the declared content type matches one of `allowed` (case-insensitive, ignores
+/// parameters such as `; charset=`). This checks the client-provided header; combine it with
+/// magic-byte checks or a scanner when a file is security-sensitive.
+pub fn UploadedFile.allowed_content_type(file: UploadedFile, allowed: Vec<str>) -> bool {
+    let actual: str = file.content_type.trim().clone()
+    let semi: u64 = actual.find(";") ?? actual.len()
+    let mime: str = std.text.ascii_lower_str(actual[..semi].trim().clone())
+    for item in allowed {
+        let candidate: str = std.text.ascii_lower_str(item.trim().clone())
+        if candidate == mime { return true }
+    }
+    false
+}
+
+/// Whether the uploaded file extension matches one of `allowed` (case-insensitive).
+pub fn UploadedFile.allowed_extension(file: UploadedFile, allowed: Vec<str>) -> bool {
+    let actual: str = UploadedFile.extension(file)
+    if actual.len() == 0 { return false }
+    for item in allowed {
+        if std.text.ascii_lower_str(item.trim().clone()) == actual { return true }
+    }
+    false
+}
+
+/// Sanitized filename suitable for `Content-Disposition` or display.
+pub fn UploadedFile.safe_name(file: UploadedFile) -> str {
+    safe_filename(file.filename)
+}
+
 /// Fields and files parsed from a multipart request.
 pub struct MultipartForm {
     pub fields: Input,
@@ -71,15 +110,41 @@ pub fn Multipart.boundary(content_type: str) -> Option<str> {
     .None
 }
 
-/// Parses a multipart request into [[MultipartForm]], or `None` when the request is not
-/// multipart, has no boundary, or is malformed.
+/// Limits applied while parsing a multipart request. `parse` uses safe defaults; use
+/// `parse_with` to tune them per endpoint (and also enforce limits at the reverse proxy).
+pub const MULTIPART_MAX_BODY_BYTES: u64 = 16_777_216
+pub const MULTIPART_MAX_FILE_BYTES: u64 = 10_485_760
+pub const MULTIPART_MAX_FIELD_BYTES: u64 = 1_048_576
+pub const MULTIPART_MAX_PARTS: u64 = 1_000
+
+pub struct MultipartConfig {
+    pub max_body_bytes: u64 = MULTIPART_MAX_BODY_BYTES,
+    pub max_file_bytes: u64 = MULTIPART_MAX_FILE_BYTES,
+    pub max_field_bytes: u64 = MULTIPART_MAX_FIELD_BYTES,
+    pub max_parts: u64 = MULTIPART_MAX_PARTS,
+}
+
+/// Default upload limits (16 MiB total body, 10 MiB per file, 1 MiB per text field, 1,000 parts).
+pub fn Multipart.default_config() -> MultipartConfig {
+    MultipartConfig {}
+}
+
+/// Parses a multipart request using [[Multipart.default_config]], or `None` when the request is
+/// not multipart, is malformed, or exceeds the default limits.
 pub fn Multipart.parse(req: Request) -> Option<MultipartForm> {
+    Multipart.parse_with(req, Multipart.default_config())
+}
+
+/// Parses a multipart request with explicit limits. Returns `None` when the body/file/field/part
+/// limits are exceeded, so callers should reject the upload rather than ignore `None`.
+pub fn Multipart.parse_with(req: Request, config: MultipartConfig) -> Option<MultipartForm> {
     if !Multipart.is_multipart(req) { return .None }
     let .Some(content_type) = req.header("Content-Type") else { return .None }
     let .Some(boundary) = Multipart.boundary(content_type) else { return .None }
     if boundary.len() == 0 || boundary.len() > 200 { return .None }
     let body: Vec<u8> = req.raw_body().to_vec()
-    multipart_parse_bytes(body.view_of(), boundary)
+    if body.len() > config.max_body_bytes { return .None }
+    multipart_parse_bytes(body.view_of(), boundary, config)
 }
 
 priv fn find_bytes(haystack: [u8], needle: [u8], from: u64) -> Option<u64> {
@@ -108,7 +173,7 @@ priv fn bytes_as_str(bytes: [u8]) -> Option<str> {
     }
 }
 
-priv fn multipart_parse_bytes(body: [u8], boundary: str) -> Option<MultipartForm> {
+priv fn multipart_parse_bytes(body: [u8], boundary: str, config: MultipartConfig) -> Option<MultipartForm> {
     let delimiter: Vec<u8> = std.bytes.of_str("--$boundary")
     let crlf_delimiter: Vec<u8> = std.bytes.of_str("\r\n--$boundary")
     let first: u64 = find_bytes(body, delimiter.view_of(), 0)?
@@ -125,7 +190,7 @@ priv fn multipart_parse_bytes(body: [u8], boundary: str) -> Option<MultipartForm
     }
     let fields: Input = Input.new()
     let files: Vec<UploadedFile> = []
-    let limit: u64 = 10_000
+    let limit: u64 = config.max_parts
     let guard: u64 = 0
     while pos < body.len() && guard < limit {
         guard += 1
@@ -133,7 +198,7 @@ priv fn multipart_parse_bytes(body: [u8], boundary: str) -> Option<MultipartForm
         let .Some(end) = next else { break }
         if end > pos {
             let part: Vec<u8> = body[pos..end].to_vec()
-            multipart_add_part(mut fields, mut files, part.view_of())?
+            multipart_add_part(mut fields, mut files, part.view_of(), config)?
         }
         let after: u64 = end + crlf_delimiter.len()
         if after + 2 <= body.len() && body[after] == '-' && body[after + 1] == '-' {
@@ -151,7 +216,7 @@ priv fn multipart_parse_bytes(body: [u8], boundary: str) -> Option<MultipartForm
     .Some(MultipartForm { fields, files })
 }
 
-priv fn multipart_add_part(mut fields: Input, mut files: Vec<UploadedFile>, part: [u8]) -> Option<()> {
+priv fn multipart_add_part(mut fields: Input, mut files: Vec<UploadedFile>, part: [u8], config: MultipartConfig) -> Option<()> {
     let crlf_sep: Vec<u8> = std.bytes.of_str("\r\n\r\n")
     let lf_sep: Vec<u8> = std.bytes.of_str("\n\n")
     let crlf_end: Option<u64> = find_bytes(part, crlf_sep.view_of(), 0)
@@ -188,6 +253,7 @@ priv fn multipart_add_part(mut fields: Input, mut files: Vec<UploadedFile>, part
     if field_name.len() == 0 { return .Some(()) }
     match filename {
         .Some(file_name) => {
+            if data.len() > config.max_file_bytes { return .None }
             files.push(UploadedFile {
                 field: field_name,
                 filename: file_name,
@@ -196,6 +262,7 @@ priv fn multipart_add_part(mut fields: Input, mut files: Vec<UploadedFile>, part
             })
         },
         .None => {
+            if data.len() > config.max_field_bytes { return .None }
             if bytes_as_str(data.view_of()) is .Some(text) {
                 fields.add(field_name, text)
             }
@@ -318,15 +385,38 @@ pub fn LocalDisk.new(root: str) -> LocalDisk {
     LocalDisk { root: root.clone() }
 }
 
-/// Absolute or relative path for a safe storage key, or `None` when the key is unsafe.
-pub fn LocalDisk.resolve(disk: LocalDisk, path: str) -> Option<str> {
+/// Canonical absolute path for a safe storage key under the disk root, or `None` when the key is
+/// unsafe, escapes the root through `..` or a symlink, or cannot be resolved. Creates nothing.
+pub fn LocalDisk.resolve(disk: LocalDisk, path: str) -> Option<str> needs { std.sys.Fs } {
     if !safe_storage_path(path) { return .None }
-    .Some(std.path.join(disk.root, path))
+    let root_real: Option<str> = try {
+        .Some(std.sys.Fs.resolve(disk.root)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(base) = root_real else { return .None }
+    let candidate: str = std.path.join(base, path)
+    let candidate_real: Option<str> = try {
+        .Some(std.sys.Fs.resolve(candidate)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let .Some(resolved) = candidate_real else { return .None }
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    if resolved == base || std.path.is_under_in(flavor, resolved, base) {
+        .Some(resolved)
+    } else {
+        .None
+    }
 }
 
 /// Writes `data` under `path`, creating parent directories. Fails `std.sys.IoError` on I/O
 /// failures; unsafe keys leave the disk unchanged and return `false` from `put`.
 pub fn LocalDisk.write(disk: LocalDisk, path: str, data: [u8]) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !safe_storage_path(path) { fail std.sys.IoError { path: path.clone(), kind: std.sys.IoKind.Invalid } }
+    if !std.sys.Fs.exists(disk.root)? {
+        std.sys.Fs.make_dir_all(disk.root)?
+    }
     let .Some(full) = disk.resolve(path) else { fail std.sys.IoError { path: path.clone(), kind: std.sys.IoKind.Invalid } }
     let parent: str = try { std.path.parent(full)? } catch { std.NotFound { .. } => disk.root.clone() }
     if parent.len() > 0 && !std.sys.Fs.exists(parent)? {

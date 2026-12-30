@@ -46,7 +46,18 @@ if stronger.needs_rehash(encoded) {
 
 ## Tokens de restablecimiento y verificación
 
-`ActionToken` emite tokens HMAC-SHA256 sin estado ligados a propósito, usuario, caducidad y secreto:
+Prefiere la API con estado **`ActionTokens`** para restablecimiento de contraseña y verificación de email: guarda solo un hash BLAKE3 de un token aleatorio `at_...`, lo liga a propósito/usuario/huella de credencial (hash de contraseña actual o email), invalida tokens anteriores, permite revocación y consume el token de forma atómica exactamente una vez:
+
+```blood
+let token: str = ActionTokens.issue(.PasswordReset, user_id, current_password_hash, now_ms, 3_600_000)?
+// enviar /password/reset?token=$token al email del usuario
+if ActionTokens.consume(.PasswordReset, token, user_id, current_password_hash, now_ms)? {
+    // actualizar contraseña; los tokens viejos se revocan y el cambio de credencial invalida enlaces pendientes
+}
+ActionTokens.revoke(user_id, .PasswordReset, now_ms)?
+```
+
+`ActionToken` sigue disponible para tokens HMAC-SHA256 sin estado ligados a propósito, usuario, caducidad y secreto (no son de un solo uso):
 
 ```blood
 let token: str = ActionToken.issue(.PasswordReset, user_id, APP_KEY, now_ms, 3_600_000)

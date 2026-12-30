@@ -1,6 +1,6 @@
 # 16 — Auditoría externa: brechas frente a Laravel, Rust y Go, y guía de verificación
 
-Documento de trabajo relevado sobre **Laravel Bloodline 0.31.9** (toolchain Blood 0.0.27) y publicado con 0.31.10, que solo incorpora esta guía y el bump de versión.
+Documento de trabajo relevado sobre **Laravel Bloodline 0.31.9** (toolchain Blood 0.0.27). La sección 6 registra las correcciones aplicadas en 0.32.0.
 Fecha de relevamiento: 2026-12-30.
 Aplicación de prueba: `/Users/fefo/Developer/Sites/testing` (copia descartable en `/tmp` o en el directorio temporal del laboratorio).
 
@@ -567,3 +567,25 @@ web.with(laravel.Middleware.Throttle(laravel.ThrottleConfig.per_minute(3)), |mut
 ```
 
 Después de editar: `blood check` debe decir `ok: check`. Para limpiar el laboratorio, detener `blood run` y borrar la copia `/tmp/testing-audit-*`; nunca copiar estas rutas al proyecto real.
+
+
+---
+
+## 6. Estado de correcciones (0.32.0)
+
+Las brechas P0/P1 detectadas en la auditoría se corrigieron o mitigaron en 0.32.0 y quedaron trazadas como issues #10–#23:
+
+- **#10 `SignedUrl`**: ahora firma método HTTP + ruta con query canónica ordenada + expiración; añadidos `sign_method` / `temporary_method` y pruebas de tampering.
+- **#11 throttle**: el starter resuelve el peer desde cabeceras de proxy solo si `APP_TRUSTED_PROXIES` está configurado, monta limitación por ruta (`RATE_LIMIT_PER_MINUTE`, por defecto 120) y documenta que el puerto debe quedar en loopback detrás del proxy.
+- **#12 correo**: el starter cablea `Mail.Smtp(SmtpConfig.from_config(config))` en todas las ramas de base de datos y `Log.File` crea/ajusta el log a `0600`; `Mail.Log` queda solo como capa explícita de desarrollo/pruebas.
+- **#13 drivers**: el starter provee `HttpTransport.Live`/`http.Client.Live`/`http.DnsLookup` y `Broadcast.Configured` (Memory o Reverb/Pusher según `.env`), además de SMTP; S3/SQS/Redis queue/storage siguen siendo constructores configurables para el código de aplicación.
+- **#14 caché/rate limit**: `CacheStore.Database` usa transacciones con bloqueo/actualizaciones atómicas para `put`/`increment`/locks/tags; `RateLimiter.Cache` usa `increment_with_ttl`; `CacheStore.Memory` serializa operaciones compuestas.
+- **#15 readiness**: el starter expone `/ready` y `/api/ready` mediante `Health.ready()` con `SELECT 1` y 503 seguro.
+- **#16 errores de worker**: el hijo captura estado/stderr; el padre registra el fallo con método/ruta y devuelve un error seguro estructurado en vez de `Worker response was not valid JSON`.
+- **#17 configuración**: `validate_app_settings` exige `SESSION_SECURE=true` y un `SESSION_SAME_SITE` válido fuera de `local`/`testing`; el starter usa `Config.load_cascade`; SameSite es configurable.
+- **#18 tokens de acción**: se añadió `ActionTokens` con almacenamiento SQL, hash BLAKE3, consumo atómico de un solo uso, huella de credencial, revocación y limpieza; el flujo de reset/verificación del starter lo usa.
+- **#19 auth**: el starter incluye registro, login, logout, cuenta protegida, remember-me firmado, reset de contraseña, verificación de email y guardas `Auth.require_user`/`require_guest`; middleware de auth/guest/can quedan documentados como guardas de handler por las restricciones de servicios del kernel.
+- **#20 MySQL**: se mantiene la advertencia explícita en README y docs sobre TCP plano, autenticación `mysql_native_password` e interpolación con escape propio; para producción se exige TLS en un proxy confiable y red privada. TLS nativo, prepared statements del servidor y pooling completo siguen fuera de 0.32.0 y quedan documentados como limitación conocida de esta capa.
+- **#21 uploads/storage**: `MultipartConfig` con límites de cuerpo/archivo/campo/partes, helpers de tipo/extensión/nombre seguro y `LocalDisk` con resolución canónica que rechaza symlinks fuera de la raíz.
+- **#22 paridad**: añadidas reglas de validación `ip`/`ipv4`/`ipv6`/`mac`/`date`/`json` y comandos `route:list`/`config:validate`; el resto del backlog queda inventariado en la sección 2.
+- **#23 docs**: documentación actualizada (claves, cascada, SignedUrl, ActionTokens, uploads, auth, links) y `skeleton/blood-lint.json` sincronizado con el repo.

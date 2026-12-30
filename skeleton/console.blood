@@ -12,6 +12,8 @@ fn print_console_help() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  migrate                     Apply pending migrations")
     std.sys.Stdio.eprintln("  migrate:status              Show applied and pending migrations")
     std.sys.Stdio.eprintln("  migrate:rollback [steps]    Roll back the latest batch or N migrations")
+    std.sys.Stdio.eprintln("  route:list                  List registered application routes")
+    std.sys.Stdio.eprintln("  config:validate             Validate required application configuration")
     std.sys.Stdio.eprintln("  make:controller NAME        Generate an HTTP controller")
     std.sys.Stdio.eprintln("  make:model NAME             Generate a model row struct")
     std.sys.Stdio.eprintln("  make:migration NAME [VER]   Generate a migration")
@@ -66,7 +68,7 @@ fn run_migration_command(command: str, args: Vec<str>) -> u8 needs { sql.Db, std
     1
 }
 
-pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, laravel.ConfigError, std.os.Errno } {
+pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError } {
     provide { std.sys.Host, crypto.Unaudited, tls.Unaudited } {
         let raw_args: Vec<str> = std.os.args()
         let args: Vec<str> = if raw_args.len() > 0 && raw_args[0].ends_with(".blood") {
@@ -86,6 +88,59 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, http.RouteConflict, lara
                 std.sys.Stdio.eprintln(line)
             }
             return result.code
+        }
+        if command == "route:list" {
+            let config: laravel.Config = laravel.Config.load(".env", laravel.config_keys())?
+            let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
+            let application: laravel.Application<()> = laravel.build_app_with(settings)
+            if application.router.error() is .Some(message) {
+                std.sys.Stdio.eprintln("Route table error: $message")
+                return 1
+            }
+            let names: Vec<str> = application.router.route_names()
+            let found: u64 = 0
+            for route in application.router.routes {
+                if route.method is .Any {
+                    std.sys.Stdio.eprintln("ANY\t${route.path}\t${route.name}")
+                    found += 1
+                    continue
+                }
+                std.sys.Stdio.eprintln("${route.method.as_str()}\t${route.path}\t${route.name}")
+                found += 1
+            }
+            let _ = names
+            std.sys.Stdio.eprintln("$found route(s)")
+            return 0
+        }
+        if command == "config:validate" {
+            let config: laravel.Config = laravel.Config.load_cascade(
+                ".env",
+                std.sys.Env.var("APP_ENV") ?? "local",
+                laravel.config_keys(),
+            )?
+            let problems: Vec<str> = config.check([
+                ("APP_ENV", "required"),
+                ("APP_KEY", "required"),
+                ("APP_DEBUG", "bool"),
+                ("APP_PORT", "u16"),
+                ("SESSION_LIFETIME", "u64"),
+                ("SESSION_SECURE", "bool"),
+            ])
+            if problems.len() > 0 {
+                for problem in problems {
+                    std.sys.Stdio.eprintln("config error: $problem")
+                }
+                return 1
+            }
+            let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
+            laravel.validate_app_settings(settings) catch {
+                err => {
+                    std.sys.Stdio.eprintln("config error: ${err.message}")
+                    return 1
+                },
+            }
+            std.sys.Stdio.eprintln("ok: configuration")
+            return 0
         }
         if command != "migrate" && command != "migrate:status" && command != "migrate:rollback" {
             std.sys.Stdio.eprintln("unknown command `$command`; run `laravel-blood list` for usage")

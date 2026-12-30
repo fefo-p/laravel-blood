@@ -87,6 +87,33 @@ test "action tokens bind purpose, subject, secret, and expiry" {
     assert !ActionToken.verify(.EmailVerification, verification, 7, secret, 1_000)
 }
 
+test "stateful action tokens are single-use, credential-bound, and revocable" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
+        let issued: str = ActionTokens.issue(.PasswordReset, 42, "password-hash-v1", 10_000, 5_000)?
+        assert issued.starts_with("at_") && issued.len() > 50
+        assert ActionTokens.verify(.PasswordReset, issued, 42, "password-hash-v1", 10_000)?
+        assert !ActionTokens.verify(.EmailVerification, issued, 42, "password-hash-v1", 10_000)?
+        assert !ActionTokens.verify(.PasswordReset, issued, 43, "password-hash-v1", 10_000)?
+        assert !ActionTokens.verify(.PasswordReset, issued, 42, "password-hash-v2", 10_000)?
+        assert !ActionTokens.verify(.PasswordReset, issued, 42, "password-hash-v1", 15_000)?
+        assert ActionTokens.consume(.PasswordReset, issued, 42, "password-hash-v1", 10_100)?
+        assert !ActionTokens.consume(.PasswordReset, issued, 42, "password-hash-v1", 10_200)?
+        assert !ActionTokens.verify(.PasswordReset, issued, 42, "password-hash-v1", 10_200)?
+
+        let first: str = ActionTokens.issue(.PasswordReset, 7, "hash-a", 1_000, 10_000)?
+        let second: str = ActionTokens.issue(.PasswordReset, 7, "hash-a", 1_100, 10_000)?
+        assert !ActionTokens.verify(.PasswordReset, first, 7, "hash-a", 1_200)?
+        assert ActionTokens.verify(.PasswordReset, second, 7, "hash-a", 1_200)?
+        assert ActionTokens.revoke(7, .PasswordReset, 1_300)? == 1
+        assert !ActionTokens.consume(.PasswordReset, second, 7, "hash-a", 1_400)?
+
+        let verify_token: str = ActionTokens.issue(.EmailVerification, 9, "ada@example.com", 2_000, 10_000)?
+        assert ActionTokens.revoke_all(9, 2_100)? == 1
+        assert !ActionTokens.consume(.EmailVerification, verify_token, 9, "ada@example.com", 2_200)?
+        assert ActionTokens.cleanup(100_000)? >= 1
+    }
+}
+
 test "API tokens issue, verify, check abilities, authorize, and revoke" {
     provide { std.sys.Clock.Fixed, std.sys.Random.Live, sql.sqlite.Memory } {
         let issued: IssuedApiToken = ApiTokens.issue(7, "cli", ["posts:read", "posts:*"], 10_000, .Some(5_000))?

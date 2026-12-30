@@ -84,7 +84,7 @@ Consulta el [Capítulo 13 — Despliegue](13-deploy.md) para ver las configuraci
 | Base de datos | `sql.sqlite.Open`, `laravel.Mysql`, `sql.pg.Pooled` | `sql.sqlite.Memory` |
 | Sesiones | `Sessions.Database` o `Sessions.Redis` | `Sessions.Memory` |
 | Caché | `CacheStore.Database` o `CacheStore.Redis` | `CacheStore.Memory` |
-| Correo | `Mail.Smtp` (o `Mail.Log`) | `Mail.Memory` |
+| Correo | `Mail.Smtp` (por defecto en el starter) | `Mail.Memory` |
 | Cola | `DatabaseQueue`, `RedisQueue` o `SqsQueue` | `Queue` en memoria o `DatabaseQueue` |
 | Almacenamiento | `LocalDisk` o `S3Disk` | `Storage` en memoria o `LocalDisk` |
 | Broadcasting | `Broadcast.Memory` o `Broadcast.Reverb` + `WebSocket` | `BroadcastHub` / `Broadcast.Memory` |
@@ -119,7 +119,7 @@ Lista de verificación antes de compartir o alojar:
 ## Dónde mirar después
 
 - Código fuente del framework: `vendor/laravel_bloodline/src/` (Blood legible y verificado por tipos).
-- Demostración de calentamiento con cobertura completa de funciones: el directorio `demo/` en el repositorio de Laravel Bloodline (seguidor de proyectos Helix: autenticación, proyectos/tareas/etiquetas/comentarios, caché del panel, colas, eventos, modo oscuro de Tailwind).
+- La cobertura del starter y ejemplos viven en `skeleton/tests/Feature/app_tests.blood` y los capítulos de `docs/`; consulta la guía de auditoría externa para las brechas de paridad restantes.
 - Referencia del lenguaje Blood: `blood guide`, `blood guide language`, `blood guide ownership`, `blood guide effects`, `blood guide std`, `blood guide traps`.
 - Flujo de trabajo del repositorio: `README.md`, `CHANGELOG.md` y `AGENTS.md` en el repositorio de Laravel Bloodline.
 

@@ -147,14 +147,16 @@ pub struct AppSettings {
 `public/index.blood` loads `.env` on every start, validates the application key before opening the database, and hardens SQLite files before `sql.sqlite.Open`:
 
 ```blood
-let config: laravel.Config = laravel.Config.load(".env", config_keys())?
+let base_config: laravel.Config = laravel.Config.load(".env", config_keys())?
+let env_name: str = base_config.get("APP_ENV", "local")
+let config: laravel.Config = laravel.Config.load_cascade(".env", env_name, config_keys())?
 let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
 settings.app_version = load_app_version()
-laravel.validate_app_key(settings)?
+laravel.validate_app_settings(settings)?
 harden_sqlite_database(db_path)?
 ```
 
-`app_version` is not an environment key: `load_app_version()` reads the `version` field from the app's `package.blood` manifest (`parse_package_version` / `package_version_at`), so the footer shows the current app version without duplicating it. The 16 environment keys are `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_KEY`, `APP_HOST`, `APP_PORT`, `SESSION_COOKIE`, `SESSION_LIFETIME`, `SESSION_SECURE`, `CORS_ALLOWED_ORIGINS`, `DB_CONNECTION`, `DB_DATABASE`, `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`. Missing keys use the defaults in `config/app.blood` and `config/database.blood`; invalid values fall back safely from typed getters.
+`app_version` is not an environment key: `load_app_version()` reads the `version` field from the app's `package.blood` manifest (`parse_package_version` / `package_version_at`), so the footer shows the current app version without duplicating it. `config_keys()` lists every environment key the starter reads (app, session, rate limiting, database, mail, Redis, AWS, and broadcast settings); see `.env.example`. Missing keys use the defaults in `config/app.blood` and `config/database.blood`; invalid values fall back safely from typed getters. Outside `local`/`testing` boot also requires `SESSION_SECURE=true` and a valid `SESSION_SAME_SITE` (`Strict`, `Lax`, or `None`).
 
 `APP_DEBUG` is only honored when `APP_ENV` is `local` or `testing` (`debug_enabled` in `config/app.blood`); every other environment forces debug mode off, and `build_app_with` applies the same gate when constructing the application.
 
@@ -190,7 +192,7 @@ provide { std.sys.Host, crypto.Unaudited, tls.Unaudited } {
         laravel.Sessions.Database,
         laravel.CacheStore.Database,
         laravel.Log.File("storage/logs/laravel.log"),
-        laravel.Mail.Log,
+        laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
         laravel.RateLimiter.Memory,
         app.AppActions(settings.clone()),
         app.Http(settings.clone()),

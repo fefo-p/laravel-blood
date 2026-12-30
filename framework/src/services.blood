@@ -328,6 +328,24 @@ pub service CacheStore default CacheStore.Memory {
     fn len() -> u64 fails { sql.Error }
     fn gc(now_ms: u64) -> u64 fails { sql.Error }
     fn increment(key: str, delta: i64, now_ms: u64) -> i64 fails { sql.Error }
+    fn increment_with_ttl(key: str, delta: i64, ttl_ms: u64, now_ms: u64) -> i64 fails { sql.Error } {
+        let existed: bool = CacheStore.has(key, now_ms)?
+        let next: i64 = CacheStore.increment(key, delta, now_ms)?
+        if !existed {
+            let text: str = ""
+            text.push_i64(next)
+            CacheStore.put(key, text, .Some(ttl_ms), now_ms)?
+        }
+        next
+    }
+    fn tag_key(key: str, tag: str, now_ms: u64) -> () fails { sql.Error } {
+        let index_key: str = "__laravel_tag:$tag"
+        let raw: str = CacheStore.get(index_key, now_ms)? ?? ""
+        if !tag_index_contains(raw, key) {
+            let next: str = if raw.len() == 0 { key.clone() } else { "$raw\n$key" }
+            CacheStore.put(index_key, next, .None, now_ms)?
+        }
+    }
     fn remember(key: str, ttl_ms: Option<u64>, now_ms: u64, load: () -> str) -> str fails { sql.Error } {
         if CacheStore.has(key, now_ms)? {
             return CacheStore.get(key, now_ms)? ?? ""
@@ -435,6 +453,60 @@ pub layer CacheStore.Memory: CacheStore {
             data.increment(key.clone(), delta, now_ms)
         })
     }
+
+    fn increment_with_ttl(key: str, delta: i64, ttl_ms: u64, now_ms: u64) -> i64 {
+        std.sync.Shared.with_mutex<Cache, i64>(cache, |mut data: Cache| -> i64 {
+            let existed: bool = data.has(key.clone(), now_ms)
+            let next: i64 = data.increment(key.clone(), delta, now_ms)
+            if !existed {
+                let text: str = ""
+                text.push_i64(next)
+                data.put(key.clone(), text, .Some(ttl_ms), now_ms)
+            }
+            next
+        })
+    }
+
+    fn add(key: str, value: str, ttl_ms: Option<u64>, now_ms: u64) -> bool {
+        std.sync.Shared.with_mutex<Cache, bool>(cache, |mut data: Cache| -> bool {
+            data.add(key.clone(), value.clone(), ttl_ms, now_ms)
+        })
+    }
+
+    fn lock_acquire(key: str, owner: str, ttl_ms: u64, now_ms: u64) -> bool {
+        std.sync.Shared.with_mutex<Cache, bool>(cache, |mut data: Cache| -> bool {
+            if data.has(key.clone(), now_ms) { return false }
+            data.put(key.clone(), owner.clone(), .Some(ttl_ms), now_ms)
+            true
+        })
+    }
+
+    fn lock_release(key: str, owner: str, now_ms: u64) -> bool {
+        std.sync.Shared.with_mutex<Cache, bool>(cache, |mut data: Cache| -> bool {
+            match data.get(key.clone(), now_ms) {
+                .Some(holder) => if holder == owner { data.forget(key.clone()) } else { false },
+                .None => false,
+            }
+        })
+    }
+
+    fn put_tagged(key: str, tag: str, value: str, ttl_ms: Option<u64>, now_ms: u64) {
+        std.sync.Shared.with_mutex<Cache, ()>(cache, |mut data: Cache| -> () {
+            data.put_tagged([tag.clone()], key.clone(), value.clone(), ttl_ms, now_ms)
+        })
+    }
+
+    fn tag_key(key: str, tag: str, _now_ms: u64) {
+        std.sync.Shared.with_mutex<Cache, ()>(cache, |mut data: Cache| -> () {
+            data.tag_key(tag.clone(), key.clone())
+        })
+    }
+
+    fn flush_tag(tag: str, _now_ms: u64) -> u64 {
+        std.sync.Shared.with_mutex<Cache, u64>(cache, |mut data: Cache| -> u64 {
+            data.flush_tag(tag.clone())
+        })
+    }
 }
 
 /// Cache table migration. Uses reserved version `900002`; `CacheStore.Database` applies it at
@@ -489,10 +561,147 @@ priv fn database_cache_get(key: str, now_ms: u64) -> Option<str> needs { sql.Db 
     )?
     let .Some(row) = found else { return .None }
     if cache_expired(row.expires_at_ms, now_ms) {
-        let _ = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(key)])?
+        let _ = sql.exec(
+            "DELETE FROM cache_entries WHERE cache_key = ? AND expires_at_ms IS NOT NULL AND expires_at_ms <= ?",
+            [sql.text(key), sql.int(sql_i64(now_ms))],
+        )?
         return .None
     }
     .Some(row.value)
+}
+
+priv fn database_cache_lock_suffix() -> str needs { sql.Db } {
+    let dialect: sql.Dialect = sql.Db.dialect()
+    if dialect is .Mysql || dialect is .Postgres || dialect is .Duckdb { " FOR UPDATE" } else { "" }
+}
+
+priv fn database_cache_select_for_update(key: str) -> Option<DatabaseCacheRow> needs { sql.Db } fails { sql.Error } {
+    let statement: str = "SELECT value, expires_at_ms FROM cache_entries WHERE cache_key = ? LIMIT 1${database_cache_lock_suffix()}"
+    let found: Option<DatabaseCacheRow> = sql.query_opt<DatabaseCacheRow>(statement, [sql.text(key)])?
+    found
+}
+
+priv fn database_cache_put_tx(key: str, value: str, ttl_ms: Option<u64>, now_ms: u64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(key)])?
+    let expires: sql.Val = cache_expiry_value(ttl_ms, now_ms)
+    let _ = sql.exec(
+        "INSERT INTO cache_entries (cache_key, value, expires_at_ms) VALUES (?, ?, ?)",
+        [sql.text(key), sql.text(value), expires],
+    )?
+}
+
+priv fn database_cache_value_text(next: i64) -> str {
+    let text: str = ""
+    text.push_i64(next)
+    text
+}
+
+priv fn database_cache_increment_tx(key: str, delta: i64, now_ms: u64, ttl_ms: Option<u64>) -> i64 needs { sql.Db } fails { sql.Error } {
+    let found: Option<DatabaseCacheRow> = database_cache_select_for_update(key)?
+    let current: i64 = 0
+    let expiry: Option<i64> = .None
+    let exists: bool = false
+    let expired: bool = false
+    match found {
+        .Some(row) => {
+            exists = true
+            if cache_expired(row.expires_at_ms, now_ms) {
+                expired = true
+            } else {
+                current = std.num.parse_i64(row.value.trim()) catch {
+                    std.Malformed { .. } => 0,
+                    std.Overflow { .. } => 0,
+                }
+                expiry = row.expires_at_ms
+            }
+        },
+        .None => (),
+    }
+    let next: i64 = current + delta
+    let final_expiry: Option<i64> = match ttl_ms {
+        .Some(ms) => if !exists || expired {
+            let expires: u64 = if now_ms > std.u64.MAX - ms { std.u64.MAX } else { now_ms + ms }
+            .Some(sql_i64(expires))
+        } else {
+            expiry
+        },
+        .None => expiry,
+    }
+    let expires_val: sql.Val = match final_expiry {
+        .Some(ms) => sql.int(ms),
+        .None => sql.null(),
+    }
+    if exists {
+        let _ = sql.exec(
+            "UPDATE cache_entries SET value = ?, expires_at_ms = ? WHERE cache_key = ?",
+            [sql.text(database_cache_value_text(next)), expires_val, sql.text(key)],
+        )?
+    } else {
+        let _ = sql.exec(
+            "INSERT INTO cache_entries (cache_key, value, expires_at_ms) VALUES (?, ?, ?)",
+            [sql.text(key), sql.text(database_cache_value_text(next)), expires_val],
+        )?
+    }
+    next
+}
+
+priv fn database_cache_add_tx(key: str, value: str, ttl_ms: Option<u64>, now_ms: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    let found: Option<DatabaseCacheRow> = database_cache_select_for_update(key)?
+    match found {
+        .Some(row) => if !cache_expired(row.expires_at_ms, now_ms) { return false },
+        .None => (),
+    }
+    database_cache_put_tx(key, value, ttl_ms, now_ms)?
+    true
+}
+
+priv fn database_cache_lock_acquire_tx(key: str, owner: str, ttl_ms: u64, now_ms: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    database_cache_add_tx(key, owner, .Some(ttl_ms), now_ms)?
+    true
+}
+
+priv fn database_cache_lock_release_tx(key: str, owner: str, now_ms: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    let found: Option<DatabaseCacheRow> = database_cache_select_for_update(key)?
+    let .Some(row) = found else { return false }
+    if cache_expired(row.expires_at_ms, now_ms) {
+        let _ = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(key)])?
+        return false
+    }
+    if row.value == owner {
+        let changed: i64 = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(key)])?
+        return changed > 0
+    }
+    false
+}
+
+priv fn database_cache_tag_index_add_tx(tag: str, key: str, now_ms: u64) -> () needs { sql.Db } fails { sql.Error } {
+    let index_key: str = "__laravel_tag:$tag"
+    let raw: Option<str> = database_cache_get(index_key, now_ms)?
+    let current: str = raw ?? ""
+    if !tag_index_contains(current, key) {
+        let next: str = if current.len() == 0 { key.clone() } else { "$current\n$key" }
+        database_cache_put_tx("__laravel_tag:$tag", next, .None, now_ms)?
+    }
+}
+
+priv fn database_cache_put_tagged_tx(key: str, tag: str, value: str, ttl_ms: Option<u64>, now_ms: u64) -> () needs { sql.Db } fails { sql.Error } {
+    database_cache_put_tx(key, value, ttl_ms, now_ms)?
+    database_cache_tag_index_add_tx(tag, key, now_ms)?
+}
+
+priv fn database_cache_flush_tag_tx(tag: str, now_ms: u64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let index_key: str = "__laravel_tag:$tag"
+    let raw: Option<str> = database_cache_get(index_key, now_ms)?
+    let .Some(text) = raw else { return 0 }
+    let removed: u64 = 0
+    for key in text.split("\n") {
+        if key.len() > 0 {
+            let changed: i64 = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(key)])?
+            if changed > 0 { removed += 1 }
+        }
+    }
+    let _ = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(index_key)])?
+    removed
 }
 
 /// SQL-backed cache stored in the `cache_entries` table. Expiry is an epoch-millisecond column.
@@ -500,20 +709,19 @@ pub layer CacheStore.Database: CacheStore needs { sql.Db } fails { sql.Error } {
     let booted: u64 = boot_cache_database()?
 
     fn put(key: str, value: str, ttl_ms: Option<u64>, now_ms: u64) fails { sql.Error } {
-        let _ = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(key)])?
-        let expires: sql.Val = cache_expiry_value(ttl_ms, now_ms)
-        let _ = sql.exec(
-            "INSERT INTO cache_entries (cache_key, value, expires_at_ms) VALUES (?, ?, ?)",
-            [sql.text(key), sql.text(value), expires],
-        )?
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                database_cache_put_tx(key.clone(), value.clone(), ttl_ms, now_ms)?
+            }
+        })?
     }
 
     fn forever(key: str, value: str) fails { sql.Error } {
-        let _ = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(key)])?
-        let _ = sql.exec(
-            "INSERT INTO cache_entries (cache_key, value, expires_at_ms) VALUES (?, ?, ?)",
-            [sql.text(key), sql.text(value), sql.null()],
-        )?
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                database_cache_put_tx(key.clone(), value.clone(), .None, 0)?
+            }
+        })?
     }
 
     fn get(key: str, now_ms: u64) -> Option<str> fails { sql.Error } {
@@ -547,37 +755,67 @@ pub layer CacheStore.Database: CacheStore needs { sql.Db } fails { sql.Error } {
     }
 
     fn increment(key: str, delta: i64, now_ms: u64) -> i64 fails { sql.Error } {
-        let found: Option<DatabaseCacheRow> = sql.query_opt<DatabaseCacheRow>(
-            "SELECT value, expires_at_ms FROM cache_entries WHERE cache_key = ? LIMIT 1",
-            [sql.text(key)],
-        )?
-        let current: i64 = 0
-        let expiry: Option<i64> = .None
-        match found {
-            .Some(row) => {
-                if !cache_expired(row.expires_at_ms, now_ms) {
-                    current = std.num.parse_i64(row.value.trim()) catch {
-                        std.Malformed { .. } => 0,
-                        std.Overflow { .. } => 0,
-                    }
-                    expiry = row.expires_at_ms
-                }
-            },
-            .None => (),
-        }
-        let next: i64 = current + delta
-        let text: str = ""
-        text.push_i64(next)
-        let _ = sql.exec("DELETE FROM cache_entries WHERE cache_key = ?", [sql.text(key)])?
-        let expires: sql.Val = match expiry {
-            .Some(ms) => sql.int(ms),
-            .None => sql.null(),
-        }
-        let _ = sql.exec(
-            "INSERT INTO cache_entries (cache_key, value, expires_at_ms) VALUES (?, ?, ?)",
-            [sql.text(key), sql.text(text), expires],
-        )?
-        next
+        sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            provide { sql.InTx(tx.id()) } {
+                database_cache_increment_tx(key.clone(), delta, now_ms, .None)?
+            }
+        })?
+    }
+
+    fn increment_with_ttl(key: str, delta: i64, ttl_ms: u64, now_ms: u64) -> i64 fails { sql.Error } {
+        sql.tx_write(|mut tx: sql.Tx| -> i64 {
+            provide { sql.InTx(tx.id()) } {
+                database_cache_increment_tx(key.clone(), delta, now_ms, .Some(ttl_ms))?
+            }
+        })?
+    }
+
+    fn add(key: str, value: str, ttl_ms: Option<u64>, now_ms: u64) -> bool fails { sql.Error } {
+        sql.tx_write(|mut tx: sql.Tx| -> bool {
+            provide { sql.InTx(tx.id()) } {
+                database_cache_add_tx(key.clone(), value.clone(), ttl_ms, now_ms)?
+            }
+        })?
+    }
+
+    fn lock_acquire(key: str, owner: str, ttl_ms: u64, now_ms: u64) -> bool fails { sql.Error } {
+        sql.tx_write(|mut tx: sql.Tx| -> bool {
+            provide { sql.InTx(tx.id()) } {
+                database_cache_lock_acquire_tx(key.clone(), owner.clone(), ttl_ms, now_ms)?
+            }
+        })?
+    }
+
+    fn lock_release(key: str, owner: str, now_ms: u64) -> bool fails { sql.Error } {
+        sql.tx_write(|mut tx: sql.Tx| -> bool {
+            provide { sql.InTx(tx.id()) } {
+                database_cache_lock_release_tx(key.clone(), owner.clone(), now_ms)?
+            }
+        })?
+    }
+
+    fn put_tagged(key: str, tag: str, value: str, ttl_ms: Option<u64>, now_ms: u64) -> () fails { sql.Error } {
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                database_cache_put_tagged_tx(key.clone(), tag.clone(), value.clone(), ttl_ms, now_ms)?
+            }
+        })?
+    }
+
+    fn tag_key(key: str, tag: str, now_ms: u64) -> () fails { sql.Error } {
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                database_cache_tag_index_add_tx(tag.clone(), key.clone(), now_ms)?
+            }
+        })?
+    }
+
+    fn flush_tag(tag: str, now_ms: u64) -> u64 fails { sql.Error } {
+        sql.tx_write(|mut tx: sql.Tx| -> u64 {
+            provide { sql.InTx(tx.id()) } {
+                database_cache_flush_tag_tx(tag.clone(), now_ms)?
+            }
+        })?
     }
 }
 

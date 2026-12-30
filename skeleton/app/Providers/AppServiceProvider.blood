@@ -13,6 +13,16 @@ pub fn register_middleware(mut app: laravel.Application<()>, settings: AppSettin
         secret: settings.app_key.clone(),
         session_cookie: settings.session_cookie.clone(),
     }))
+    if settings.rate_limit_per_minute > 0 {
+        let throttle: laravel.ThrottleConfig = laravel.ThrottleConfig {
+            limit: settings.rate_limit_per_minute,
+            window_ms: 60_000,
+            by_route: true,
+            trusted_proxies: settings.trusted_proxies.clone(),
+        }
+        app.add_group_middleware("api", laravel.Middleware.Throttle(throttle.clone()))
+        app.add_group_middleware("web", laravel.Middleware.Throttle(throttle))
+    }
     let security: laravel.SecurityHeadersConfig = laravel.SecurityHeadersConfig.production()
     for script in laravel.layout_script_bodies() {
         security = security.with_script_hash(script)

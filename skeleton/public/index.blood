@@ -10,11 +10,21 @@ namespace laravel
 /// and `http.WorkerPool` (`HTTP_WORKERS`) so slow handler I/O does not block the HTTP reactor. See
 /// `.env.example` for every key.
 pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std.os.Errno } {
-    provide { std.sys.Host, crypto.Unaudited, tls.Unaudited, std.tasks.Tasks = std.tasks.PoolTasks } {
-        let config: laravel.Config = laravel.Config.load(".env", config_keys())?
+    provide {
+        std.sys.Host,
+        crypto.Unaudited,
+        tls.Unaudited,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+        http.DnsLookup,
+        http.Client.Live,
+        laravel.HttpTransport.Live,
+    } {
+        let base_config: laravel.Config = laravel.Config.load(".env", config_keys())?
+        let env_name: str = base_config.get("APP_ENV", "local")
+        let config: laravel.Config = laravel.Config.load_cascade(".env", env_name, config_keys())?
         let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
         settings.app_version = load_app_version()
-        validate_app_key(settings)?
+        validate_app_settings(settings)?
         let connection: str = db_connection(config)
         if connection == "mysql" {
             let mysql_config: laravel.MysqlConfig = laravel.MysqlConfig {
@@ -30,11 +40,12 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     laravel.Sessions.Database,
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
-                    laravel.Mail.Log,
+                    laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
+                    laravel.Broadcast.Configured(laravel.BroadcastConfig.from_config(config)),
                     laravel.RateLimiter.Redis(laravel.RedisConfig.from_config(config)),
                     app.AppActions(settings.clone()),
                     app.Http(settings.clone()),
-                    app.HttpWorker,
+                    app.HttpWorker(settings.clone()),
                 } {
                     if app.is_worker_request() {
                         app.handle_worker_request(settings, connection)?
@@ -48,11 +59,12 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     laravel.Sessions.Database,
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
-                    laravel.Mail.Log,
+                    laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
+                    laravel.Broadcast.Configured(laravel.BroadcastConfig.from_config(config)),
                     laravel.RateLimiter.Cache,
                     app.AppActions(settings.clone()),
                     app.Http(settings.clone()),
-                    app.HttpWorker,
+                    app.HttpWorker(settings.clone()),
                 } {
                     if app.is_worker_request() {
                         app.handle_worker_request(settings, connection)?
@@ -77,11 +89,12 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     laravel.Sessions.Database,
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
-                    laravel.Mail.Log,
+                    laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
+                    laravel.Broadcast.Configured(laravel.BroadcastConfig.from_config(config)),
                     laravel.RateLimiter.Redis(laravel.RedisConfig.from_config(config)),
                     app.AppActions(settings.clone()),
                     app.Http(settings.clone()),
-                    app.HttpWorker,
+                    app.HttpWorker(settings.clone()),
                 } {
                     if app.is_worker_request() {
                         app.handle_worker_request(settings, "pgsql")?
@@ -95,11 +108,12 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     laravel.Sessions.Database,
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
-                    laravel.Mail.Log,
+                    laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
+                    laravel.Broadcast.Configured(laravel.BroadcastConfig.from_config(config)),
                     laravel.RateLimiter.Cache,
                     app.AppActions(settings.clone()),
                     app.Http(settings.clone()),
-                    app.HttpWorker,
+                    app.HttpWorker(settings.clone()),
                 } {
                     if app.is_worker_request() {
                         app.handle_worker_request(settings, "pgsql")?
@@ -117,11 +131,12 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     laravel.Sessions.Database,
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
-                    laravel.Mail.Log,
+                    laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
+                    laravel.Broadcast.Configured(laravel.BroadcastConfig.from_config(config)),
                     laravel.RateLimiter.Redis(laravel.RedisConfig.from_config(config)),
                     app.AppActions(settings.clone()),
                     app.Http(settings.clone()),
-                    app.HttpWorker,
+                    app.HttpWorker(settings.clone()),
                 } {
                     if app.is_worker_request() {
                         app.handle_worker_request(settings, connection)?
@@ -135,11 +150,12 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     laravel.Sessions.Database,
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
-                    laravel.Mail.Log,
+                    laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
+                    laravel.Broadcast.Configured(laravel.BroadcastConfig.from_config(config)),
                     laravel.RateLimiter.Cache,
                     app.AppActions(settings.clone()),
                     app.Http(settings.clone()),
-                    app.HttpWorker,
+                    app.HttpWorker(settings.clone()),
                 } {
                     if app.is_worker_request() {
                         app.handle_worker_request(settings, connection)?

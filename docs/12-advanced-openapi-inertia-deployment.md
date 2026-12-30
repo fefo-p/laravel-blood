@@ -84,7 +84,7 @@ See [Chapter 13 — Deploy](13-deploy.md) for complete Nginx and Apache configur
 | Database | `sql.sqlite.Open`, `laravel.Mysql`, `sql.pg.Pooled` | `sql.sqlite.Memory` |
 | Sessions | `Sessions.Database` or `Sessions.Redis` | `Sessions.Memory` |
 | Cache | `CacheStore.Database` or `CacheStore.Redis` | `CacheStore.Memory` |
-| Mail | `Mail.Smtp` (or `Mail.Log`) | `Mail.Memory` |
+| Mail | `Mail.Smtp` (starter default) | `Mail.Memory` |
 | Queue | `DatabaseQueue`, `RedisQueue`, or `SqsQueue` | in-memory `Queue` or `DatabaseQueue` |
 | Storage | `LocalDisk` or `S3Disk` | in-memory `Storage` or `LocalDisk` |
 | Broadcasting | `Broadcast.Memory` or `Broadcast.Reverb` + `WebSocket` | `BroadcastHub` / `Broadcast.Memory` |
@@ -108,7 +108,7 @@ Checklist before sharing/hosting:
 
 ## Limitations and current gaps
 
-- Blood is pre-alpha; cryptography/TLS are unaudited. PBKDF2 password hashing uses 600,000 iterations by default (matching OWASP guidance) but cookie signing and crypto are not production-hardened; there is no bcrypt/argon2/rehash yet.
+- Blood is pre-alpha; cryptography/TLS are unaudited. PBKDF2 password hashing uses 600,000 iterations by default and supports `needs_rehash`/SHA-512 upgrades (Chapter 15), but cookie signing and crypto are not production-hardened; bcrypt/argon2 are not available.
 - No dynamic imports/reflection or proc-macros: routes use explicit action ids and one layer; `Actions`/services are explicit Blood `needs`.
 - SQLite/PostgreSQL/MySQL supported; MySQL adapter is plain TCP `mysql_native_password` only (no TLS, compression, caching_sha2, prepared statements, >16 MiB packets). PostgreSQL uses Blood's `crypto.Crypto`/`tls.Tls`; the starter provides the unaudited `crypto.Unaudited`/`tls.Unaudited` layers at `main`, and operators can swap in audited layers (or `tls.Disabled` to fail closed) without changing app code.
 - Query builder supports groups/aggregates/upsert, CTEs, EXISTS/IN subqueries, dialect-aware full-text search, and chunked iteration; correlated column-to-column predicates are still expressed with raw SQL.
@@ -120,7 +120,7 @@ Checklist before sharing/hosting:
 ## Where to look next
 
 - Framework source: `vendor/laravel_bloodline/src/` (readable, type-checked Blood).
-- Warm-up demo with full feature coverage: the `demo/` directory in the Laravel Bloodline repository (Helix project tracker: auth, projects/tasks/tags/comments, Dashboard cache, queue, events, Tailwind dark mode).
+- Starter feature coverage and examples live in `skeleton/tests/Feature/app_tests.blood` and the `docs/` chapters; see the external audit guide for remaining parity gaps.
 - Blood language reference: `blood guide`, `blood guide language`, `blood guide ownership`, `blood guide effects`, `blood guide std`, `blood guide traps`.
 - Repository workflow: `README.md`, `CHANGELOG.md`, and `AGENTS.md` in the Laravel Bloodline repository.
 

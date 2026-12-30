@@ -149,11 +149,7 @@ pub fn Cache.put_tagged(
 ) {
     cache.put(key, value, ttl_ms, now_ms)
     for tag in tags {
-        let keys: Vec<str> = cache.tags.lookup(tag.clone()) ?? []
-        if !keys.contains(key.clone()) {
-            keys.push(key.clone())
-            cache.tags.insert(tag.clone(), keys)
-        }
+        cache.tag_key(tag, key)
     }
 }
 
@@ -166,6 +162,16 @@ pub fn Cache.flush_tag(mut cache: Cache, tag: str) -> u64 {
     }
     let _ = cache.tags.shift_remove(tag)
     removed
+}
+
+/// Registers `key` under `tag` without changing its stored value, so later [[Cache.flush_tag]]
+/// can evict keys that were mutated by atomic operations such as [[Cache.increment]].
+pub fn Cache.tag_key(mut cache: Cache, tag: str, key: str) {
+    let keys: Vec<str> = cache.tags.lookup(tag.clone()) ?? []
+    if !keys.contains(key.clone()) {
+        keys.push(key.clone())
+        cache.tags.insert(tag.clone(), keys)
+    }
 }
 
 /// Keys currently registered under `tag`.

@@ -50,7 +50,7 @@ Clients are keyed by the `cookie` when configured and present, otherwise by the 
 
 ## Temporary signed URLs
 
-Sign a path with `SignedUrl` (HMAC-SHA256 over the path and expiry, verified in constant time):
+Sign a method + canonical path/query with `SignedUrl` (HMAC-SHA256 over method, query-sorted path, and expiry, verified in constant time):
 
 ```blood
 let target: str = SignedUrl.temporary("/downloads/report.pdf", APP_KEY, 900_000, now_ms)
@@ -64,7 +64,7 @@ pub fn download(req: Request) -> Response {
 }
 ```
 
-`SignedUrl.verify` checks the request's path, `expires`, and `signature` query parameters; existing query parameters are preserved and ignored by the signature. `SignedUrl.sign(path, secret, expires_at_ms)` produces a URL with an explicit expiry, and `SignedUrl.signature(path, secret, expires_at_ms)` returns just the hex tag.
+`SignedUrl.verify` checks the request's HTTP method, canonical path plus all non-reserved query parameters (sorted so reordering is harmless), `expires`, and `signature`; changing/adding/removing query parameters or using another method fails verification. `SignedUrl.sign(path, secret, expires_at_ms)` signs a GET URL, `SignedUrl.sign_method(method, path, secret, expires_at_ms)` signs another method, and `SignedUrl.signature(path, secret, expires_at_ms)` returns just the hex tag.
 
 ## Localization
 
@@ -105,7 +105,7 @@ let ran: Vec<str> = s.run_due(epoch_ns, { name, ts => run_task(name, ts) })
 
 ## Storage, uploads, and file responses
 
-`Storage` is an in-memory path→bytes store; `LocalDisk` writes under a root directory and rejects traversal paths:
+`Storage` is an in-memory path→bytes store; `LocalDisk` writes under a root directory and rejects traversal paths and symlink escapes by canonicalizing the root and candidate with `std.sys.Fs.resolve`:
 
 ```blood
 let store: Storage = Storage.new()
@@ -120,7 +120,7 @@ disk.exists("invoices/1.pdf")?
 disk.read("invoices/1.pdf")?
 ```
 
-`Multipart.parse(req)` decodes `multipart/form-data` request bodies:
+`Multipart.parse_with(req, MultipartConfig { max_body_bytes, max_file_bytes, max_field_bytes, max_parts })` decodes `multipart/form-data` request bodies with explicit limits (defaults: 16 MiB body, 10 MiB file, 1 MiB field, 1,000 parts). `Multipart.parse(req)` uses the defaults. Validate uploads with `UploadedFile.allowed_content_type` / `allowed_extension` and sanitize display names with `UploadedFile.safe_name`:
 
 ```blood
 if Multipart.parse(req) is .Some(form) {

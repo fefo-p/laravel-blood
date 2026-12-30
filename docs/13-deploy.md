@@ -38,6 +38,8 @@ APP_PORT=8080
 SESSION_COOKIE=laravel_session
 SESSION_LIFETIME=86400
 SESSION_SECURE=true
+SESSION_SAME_SITE=Lax
+RATE_LIMIT_PER_MINUTE=120
 CORS_ALLOWED_ORIGINS=https://app.example.com
 DB_CONNECTION=sqlite
 DB_DATABASE=/var/lib/myapp/database.db
@@ -285,7 +287,7 @@ If Apache is behind an external load balancer, use `RequestHeader set X-Forwarde
 - **Secrets and permissions**: `.env` is `0600` owned by the service user; the SQLite file and `-wal`/`-shm` sidecars are `0600` in a `0700` directory. Never commit `.env`.
 - **Docs and debug**: keep `APP_ENV=production` and `APP_DEBUG=false`; `/docs` routes are not registered in production and the landing page hides the docs button.
 - **Security headers**: the framework adds `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, and `Cache-Control: no-store` on HTML. The starter also adds a strict same-origin `Content-Security-Policy` (with hashes for its inline layout scripts) and `Strict-Transport-Security: max-age=31536000; includeSubDomains`; update `SecurityHeadersConfig` (`with_csp`, `with_script_hash`, `with_script_nonce`) when you add inline scripts or external origins. If Nginx/Apache also add HSTS/CSP, avoid duplicate headers by choosing one layer.
-- **Health checks and logs**: point your uptime monitor at `/health` (or `/api/health`); keep `storage/logs/` on a rotating volume or systemd journal since `Log.File` has no built-in rotation. Logs contain no session secrets, but treat them as operational data.
+- **Health checks and logs**: point liveness at `/health` (or `/api/health`) and readiness at `/ready` (or `/api/ready`); keep `storage/logs/` on a rotating volume or systemd journal since `Log.File` has no built-in rotation. Logs contain no session secrets, but treat them as operational data.
 - **Backups**: back up the SQLite file (or server database) and `.env`; to reset a local test database, delete `database.db*` after stopping the service.
 - **Updates**: build the new binary with `blood build laravel.main -o myapp`, back up the database, stop the service, replace `/srv/myapp/myapp`, and start it again. Pending migrations run automatically on boot through `Migrator.up`; never edit released migration files because checksum drift fails boot with `sql.Error.MigrationMismatch`.
 - **Troubleshooting**: if the service exits immediately, run `journalctl -u myapp -n 50`; a placeholder, short, or trivially weak `APP_KEY` outside `local`/`testing` fails boot by design. If Nginx/Apache answers `502 Bad Gateway`, confirm `curl -fsS http://127.0.0.1:8080/health` works and check SELinux/firewall settings.

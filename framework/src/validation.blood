@@ -261,6 +261,42 @@ priv fn validate_field(
             }
             continue
         }
+        if name == "ip" {
+            if !valid_ip(trimmed) {
+                add_error(mut errors, field, "The ${field_label(field)} field must be a valid IP address.".clone())
+            }
+            continue
+        }
+        if name == "ipv4" {
+            if !valid_ipv4(trimmed) {
+                add_error(mut errors, field, "The ${field_label(field)} field must be a valid IPv4 address.".clone())
+            }
+            continue
+        }
+        if name == "ipv6" {
+            if !valid_ipv6(trimmed) {
+                add_error(mut errors, field, "The ${field_label(field)} field must be a valid IPv6 address.".clone())
+            }
+            continue
+        }
+        if name == "mac" {
+            if !valid_mac(trimmed) {
+                add_error(mut errors, field, "The ${field_label(field)} field must be a valid MAC address.".clone())
+            }
+            continue
+        }
+        if name == "date" {
+            if !valid_date(trimmed) {
+                add_error(mut errors, field, "The ${field_label(field)} field must be a valid date (YYYY-MM-DD).".clone())
+            }
+            continue
+        }
+        if name == "json" {
+            if !valid_json(value) {
+                add_error(mut errors, field, "The ${field_label(field)} field must be valid JSON.".clone())
+            }
+            continue
+        }
         if name == "alpha" {
             if !only_alpha(trimmed) {
                 add_error(mut errors, field, "The ${field_label(field)} field may only contain letters.".clone())
@@ -613,6 +649,83 @@ pub fn valid_url(text: str) -> bool {
         if !ok { return false }
     }
     true
+}
+
+
+/// Whether `text` is a valid IPv4 address.
+pub fn valid_ipv4(text: str) -> bool {
+    let parsed: Option<std.sys.Ipv4Addr> = try {
+        .Some(std.sys.Ipv4Addr.parse(text.trim())?)
+    } catch { std.Malformed { .. } => .None }
+    parsed is .Some(_)
+}
+
+/// Whether `text` is a valid IPv6 address.
+pub fn valid_ipv6(text: str) -> bool {
+    let parsed: Option<std.sys.Ipv6Addr> = try {
+        .Some(std.sys.Ipv6Addr.parse(text.trim())?)
+    } catch { std.Malformed { .. } => .None }
+    parsed is .Some(_)
+}
+
+/// Whether `text` is a valid IPv4 or IPv6 address.
+pub fn valid_ip(text: str) -> bool {
+    valid_ipv4(text) || valid_ipv6(text)
+}
+
+/// Whether `text` is a colon- or hyphen-separated 6-octet hexadecimal MAC address.
+pub fn valid_mac(text: str) -> bool {
+    let trimmed: str = text.trim().clone()
+    if trimmed.len() != 17 { return false }
+    let bytes: [u8] = trimmed
+    let sep: u8 = if bytes[2] == ':' { ':' } else if bytes[2] == '-' { '-' } else { return false }
+    for group in 0..6 {
+        let start: u64 = group * 3
+        for j in 0..2 {
+            let b: u8 = bytes[start + j]
+            if !is_hex(b) { return false }
+        }
+        if group < 5 && bytes[start + 2] != sep { return false }
+    }
+    true
+}
+
+/// Whether `text` is a valid proleptic Gregorian `YYYY-MM-DD` date.
+pub fn valid_date(text: str) -> bool {
+    let trimmed: str = text.trim().clone()
+    if trimmed.len() != 10 { return false }
+    let bytes: [u8] = trimmed
+    if bytes[4] != '-' || bytes[7] != '-' { return false }
+    let year: u64 = parse_digits_range(bytes, 0, 4) ?? return false
+    let month: u64 = parse_digits_range(bytes, 5, 2) ?? return false
+    let day: u64 = parse_digits_range(bytes, 8, 2) ?? return false
+    if year == 0 || month < 1 || month > 12 || day < 1 { return false }
+    let leap: bool = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    let max_day: u64 = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => if leap { 29 } else { 28 },
+        _ => 0,
+    }
+    day <= max_day
+}
+
+priv fn parse_digits_range(bytes: [u8], start: u64, count: u64) -> Option<u64> {
+    let value: u64 = 0
+    for i in start..start + count {
+        let b: u8 = bytes[i]
+        if b < '0' || b > '9' { return .None }
+        value = value * 10 + (b - '0').to_u64()
+    }
+    .Some(value)
+}
+
+/// Whether `text` parses as a JSON document.
+pub fn valid_json(text: str) -> bool {
+    let doc: Option<std.json.Doc> = try {
+        .Some(std.json.Doc.parse(text)?)
+    } catch { std.json.Bad { .. } => .None }
+    doc is .Some(_)
 }
 
 /// Matches the canonical 8-4-4-4-12 hyphenated hexadecimal UUID shape.

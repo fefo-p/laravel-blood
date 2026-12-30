@@ -4,7 +4,7 @@ namespace app
 /// migrations and session configuration run once. Each request dispatches one controller
 /// function; `sql.Error` failures become a `HandlerError` rendered and logged by
 /// `Application.dispatch`.
-pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs { sql.Db, laravel.Sessions, std.sys.Fs, std.sys.Clock } fails { sql.Error, laravel.ConfigError } {
+pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs { sql.Db, laravel.Sessions, std.sys.Fs, std.sys.Clock, laravel.Mail, std.sys.Random } fails { sql.Error, laravel.ConfigError } {
     let booted: () = boot_app(settings)?
 
     fn run(action: u32, req: laravel.Request) -> laravel.Response fails { laravel.HandlerError } {
@@ -14,6 +14,18 @@ pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs 
                 ACTION_HEALTH => health(),
                 ACTION_ASSET_CSS => asset_css(),
                 ACTION_DOCS => docs_page(req, settings),
+                ACTION_READY => health_ready(),
+                ACTION_LOGIN_FORM => login_form(req, settings)?,
+                ACTION_LOGIN_SUBMIT => login_submit(req, settings)?,
+                ACTION_REGISTER_FORM => register_form(req, settings)?,
+                ACTION_REGISTER_SUBMIT => register_submit(req, settings)?,
+                ACTION_LOGOUT_SUBMIT => logout_submit(req, settings)?,
+                ACTION_ACCOUNT => account_page(req, settings)?,
+                ACTION_FORGOT_FORM => forgot_form(req, settings)?,
+                ACTION_FORGOT_SUBMIT => forgot_submit(req, settings)?,
+                ACTION_RESET_FORM => reset_form(req, settings)?,
+                ACTION_RESET_SUBMIT => reset_submit(req, settings)?,
+                ACTION_VERIFY_EMAIL => verify_email(req, settings)?,
                 _ => laravel.error_response(req, 404, "Not Found"),
             })
         } catch { e => .Err(e) }
@@ -34,6 +46,7 @@ pub layer Http(move settings: laravel.AppSettings): http.App needs { laravel.Act
     fn handle(mut raw: http.Request) -> http.Response {
         let app: laravel.Application<()> = laravel.build_app_with(settings)
         let req: laravel.Request = laravel.Request.from_http(raw)
+            .with_trusted_forwarded_peer(settings.trusted_proxies)
         let res: laravel.Response = app.dispatch(req, ())
         res.to_http()
     }
@@ -159,15 +172,38 @@ priv fn worker_request_envelope(req: laravel.Request) -> WorkerRequestEnvelope {
     }
 }
 
-priv fn run_worker_child(envelope: WorkerRequestEnvelope) -> Option<Vec<u8>> needs { std.sys.Process } {
+pub struct WorkerChildResult {
+    pub ok: bool,
+    pub bytes: Vec<u8>,
+    pub stderr: str,
+    pub exit: str,
+}
+
+priv fn exit_description(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code { code } => "exit code $code",
+        .Signal { number } => "signal $number",
+        .Unknown => "unknown status",
+    }
+}
+
+priv fn truncate_stderr(text: str) -> str {
+    let trimmed: str = text.trim().clone()
+    if trimmed.len() <= 300 { return trimmed }
+    trimmed[..300].clone()
+}
+
+priv fn run_worker_child(envelope: WorkerRequestEnvelope) -> WorkerChildResult needs { std.sys.Process } {
     let program: Option<str> = try {
         .Some(std.sys.Process.self_path()?)
     } catch { std.sys.IoError { .. } => .None }
-    let .Some(program) = program else { return .None }
+    let .Some(program) = program else {
+        return WorkerChildResult { ok: false, bytes: [], stderr: "could not resolve worker executable", exit: "spawn" }
+    }
     let cmd: std.sys.Command = std.sys.command(program)
     std.sys.arg(mut cmd, "--laravel-blood-worker-request")
     let child: std.sys.PipeChild = std.sys.spawn_stdin(cmd) catch {
-        std.sys.IoError { .. } => return .None,
+        std.sys.IoError { .. } => return WorkerChildResult { ok: false, bytes: [], stderr: "could not spawn worker child", exit: "spawn" },
     }
     let payload: str = std.json.encode(envelope)
     let written: Result<(), std.sys.IoError> = try {
@@ -176,7 +212,7 @@ priv fn run_worker_child(envelope: WorkerRequestEnvelope) -> Option<Vec<u8>> nee
     } catch { err => .Err(err) }
     if written is .Err(_) {
         child.abort()
-        return .None
+        return WorkerChildResult { ok: false, bytes: [], stderr: "could not write worker request", exit: "io" }
     }
     child.close_stdin()
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -189,7 +225,7 @@ priv fn run_worker_child(envelope: WorkerRequestEnvelope) -> Option<Vec<u8>> nee
             .Ok(_) => (),
             .Err(_) => {
                 child.abort()
-                return .None
+                return WorkerChildResult { ok: false, bytes: [], stderr: "could not read worker response", exit: "io" }
             },
         }
     }
@@ -197,31 +233,56 @@ priv fn run_worker_child(envelope: WorkerRequestEnvelope) -> Option<Vec<u8>> nee
         .Ok(child.close()?)
     } catch { err => .Err(err) }
     match closed {
-        .Ok(_) => .Some(std.bytes.Bytes.into_vec(move out)),
-        .Err(_) => .None,
+        .Ok(output) => {
+            let ok: bool = output.status is .Code { code: 0 }
+            WorkerChildResult {
+                ok,
+                bytes: std.bytes.Bytes.into_vec(move out),
+                stderr: output.stderr.clone(),
+                exit: exit_description(output.status),
+            }
+        },
+        .Err(_) => WorkerChildResult { ok: false, bytes: [], stderr: "could not reap worker child", exit: "io" },
     }
 }
 
 /// `http.WorkerHandler` layer that runs each request in an isolated child process, keeping
 /// blocking handler I/O (sleep, DB, SMTP, outbound HTTP) off the event-loop reactor.
-pub layer HttpWorker: http.WorkerHandler needs { std.sys.Process } {
+pub layer HttpWorker(move settings: laravel.AppSettings): http.WorkerHandler needs { std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     fn handle(_meta: http.RequestMeta, mut raw: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let req: laravel.Request = laravel.Request.from_http(raw)
+            .with_trusted_forwarded_peer(settings.trusted_proxies)
+        let method: str = req.method.as_str()
+        let target: str = if req.query_string.len() > 0 { "${req.path}?${req.query_string}" } else { req.path.clone() }
         let envelope: WorkerRequestEnvelope = worker_request_envelope(req)
-        let .Some(bytes) = run_worker_child(envelope) else {
-            return http.Outcome.Reply(http.Response.text(500, "Worker process failed"))
+        let result: WorkerChildResult = run_worker_child(envelope)
+        if !result.ok {
+            laravel.log_file_append("storage/logs/laravel.log", "error", "worker failed for $method $target (${result.exit}): ${truncate_stderr(result.stderr)}")
+            let safe: laravel.Response = laravel.apply_security_headers(
+                laravel.error_response(req, 503, "Service temporarily unavailable"),
+            )
+            return http.Outcome.Reply(safe.to_http())
         }
+        let bytes: Vec<u8> = result.bytes
         let encoded: Option<str> = try {
             .Some(std.bytes.to_str(bytes.view_of())?)
         } catch { std.Malformed { .. } => .None }
         let .Some(encoded) = encoded else {
-            return http.Outcome.Reply(http.Response.text(500, "Worker response was not UTF-8"))
+            laravel.log_file_append("storage/logs/laravel.log", "error", "worker returned non-UTF-8 response for $method $target (${result.exit})")
+            let safe: laravel.Response = laravel.apply_security_headers(
+                laravel.error_response(req, 500, "Internal Server Error"),
+            )
+            return http.Outcome.Reply(safe.to_http())
         }
         let parsed: Option<WorkerResponseEnvelope> = try {
             .Some(std.json.decode<WorkerResponseEnvelope>(encoded)?)
         } catch { std.json.Bad { .. } => .None }
         let .Some(response) = parsed else {
-            return http.Outcome.Reply(http.Response.text(500, "Worker response was not valid JSON"))
+            laravel.log_file_append("storage/logs/laravel.log", "error", "worker returned invalid JSON for $method $target (${result.exit}): ${truncate_stderr(result.stderr)}")
+            let safe: laravel.Response = laravel.apply_security_headers(
+                laravel.error_response(req, 500, "Internal Server Error"),
+            )
+            return http.Outcome.Reply(safe.to_http())
         }
         let headers: Vec<(str, str)> = []
         for header in response.headers {

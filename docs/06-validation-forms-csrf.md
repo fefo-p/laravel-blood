@@ -76,7 +76,7 @@ assert bag.count() == result.error_count() || bag.is_empty()
 
 ## Rendering errors in web forms
 
-Web forms typically post to an action, redirect back on validation failure with flashed errors and old input, and redirect forward on success. The Helix demo in this repository is a complete reference (`demo/app/Http/Controllers/ProjectController.blood` and `demo/resources/views/projects.blood`); here is a small self-contained contact form.
+Web forms typically post to an action, redirect back on validation failure with flashed errors and old input, and redirect forward on success. The starter includes register/login/logout/reset/verification forms in `app/Http/Controllers/AuthController.blood`; here is a small self-contained contact form.
 
 ### 1. Actions and routes
 

@@ -1,6 +1,6 @@
 Package {
     name: "laravel-blood"
-    version: "0.31.10"
+    version: "0.32.0"
     entry: "cli.main"
     caps: [.Env, .Fs, .Process, .Random, .Stdio]
     test_caps: [.Env]

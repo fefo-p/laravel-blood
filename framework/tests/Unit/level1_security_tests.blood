@@ -30,6 +30,16 @@ test "signed URLs bind path and expiry and verify requests in constant time" {
     let query_req: Request = Request.new(.Get, with_query)
     assert query_req.query("q") == .Some("blood")
     assert SignedUrl.verify(query_req, secret, 9_000)
+    let query_tampered: Request = Request.new(.Get, with_query.replace("q=blood", "q=evil"))
+    assert !SignedUrl.verify(query_tampered, secret, 9_000)
+    let query_added: Request = Request.new(.Get, "$with_query&extra=1")
+    assert !SignedUrl.verify(query_added, secret, 9_000)
+    let query_reordered: Request = Request.new(.Get, with_query.replace("q=blood&page=2", "page=2&q=blood"))
+    assert SignedUrl.verify(query_reordered, secret, 9_000)
+
+    let post_url: str = SignedUrl.sign_method(.Post, "/submit?id=7", secret, 10_000)
+    assert SignedUrl.verify(Request.new(.Post, post_url), secret, 9_000)
+    assert !SignedUrl.verify(Request.new(.Get, post_url), secret, 9_000)
 
     assert SignedUrl.signature(path, secret, expires).len() == 64
     assert SignedUrl.signature(path, secret, expires) != SignedUrl.signature(path, secret, expires + 1)
@@ -170,6 +180,26 @@ test "throttle keys scope by route and client identity" {
     assert throttle_key(anonymous, unscoped) == "anonymous"
     assert ThrottleConfig.per_second(10).window_ms == 1_000
     assert ThrottleConfig.in_window(7, 250).limit == 7 && ThrottleConfig.in_window(7, 250).window_ms == 250
+}
+
+test "trusted forwarded peers resolve right-to-left and ignore headers without proxy allowlist" {
+    let trusted: Vec<str> = ["127.0.0.1", "10.0.0.0/8"]
+    assert forwarded_chain_client_ip("203.0.113.7, 198.51.100.2, 10.0.0.5", trusted) == "198.51.100.2"
+    assert forwarded_chain_client_ip("203.0.113.7", trusted) == "203.0.113.7"
+    assert forwarded_chain_client_ip("", trusted) == ""
+    assert forwarded_chain_client_ip("not-an-ip", trusted) == ""
+    let no_proxy: Request = Request.get("/orders")
+        .with_header("X-Forwarded-For", "203.0.113.7")
+        .with_trusted_forwarded_peer([])
+    assert no_proxy.peer_addr == ""
+    let with_proxy: Request = Request.get("/orders")
+        .with_header("X-Forwarded-For", "203.0.113.7, 10.0.0.5")
+        .with_trusted_forwarded_peer(trusted)
+    assert with_proxy.peer_addr == "203.0.113.7"
+    let real_ip: Request = Request.get("/orders")
+        .with_header("X-Real-IP", "198.51.100.9")
+        .with_trusted_forwarded_peer(trusted)
+    assert real_ip.peer_addr == "198.51.100.9"
 }
 
 test "throttle middleware allows within limit and returns 429 with headers afterwards" {

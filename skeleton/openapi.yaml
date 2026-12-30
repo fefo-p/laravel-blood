@@ -53,6 +53,42 @@ paths:
                 status: ok
         "4XX":
           description: Malformed HTTP request rejected before dispatch.
+  /ready:
+    get:
+      tags: [Health]
+      operationId: ready
+      summary: Readiness probe (database check)
+      responses:
+        "200":
+          description: The application and database are ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+        "503":
+          description: A dependency is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+  /api/ready:
+    get:
+      tags: [Health]
+      operationId: apiReady
+      summary: API readiness probe (database check)
+      responses:
+        "200":
+          description: The API and database are ready.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
+        "503":
+          description: A dependency is unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Readiness"
   /:
     get:
       tags: [Web]
@@ -228,3 +264,14 @@ components:
         status:
           type: string
           const: ok
+    Readiness:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        checks:
+          type: object
+          additionalProperties:
+            type: string

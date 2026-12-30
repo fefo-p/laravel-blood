@@ -57,6 +57,15 @@ pub layer Log.File(path: str): Log needs { std.sys.Fs, std.sys.Stdio } {
     }
 }
 
+/// Appends one structured JSON log line to `path` (creating parent directories and restricting
+/// the file to `0600`) and mirrors it to stderr. Useful for shareable workers that cannot depend
+/// on the non-shareable `Log` service.
+pub fn log_file_append(path: str, level: str, message: str) -> () needs { std.sys.Fs, std.sys.Stdio } {
+    let line: str = std.json.encode(LogRecord { level: level.clone(), message: message.clone() })
+    std.sys.Stdio.eprintln(line)
+    append_log_line(path, line)
+}
+
 priv fn append_log_line(path: str, line: str) needs { std.sys.Fs, std.sys.Stdio } {
     let outcome: Result<(), std.sys.IoError> = try {
         append_to_log_file(path, line)?
@@ -74,6 +83,11 @@ priv fn append_to_log_file(path: str, line: str) needs { std.sys.Fs } fails { st
     }
     let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Append)?
     defer std.sys.Fs.close_quiet(move fd)
+    let mode: Result<(), std.sys.IoError> = try {
+        std.sys.set_file_mode(fd, 0o600)?
+        .Ok(())
+    } catch { err => .Err(err) }
+    let _ = mode
     let text: str = "$line\n"
     std.sys.Fs.write_all(fd, text)?
 }

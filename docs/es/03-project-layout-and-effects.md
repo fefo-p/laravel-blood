@@ -147,14 +147,16 @@ pub struct AppSettings {
 `public/index.blood` carga `.env` en cada inicio, valida la clave de la aplicación antes de abrir la base de datos y endurece los archivos SQLite antes de `sql.sqlite.Open`:
 
 ```blood
-let config: laravel.Config = laravel.Config.load(".env", config_keys())?
+let base_config: laravel.Config = laravel.Config.load(".env", config_keys())?
+let env_name: str = base_config.get("APP_ENV", "local")
+let config: laravel.Config = laravel.Config.load_cascade(".env", env_name, config_keys())?
 let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
 settings.app_version = load_app_version()
-laravel.validate_app_key(settings)?
+laravel.validate_app_settings(settings)?
 harden_sqlite_database(db_path)?
 ```
 
-`app_version` no es una clave de entorno: `load_app_version()` lee el campo `version` del manifiesto `package.blood` de la aplicación (`parse_package_version` / `package_version_at`), de modo que el pie de página muestra la versión actual de la aplicación sin duplicarla. Las 16 claves de entorno son `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_KEY`, `APP_HOST`, `APP_PORT`, `SESSION_COOKIE`, `SESSION_LIFETIME`, `SESSION_SECURE`, `CORS_ALLOWED_ORIGINS`, `DB_CONNECTION`, `DB_DATABASE`, `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`. Las claves faltantes usan los valores predeterminados en `config/app.blood` y `config/database.blood`; los valores inválidos vuelven de forma segura a los valores predeterminados desde los getters tipados.
+`app_version` no es una clave de entorno: `load_app_version()` lee el campo `version` del manifiesto `package.blood` de la aplicación (`parse_package_version` / `package_version_at`), de modo que el pie de página muestra la versión actual de la aplicación sin duplicarla. `config_keys()` lista todas las claves de entorno que lee la app inicial (aplicación, sesión, rate limiting, base de datos, correo, Redis, AWS y broadcast); consulta `.env.example`. Las claves faltantes usan los valores predeterminados en `config/app.blood` y `config/database.blood`; los valores inválidos vuelven de forma segura a los predeterminados desde los getters tipados. Fuera de `local`/`testing` el arranque también exige `SESSION_SECURE=true` y un `SESSION_SAME_SITE` válido (`Strict`, `Lax` o `None`).
 
 `APP_DEBUG` solo se respeta cuando `APP_ENV` es `local` o `testing` (`debug_enabled` en `config/app.blood`); cualquier otro entorno fuerza el modo de depuración desactivado, y `build_app_with` aplica la misma restricción al construir la aplicación.
 
@@ -190,7 +192,7 @@ provide { std.sys.Host, crypto.Unaudited, tls.Unaudited } {
         laravel.Sessions.Database,
         laravel.CacheStore.Database,
         laravel.Log.File("storage/logs/laravel.log"),
-        laravel.Mail.Log,
+        laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
         laravel.RateLimiter.Memory,
         app.AppActions(settings.clone()),
         app.Http(settings.clone()),

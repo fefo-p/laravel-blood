@@ -134,7 +134,7 @@ fn verify_password(password: str, salt: str, expected: str) -> bool {
 - `hasher.with_iterations(1_000)` speeds up tests; keep the 600k default (or higher) in production.
 - `verify` is constant-time (`constant_time_eq`) and returns `false` on malformed digests.
 - Store the digest plus the salt (or a scheme-derived salt such as `"app:" + email`). Use the **same** salt construction when seeding and when verifying; a mismatch looks like a wrong password.
-- Blood's crypto is pre-alpha and unaudited; do not use it for high-value production secrets yet. There is no bcrypt/argon2 or automatic rehash-on-login.
+- Blood's crypto is pre-alpha and unaudited; do not use it for high-value production secrets yet. PBKDF2 supports `needs_rehash` and SHA-512 upgrades (see Chapter 15); bcrypt/argon2 are not available.
 
 ## Gate authorization
 
@@ -185,7 +185,7 @@ pub fn current_user(session: laravel.Session) -> Option<app.User> needs { sql.Db
 ```
 
 5. In the protected POST handler, check `Auth.id(session)` and `Gate.can(...)`; redirect to `/login` when unauthenticated, render a `403` HTML page when forbidden.
-6. Add tests for: guest redirect, invalid credentials, successful login and flash, session cookie rotation, logout, forbidden delete, and admin allowed delete. See `demo/tests/Feature/demo_tests.blood` in the framework repository for a complete Helix implementation.
+6. Add tests for: guest redirect, invalid credentials, successful login and flash, session cookie rotation, logout, forbidden delete, and admin allowed delete. See `skeleton/tests/Feature/app_tests.blood` for the starter auth/CSRF flow.
 
 ## Common pitfalls
 

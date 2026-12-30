@@ -7,6 +7,8 @@ pub fn register_api_routes(mut application: laravel.Application<()>) {
         grouped.group("/api", |mut api: laravel.Router<()>| {
             api.get_action("/health", app.ACTION_HEALTH)
             api.name("api.health")
+            api.get_action("/ready", app.ACTION_READY)
+            api.name("api.ready")
         })
     })
 }

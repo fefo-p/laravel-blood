@@ -118,7 +118,7 @@ pub fn BroadcastConfig.websocket_url(config: BroadcastConfig) -> str {
     out.push(normalize_broadcast_prefix(config.path_prefix))
     out.push("/app/")
     out.push(config.app_key.trim())
-    out.push("?protocol=7&client=laravel-blood&version=0.31.10&flash=false")
+    out.push("?protocol=7&client=laravel-blood&version=0.32.0&flash=false")
     out
 }
 
@@ -308,4 +308,135 @@ pub layer Broadcast.Reverb(config: BroadcastConfig): Broadcast needs { HttpTrans
     fn subscriber_count(_channel: str) -> u64 { 0 }
     fn clear() {}
     fn handle_client(_connection_id: str, _text: str) -> bool { false }
+}
+
+/// Config-driven broadcast layer: uses the external Reverb/Pusher server when
+/// `BROADCAST_CONNECTION` is `reverb` or `pusher`, and falls back to an in-process
+/// [[BroadcastHub]] otherwise. This lets the starter provide a valid `Broadcast` service for
+/// every `.env` configuration without branching the DB wiring.
+priv fn broadcast_config_is_external(settings: BroadcastConfig) -> bool {
+    let driver: str = std.text.ascii_lower_str(settings.driver.trim().clone())
+    driver == "reverb" || driver == "pusher"
+}
+
+pub layer Broadcast.Configured(config: BroadcastConfig): Broadcast needs { HttpTransport, std.sys.Clock } {
+    let settings: BroadcastConfig = reverb_copy_config(config)
+    let external: bool = broadcast_config_is_external(settings)
+    let hub: std.sync.Shared<std.sync.Mutex<BroadcastHub>> = std.sync.Shared.new_mutex<BroadcastHub>(BroadcastHub.new())
+
+    fn publish(channel: str, event: str, payload: str) -> u64 {
+        if external {
+            let outcome: Result<(), BroadcastError> = try {
+                Reverb.publish(settings, channel, event, payload)?
+                .Ok(())
+            } catch { err => .Err(err) }
+            return match outcome {
+                .Ok(_) => 1,
+                .Err(_) => 0,
+            }
+        }
+        std.sync.Shared.with_mutex<BroadcastHub, u64>(hub, |mut data: BroadcastHub| -> u64 {
+            data.publish(channel.clone(), event.clone(), payload.clone())
+        })
+    }
+
+    fn try_publish(channel: str, event: str, payload: str) -> Result<(), BroadcastError> {
+        if external {
+            let outcome: Result<(), BroadcastError> = try {
+                Reverb.publish(settings, channel, event, payload)?
+                .Ok(())
+            } catch { err => .Err(err) }
+            return outcome
+        }
+        let _ = std.sync.Shared.with_mutex<BroadcastHub, u64>(hub, |mut data: BroadcastHub| -> u64 {
+            data.publish(channel.clone(), event.clone(), payload.clone())
+        })
+        .Ok(())
+    }
+
+    fn subscribe(channel: str, connection_id: str) -> bool {
+        if external { return false }
+        std.sync.Shared.with_mutex<BroadcastHub, bool>(hub, |mut data: BroadcastHub| -> bool {
+            data.subscribe(channel.clone(), connection_id.clone())
+        })
+    }
+
+    fn unsubscribe(channel: str, connection_id: str) -> bool {
+        if external { return false }
+        std.sync.Shared.with_mutex<BroadcastHub, bool>(hub, |mut data: BroadcastHub| -> bool {
+            data.unsubscribe(channel.clone(), connection_id.clone())
+        })
+    }
+
+    fn unsubscribe_all(connection_id: str) -> u64 {
+        if external { return 0 }
+        std.sync.Shared.with_mutex<BroadcastHub, u64>(hub, |mut data: BroadcastHub| -> u64 {
+            data.unsubscribe_all(connection_id.clone())
+        })
+    }
+
+    fn pending(connection_id: str) -> Vec<BroadcastMessage> {
+        if external { return [] }
+        std.sync.Shared.with_mutex<BroadcastHub, Vec<BroadcastMessage>>(hub, |mut data: BroadcastHub| -> Vec<BroadcastMessage> {
+            data.pending(connection_id.clone())
+        })
+    }
+
+    fn drain(connection_id: str) -> Vec<BroadcastMessage> {
+        if external { return [] }
+        std.sync.Shared.with_mutex<BroadcastHub, Vec<BroadcastMessage>>(hub, |mut data: BroadcastHub| -> Vec<BroadcastMessage> {
+            data.drain(connection_id.clone())
+        })
+    }
+
+    fn subscribers(channel: str) -> Vec<str> {
+        if external { return [] }
+        std.sync.Shared.with_mutex<BroadcastHub, Vec<str>>(hub, |mut data: BroadcastHub| -> Vec<str> {
+            data.subscribers(channel.clone())
+        })
+    }
+
+    fn history(channel: str) -> Vec<BroadcastMessage> {
+        if external { return [] }
+        std.sync.Shared.with_mutex<BroadcastHub, Vec<BroadcastMessage>>(hub, |mut data: BroadcastHub| -> Vec<BroadcastMessage> {
+            data.history(channel.clone())
+        })
+    }
+
+    fn subscriber_count(channel: str) -> u64 {
+        if external { return 0 }
+        std.sync.Shared.with_mutex<BroadcastHub, u64>(hub, |mut data: BroadcastHub| -> u64 {
+            data.subscriber_count(channel.clone())
+        })
+    }
+
+    fn clear() {
+        if external { return }
+        std.sync.Shared.with_mutex<BroadcastHub, ()>(hub, |mut data: BroadcastHub| -> () {
+            data.clear()
+        })
+    }
+
+    fn handle_client(connection_id: str, text: str) -> bool {
+        if external { return false }
+        std.sync.Shared.with_mutex<BroadcastHub, bool>(hub, |mut data: BroadcastHub| -> bool {
+            let command: BroadcastCommand = std.json.decode<BroadcastCommand>(text) catch {
+                std.json.Bad { .. } => return false,
+            }
+            if command.channel.len() == 0 { return false }
+            if command.action == "subscribe" {
+                data.subscribe(command.channel, connection_id.clone())
+                return true
+            }
+            if command.action == "unsubscribe" {
+                data.unsubscribe(command.channel, connection_id.clone())
+                return true
+            }
+            if command.action == "publish" {
+                let _ = data.publish(command.channel, command.event, command.data)
+                return true
+            }
+            false
+        })
+    }
 }

@@ -115,6 +115,18 @@ test "in-memory storage and local disk reject unsafe paths and round-trip bytes"
         disk.write("nested/file.txt", std.bytes.of_str("hello disk").view_of())?
         assert disk.exists("nested/file.txt")?
         assert std.bytes.to_str(disk.read("nested/file.txt")?.view_of())? == "hello disk"
+
+        // Symlink escapes inside the root are rejected.
+        let outside = std.r#test.TempDir.with_prefix("laravel-bloodline-outside")?
+        defer std.r#test.TempDir.close_quiet(move outside)
+        let outside_path: str = std.r#test.TempDir.path(outside)
+        std.sys.write_text(std.path.join(outside_path, "secret.txt"), "outside")?
+        let link_path: str = std.path.join(std.r#test.TempDir.path(dir), "escape")
+        std.sys.Fs.symlink(std.path.join(outside_path, "secret.txt"), link_path)?
+        assert disk.resolve("escape") is .None
+        assert !disk.exists("escape")?
+        let read_blocked: Result<Vec<u8>, std.sys.IoError> = try disk.read("escape")
+        assert read_blocked is .Err { .. }
     }
 }
 
@@ -136,11 +148,26 @@ test "multipart parser extracts text fields and uploaded files" {
     assert avatar.content_type == "image/png"
     assert UploadedFile.size(avatar) == 7
     assert UploadedFile.text(avatar) == .Some("PNGDATA")
-    let .Some(first) = form.file("missing") else {
-        assert true
-        return
+    assert UploadedFile.extension(avatar) == "png"
+    assert UploadedFile.allowed_content_type(avatar, ["image/png", "image/jpeg"])
+    assert !UploadedFile.allowed_content_type(avatar, ["text/plain"])
+    assert UploadedFile.allowed_extension(avatar, ["png", "jpg"])
+    assert !UploadedFile.allowed_extension(avatar, ["txt"])
+    assert UploadedFile.safe_name(avatar) == "me.png"
+    assert form.file("missing") is .None
+
+    // Limits reject oversized multipart payloads/files/parts.
+    let tiny: MultipartConfig = MultipartConfig {
+        max_body_bytes: 10,
+        max_file_bytes: 4,
+        max_field_bytes: 2,
+        max_parts: 1,
     }
-    assert first.filename.len() == 0
+    assert Multipart.parse_with(req, tiny) is .None
+    let small_body: MultipartConfig = MultipartConfig { max_body_bytes: 10_000, max_file_bytes: 7, max_field_bytes: 100, max_parts: 10 }
+    assert Multipart.parse_with(req, small_body) is .Some(_)
+    let small_file: MultipartConfig = MultipartConfig { max_body_bytes: 10_000, max_file_bytes: 3, max_field_bytes: 100, max_parts: 10 }
+    assert Multipart.parse_with(req, small_file) is .None
 }
 
 test "file responses support etag, conditional requests, single ranges, and attachments" {
