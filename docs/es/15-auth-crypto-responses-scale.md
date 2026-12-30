@@ -315,7 +315,7 @@ let presence: BroadcastAuth = Reverb.presence_auth(
 ) // expón auth/channel_data desde /broadcasting/auth
 ```
 
-`Reverb.publish_request`/`publish_request_many` construyen la petición `POST /apps/<app_id>/events` firmada (`auth_key`, `auth_timestamp`, `auth_version=1.0`, `body_md5`, `auth_signature`), y `Reverb.publish_at` permite un timestamp determinista en pruebas con `HttpTransport.Fake`. `BroadcastConfig.from_config` lee `BROADCAST_CONNECTION`, `REVERB_*` (y admite `PUSHER_*` como alias), `BROADCAST_PATH_PREFIX` y `BROADCAST_TIMEOUT_MS`; `BroadcastConfig.events_url`/`base_url`/`websocket_url` generan las URLs. `Broadcast.Reverb` no mantiene suscripciones locales: las conexiones, canales y autorizaciones viven en el servidor externo.
+`Reverb.publish_request`/`publish_request_many` construyen la petición `POST /apps/<app_id>/events` firmada (`auth_key`, `auth_timestamp`, `auth_version=1.0`, `body_md5`, `auth_signature`), y `Reverb.publish_at` permite un timestamp determinista en pruebas con `HttpTransport.Fake`. `BroadcastConfig.from_config` lee `BROADCAST_CONNECTION`, `REVERB_*` (y admite `PUSHER_*` como alias), `BROADCAST_PATH_PREFIX` y `BROADCAST_TIMEOUT_MS`; `BroadcastConfig.events_url`/`base_url`/`websocket_url` generan las URLs. `Broadcast.Reverb` no mantiene suscripciones locales: las conexiones, canales y autorizaciones viven en el servidor externo. Copia su configuración en estado inmutable propio, de modo que conectarlo junto a `HttpTransport.Live` y `app.Http`/`app.AppActions` pasa las comprobaciones de acceso a workers de `blood build --release` en apps HTTP (el pool de workers del starter puede publicar desde manejadores de forma segura).
 
 ## Límites conocidos
 

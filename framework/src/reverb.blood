@@ -118,7 +118,7 @@ pub fn BroadcastConfig.websocket_url(config: BroadcastConfig) -> str {
     out.push(normalize_broadcast_prefix(config.path_prefix))
     out.push("/app/")
     out.push(config.app_key.trim())
-    out.push("?protocol=7&client=laravel-blood&version=0.31.8&flash=false")
+    out.push("?protocol=7&client=laravel-blood&version=0.31.9&flash=false")
     out
 }
 
@@ -268,12 +268,20 @@ pub fn Reverb.presence_channel_data(user_id: str, user_info_json: str) -> str {
     out
 }
 
+priv fn reverb_copy_config(config: BroadcastConfig) -> BroadcastConfig {
+    config.clone()
+}
+
 /// Broadcast service layer that publishes through an external Reverb/Pusher server. Local
 /// subscription methods are no-ops because the external server owns client connections.
 pub layer Broadcast.Reverb(config: BroadcastConfig): Broadcast needs { HttpTransport, std.sys.Clock } {
+    // Own an immutable config snapshot so this layer state is Portable + Shareable across HTTP
+    // server workers while callers can keep their config value.
+    let settings: BroadcastConfig = reverb_copy_config(config)
+
     fn publish(channel: str, event: str, payload: str) -> u64 {
         let outcome: Result<(), BroadcastError> = try {
-            Reverb.publish(config, channel, event, payload)?
+            Reverb.publish(settings, channel, event, payload)?
             .Ok(())
         } catch { err => .Err(err) }
         match outcome {
@@ -284,7 +292,7 @@ pub layer Broadcast.Reverb(config: BroadcastConfig): Broadcast needs { HttpTrans
 
     fn try_publish(channel: str, event: str, payload: str) -> Result<(), BroadcastError> {
         let outcome: Result<(), BroadcastError> = try {
-            Reverb.publish(config, channel, event, payload)?
+            Reverb.publish(settings, channel, event, payload)?
             .Ok(())
         } catch { err => .Err(err) }
         outcome
