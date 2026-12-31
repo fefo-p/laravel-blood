@@ -1,0 +1,407 @@
+/// Server-rendered, accessible SVG charts (bar, line, pie) for dashboards, emails, and PDFs.
+/// Pure string generation with no browser or JavaScript dependency.
+namespace laravel
+
+/// One named data series with values aligned to [[ChartData.labels]].
+@derive(Eq, Show)
+pub struct ChartSeries {
+    pub name: str,
+    pub values: Vec<f64> = [],
+    pub color: str = "",
+}
+
+/// Chart dataset with accessible title/description and categorical labels.
+@derive(Eq, Show)
+pub struct ChartData {
+    pub title: str,
+    pub description: str = "",
+    pub labels: Vec<str> = [],
+    pub series: Vec<ChartSeries> = [],
+}
+
+/// Visual and accessibility settings for chart rendering.
+@derive(Eq, Show)
+pub struct ChartConfig {
+    pub width: u64 = 640,
+    pub height: u64 = 360,
+    pub padding: u64 = 36,
+    pub show_legend: bool = true,
+    pub show_grid: bool = true,
+    pub palette: Vec<str> = ["#2563eb", "#16a34a", "#dc2626", "#d97706", "#7c3aed", "#0891b2"],
+}
+
+/// Chart builders and SVG renderers.
+pub struct Chart {}
+
+/// Creates chart data with a title.
+pub fn Chart.new(title: str) -> ChartData {
+    ChartData { title: title.clone() }
+}
+
+/// Sets the accessible description.
+pub fn ChartData.description(move d: ChartData, description: str) -> ChartData {
+    d.description = description.clone()
+    d
+}
+
+/// Sets category labels.
+pub fn ChartData.labels(move d: ChartData, labels: Vec<str>) -> ChartData {
+    d.labels = labels.clone()
+    d
+}
+
+/// Appends a named series (optional explicit color overrides the palette).
+pub fn ChartData.series(move d: ChartData, name: str, values: Vec<f64>) -> ChartData {
+    d.series.push(ChartSeries { name: name.clone(), values: values.clone() })
+    d
+}
+
+/// Appends a named series with an explicit color.
+pub fn ChartData.colored_series(move d: ChartData, name: str, values: Vec<f64>, color: str) -> ChartData {
+    d.series.push(ChartSeries { name: name.clone(), values: values.clone(), color: color.clone() })
+    d
+}
+
+/// Creates a default chart config.
+pub fn Chart.config() -> ChartConfig {
+    ChartConfig {}
+}
+
+/// Sets viewBox dimensions.
+pub fn ChartConfig.size(move c: ChartConfig, width: u64, height: u64) -> ChartConfig {
+    if width > 0 { c.width = width }
+    if height > 0 { c.height = height }
+    c
+}
+
+/// Sets padding around the plot area.
+pub fn ChartConfig.padding(move c: ChartConfig, padding: u64) -> ChartConfig {
+    c.padding = padding
+    c
+}
+
+/// Toggles the legend.
+pub fn ChartConfig.legend(move c: ChartConfig, show: bool) -> ChartConfig {
+    c.show_legend = show
+    c
+}
+
+/// Toggles grid lines.
+pub fn ChartConfig.grid(move c: ChartConfig, show: bool) -> ChartConfig {
+    c.show_grid = show
+    c
+}
+
+/// Replaces the palette colors.
+pub fn ChartConfig.palette(move c: ChartConfig, colors: Vec<str>) -> ChartConfig {
+    c.palette = colors.clone()
+    c
+}
+
+/// Dispatches to `bar`, `line`, or `pie` rendering by `kind` (defaults to bar).
+pub fn Chart.render(data: ChartData, kind: str, cfg: ChartConfig) -> str {
+    match kind {
+        "line" => Chart.line(data, cfg),
+        "pie" => Chart.pie(data, cfg),
+        _ => Chart.bar(data, cfg),
+    }
+}
+
+/// Renders a grouped vertical bar chart.
+pub fn Chart.bar(data: ChartData, cfg: ChartConfig) -> str {
+    let chart_id: str = chart_uid(data.clone(), "bar")
+    let count: u64 = label_count(data.clone())
+    let max_val: f64 = chart_max(data.clone())
+    let plot: Plot = plot_box(cfg.clone(), !data.series.is_empty())
+    let out: str = ChartIntro.svg(data.clone(), cfg.clone(), chart_id.clone(), "bar")
+    out.push(ChartIntro.axes(data.clone(), cfg.clone(), plot.clone(), max_val.clone(), count.clone()))
+    let series_count: u64 = data.series.len()
+    if series_count > 0 && count > 0 {
+        let group_w: f64 = plot.w / count.to_f64()
+        let slot: f64 = group_w / series_count.to_f64()
+        let bar_w: f64 = if slot * 0.62 < 1.0 { 1.0 } else { slot * 0.62 }
+        for i in 0..count {
+            let label: str = label_at(data.clone(), i)
+            for s in 0..series_count {
+                let series: ChartSeries = data.series[s].clone()
+                let value: f64 = series_value(series.clone(), i)
+                let h: f64 = if max_val <= 0.0 { 0.0 } else { value / max_val * plot.h }
+                let x: f64 = plot.x + i.to_f64() * group_w + s.to_f64() * slot + (slot - bar_w) / 2.0
+                let y: f64 = plot.y + plot.h - h
+                let color: str = series_color(cfg.clone(), series.clone(), s)
+                out.push("<rect x=\"${coord(x)}\" y=\"${coord(y)}\" width=\"${coord(bar_w)}\" height=\"${coord(h)}\" rx=\"2\" fill=\"${escape_html(color)}\"><title>${escape_html(label)} · ${escape_html(series.name)}: ${fmt_num(value)}</title></rect>")
+            }
+        }
+    }
+    out.push(ChartIntro.legend(data.clone(), cfg.clone(), plot.clone(), series_count))
+    out.push("</svg>")
+    out
+}
+
+/// Renders a multi-series line chart with point markers.
+pub fn Chart.line(data: ChartData, cfg: ChartConfig) -> str {
+    let chart_id: str = chart_uid(data.clone(), "line")
+    let count: u64 = label_count(data.clone())
+    let max_val: f64 = chart_max(data.clone())
+    let plot: Plot = plot_box(cfg.clone(), !data.series.is_empty())
+    let out: str = ChartIntro.svg(data.clone(), cfg.clone(), chart_id.clone(), "line")
+    out.push(ChartIntro.axes(data.clone(), cfg.clone(), plot.clone(), max_val.clone(), count.clone()))
+    let series_count: u64 = data.series.len()
+    if series_count > 0 && count > 0 {
+        for s in 0..series_count {
+            let series: ChartSeries = data.series[s].clone()
+            let color: str = series_color(cfg.clone(), series.clone(), s)
+            let points: str = ""
+            for i in 0..count {
+                let label: str = label_at(data.clone(), i)
+                let value: f64 = series_value(series.clone(), i)
+                let x: f64 = if count == 1 { plot.x + plot.w / 2.0 } else { plot.x + i.to_f64() * plot.w / (count - 1).to_f64() }
+                let h: f64 = if max_val <= 0.0 { 0.0 } else { value / max_val * plot.h }
+                let y: f64 = plot.y + plot.h - h
+                if i > 0 { points.push(" ") }
+                points.push("${coord(x)},${coord(y)}")
+            }
+            out.push("<polyline fill=\"none\" stroke=\"${escape_html(color)}\" stroke-width=\"3\" stroke-linejoin=\"round\" stroke-linecap=\"round\" points=\"${points}\"/>")
+            for i in 0..count {
+                let label: str = label_at(data.clone(), i)
+                let value: f64 = series_value(series.clone(), i)
+                let x: f64 = if count == 1 { plot.x + plot.w / 2.0 } else { plot.x + i.to_f64() * plot.w / (count - 1).to_f64() }
+                let h: f64 = if max_val <= 0.0 { 0.0 } else { value / max_val * plot.h }
+                let y: f64 = plot.y + plot.h - h
+                out.push("<circle cx=\"${coord(x)}\" cy=\"${coord(y)}\" r=\"4\" fill=\"${escape_html(color)}\"><title>${escape_html(label)} · ${escape_html(series.name)}: ${fmt_num(value)}</title></circle>")
+            }
+        }
+    }
+    out.push(ChartIntro.legend(data.clone(), cfg.clone(), plot.clone(), series_count))
+    out.push("</svg>")
+    out
+}
+
+/// Renders a pie chart from the first series (slice colors follow the palette or labels).
+pub fn Chart.pie(data: ChartData, cfg: ChartConfig) -> str {
+    let chart_id: str = chart_uid(data.clone(), "pie")
+    let out: str = ChartIntro.svg(data.clone(), cfg.clone(), chart_id.clone(), "pie")
+    let count: u64 = label_count(data.clone())
+    let first: ChartSeries = if data.series.len() > 0 { data.series[0].clone() } else { ChartSeries { name: "", values: [] } }
+    let total: f64 = series_total(first.clone(), count)
+    let top_reserved: u64 = if data.series.len() > 1 && cfg.show_legend { 24 } else { 0 }
+    let top_space: u64 = cfg.padding + 28 + top_reserved
+    let available: f64 = if cfg.height > top_space + cfg.padding { (cfg.height - top_space - cfg.padding).to_f64() } else { 1.0 }
+    let radius: f64 = if cfg.width < cfg.height { cfg.width.to_f64() / 2.0 - cfg.padding.to_f64() } else { available / 2.0 }
+    let r: f64 = if radius < 5.0 { 5.0 } else { radius }
+    let cx: f64 = cfg.width.to_f64() / 2.0
+    let cy: f64 = top_space.to_f64() + available / 2.0
+    if total <= 0.0 || count == 0 || data.series.len() == 0 {
+        out.push("<circle cx=\"${coord(cx)}\" cy=\"${coord(cy)}\" r=\"${coord(r)}\" fill=\"#e2e8f0\"/>")
+    } else {
+        let start_angle: f64 = -std.f64.HALF_PI
+        let single: bool = count == 1 || first_nonzero_ratio(first.clone(), count, total) >= 0.9999
+        if single {
+            let value: f64 = series_value(first.clone(), index_first_nonzero(first.clone(), count))
+            let color: str = if first.color.len() > 0 { first.color.clone() } else { palette_color(cfg.clone(), 0) }
+            out.push("<circle cx=\"${coord(cx)}\" cy=\"${coord(cy)}\" r=\"${coord(r)}\" fill=\"${escape_html(color)}\"><title>${escape_html(label_at(data.clone(), index_first_nonzero(first.clone(), count)))}: ${escape_html(fmt_num(value))} (100%)</title></circle>")
+        } else {
+            for i in 0..count {
+                let value: f64 = series_value(first.clone(), i)
+                if value <= 0.0 { continue }
+                let fraction: f64 = value / total
+                let end_angle: f64 = start_angle + fraction * 2.0 * std.f64.PI
+                let color: str = if first.color.len() > 0 { first.color.clone() } else { palette_color(cfg.clone(), i) }
+                let x1: f64 = cx + r * std.f64.cos(start_angle)
+                let y1: f64 = cy + r * std.f64.sin(start_angle)
+                let x2: f64 = cx + r * std.f64.cos(end_angle)
+                let y2: f64 = cy + r * std.f64.sin(end_angle)
+                let large: u64 = if fraction > 0.5 { 1 } else { 0 }
+                let pct: u64 = (fraction * 100.0).to_i64().to_u64()
+                out.push("<path d=\"M ${coord(cx)} ${coord(cy)} L ${coord(x1)} ${coord(y1)} A ${coord(r)} ${coord(r)} 0 ${large} 1 ${coord(x2)} ${coord(y2)} Z\" fill=\"${escape_html(color)}\"><title>${escape_html(label_at(data.clone(), i))}: ${escape_html(fmt_num(value))} (${pct}%)</title></path>")
+                start_angle = end_angle
+            }
+        }
+    }
+    if cfg.show_legend && data.series.len() > 0 {
+        out.push(ChartIntro.legend(data.clone(), cfg.clone(), plot_box(cfg.clone(), false), data.series.len()))
+    }
+    out.push("</svg>")
+    out
+}
+
+/// Wraps an SVG chart in an accessible figure with optional caption.
+pub fn Chart.figure(svg: str, title: str, caption: str) -> str {
+    let out: str = "<figure class=\"lb-chart\">"
+    out.push(svg)
+    if title.len() > 0 || caption.len() > 0 {
+        out.push("<figcaption>")
+        if title.len() > 0 { out.push("<strong>${escape_html(title)}</strong>") }
+        if caption.len() > 0 {
+            if title.len() > 0 { out.push(" — ") }
+            out.push(escape_html(caption))
+        }
+        out.push("</figcaption>")
+    }
+    out.push("</figure>")
+    out
+}
+
+/// Email-friendly wrapping helper adding a centred figure around an SVG string.
+pub fn Chart.email(svg: str, title: str) -> str {
+    "<div style=\"max-width:100%;text-align:center\" role=\"group\" aria-label=\"${escape_html(title)}\">${svg}</div>"
+}
+
+priv struct Plot {
+    priv x: f64,
+    priv y: f64,
+    priv w: f64,
+    priv h: f64,
+    priv bottom: f64,
+    priv left: f64,
+    priv right: f64,
+}
+
+/// SVG intro/title/axes/legend rendering helpers.
+pub struct ChartIntro {}
+
+pub fn ChartIntro.svg(data: ChartData, cfg: ChartConfig, chart_id: str, kind: str) -> str {
+    let desc: str = if data.description.len() > 0 { data.description.clone() } else { "${kind} chart for ${data.title}" }
+    let out: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ${cfg.width} ${cfg.height}\" width=\"${cfg.width}\" height=\"${cfg.height}\" role=\"img\" aria-labelledby=\"${chart_id}-title ${chart_id}-desc\" style=\"max-width:100%;height:auto\">"
+    out.push("<title id=\"${chart_id}-title\">${escape_html(data.title)}</title>")
+    out.push("<desc id=\"${chart_id}-desc\">${escape_html(desc)}</desc>")
+    out.push("<rect width=\"${cfg.width}\" height=\"${cfg.height}\" fill=\"#ffffff\"/>")
+    out.push("<text x=\"${cfg.width / 2}\" y=\"24\" text-anchor=\"middle\" font-family=\"system-ui,sans-serif\" font-size=\"16\" font-weight=\"600\" fill=\"#18212f\">${escape_html(data.title)}</text>")
+    out
+}
+
+pub fn ChartIntro.axes(data: ChartData, cfg: ChartConfig, plot: Plot, max_val: f64, count: u64) -> str {
+    let out: str = ""
+    if plot.w <= 0.0 || plot.h <= 0.0 { return out }
+    if cfg.show_grid {
+        for i in 0..=4 {
+            let ratio: f64 = i.to_f64() / 4.0
+            let y: f64 = plot.y + plot.h - ratio * plot.h
+            out.push("<line x1=\"${coord(plot.x)}\" y1=\"${coord(y)}\" x2=\"${coord(plot.x + plot.w)}\" y2=\"${coord(y)}\" stroke=\"#e2e8f0\" stroke-width=\"1\"/>")
+            out.push("<text x=\"${coord(plot.x - 6.0)}\" y=\"${coord(y + 4.0)}\" text-anchor=\"end\" font-family=\"system-ui,sans-serif\" font-size=\"10\" fill=\"#475569\">${fmt_num(max_val * ratio)}</text>")
+        }
+    }
+    out.push("<line x1=\"${coord(plot.x)}\" y1=\"${coord(plot.bottom)}\" x2=\"${coord(plot.right)}\" y2=\"${coord(plot.bottom)}\" stroke=\"#64748b\" stroke-width=\"1\"/>")
+    out.push("<line x1=\"${coord(plot.left)}\" y1=\"${coord(plot.y)}\" x2=\"${coord(plot.left)}\" y2=\"${coord(plot.bottom)}\" stroke=\"#64748b\" stroke-width=\"1\"/>")
+    if count > 0 {
+        let step: f64 = plot.w / count.to_f64()
+        for i in 0..count {
+            let x: f64 = plot.x + (i.to_f64() + 0.5) * step
+            let label: str = label_at(data.clone(), i)
+            out.push("<text x=\"${coord(x)}\" y=\"${coord(plot.bottom + 16.0)}\" text-anchor=\"middle\" font-family=\"system-ui,sans-serif\" font-size=\"11\" fill=\"#475569\">${escape_html(label)}</text>")
+        }
+    }
+    out
+}
+
+pub fn ChartIntro.legend(data: ChartData, cfg: ChartConfig, plot: Plot, series_count: u64) -> str {
+    let out: str = ""
+    if !cfg.show_legend || data.series.len() == 0 { return out }
+    let mut_x: f64 = plot.x
+    let y: f64 = plot.y - 14.0
+    for s in 0..data.series.len() {
+        let series: ChartSeries = data.series[s].clone()
+        let color: str = series_color(cfg.clone(), series.clone(), s)
+        out.push("<rect x=\"${coord(mut_x)}\" y=\"${coord(y - 9.0)}\" width=\"10\" height=\"10\" rx=\"2\" fill=\"${escape_html(color)}\"/>")
+        out.push("<text x=\"${coord(mut_x + 14.0)}\" y=\"${coord(y)}\" font-family=\"system-ui,sans-serif\" font-size=\"11\" fill=\"#334155\">${escape_html(series.name)}</text>")
+        mut_x += 18.0 + series.name.len().to_f64() * 6.2
+    }
+    out
+}
+
+priv fn plot_box(cfg: ChartConfig, has_legend: bool) -> Plot {
+    let legend_space: u64 = if has_legend && cfg.show_legend { 22 } else { 0 }
+    let top: f64 = cfg.padding.to_f64() + 26.0 + legend_space.to_f64()
+    let left: f64 = cfg.padding.to_f64()
+    let right: f64 = if cfg.width > cfg.padding * 2 { (cfg.width - cfg.padding).to_f64() } else { left + 1.0 }
+    let bottom: f64 = if cfg.height > cfg.padding + 22 { (cfg.height - cfg.padding - 22).to_f64() } else { top + 1.0 }
+    let w: f64 = if right > left { right - left } else { 1.0 }
+    let h: f64 = if bottom > top { bottom - top } else { 1.0 }
+    Plot { x: left, y: top, w, h, bottom, left, right }
+}
+
+priv fn chart_uid(data: ChartData, kind: str) -> str {
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str("${kind}|${data.title}|${data.description}"))
+    "chart-${std.enc.hex_str(digest[0..4])}"
+}
+
+priv fn label_count(data: ChartData) -> u64 {
+    let count: u64 = data.labels.len()
+    for series in data.series {
+        if series.values.len() > count { count = series.values.len() }
+    }
+    count
+}
+
+priv fn label_at(data: ChartData, index: u64) -> str {
+    if index < data.labels.len() { return data.labels[index].clone() }
+    "${index + 1}"
+}
+
+priv fn chart_max(data: ChartData) -> f64 {
+    let max: f64 = 0.0
+    for series in data.series {
+        for value in series.values {
+            if value > max { max = value.clone() }
+        }
+    }
+    if max <= 0.0 { 1.0 } else { max }
+}
+
+priv fn series_value(series: ChartSeries, index: u64) -> f64 {
+    if index < series.values.len() { series.values[index].clone() } else { 0.0 }
+}
+
+priv fn series_total(series: ChartSeries, count: u64) -> f64 {
+    let total: f64 = 0.0
+    for i in 0..count {
+        if i < series.values.len() { total += series.values[i].clone() }
+    }
+    total
+}
+
+priv fn first_nonzero_ratio(series: ChartSeries, count: u64, total: f64) -> f64 {
+    if total <= 0.0 { return 0.0 }
+    let best: f64 = 0.0
+    for i in 0..count {
+        let v: f64 = series_value(series.clone(), i)
+        if v > best { best = v }
+    }
+    best / total
+}
+
+priv fn index_first_nonzero(series: ChartSeries, count: u64) -> u64 {
+    for i in 0..count {
+        if series_value(series.clone(), i) > 0.0 { return i }
+    }
+    0
+}
+
+priv fn series_color(cfg: ChartConfig, series: ChartSeries, index: u64) -> str {
+    if series.color.len() > 0 { series.color.clone() } else { palette_color(cfg, index) }
+}
+
+priv fn palette_color(cfg: ChartConfig, index: u64) -> str {
+    if cfg.palette.len() == 0 { return "#2563eb" }
+    cfg.palette[index % cfg.palette.len()].clone()
+}
+
+priv fn coord(value: f64) -> str {
+    let rounded: i64 = (value + 0.5).to_i64()
+    if rounded < 0 { "0" } else { "${rounded.to_u64()}" }
+}
+
+priv fn fmt_num(value: f64) -> str {
+    let neg: bool = value < 0.0
+    let abs: f64 = if neg { -value } else { value }
+    let whole: i64 = abs.to_i64()
+    let frac: i64 = ((abs - whole.to_f64()) * 10.0 + 0.5).to_i64()
+    let mut_whole: i64 = whole
+    let mut_frac: i64 = frac
+    if mut_frac >= 10 {
+        mut_whole += 1
+        mut_frac = 0
+    }
+    let sign: str = if neg { "-" } else { "" }
+    if mut_frac == 0 { "${sign}${mut_whole}" } else { "${sign}${mut_whole}.${mut_frac}" }
+}

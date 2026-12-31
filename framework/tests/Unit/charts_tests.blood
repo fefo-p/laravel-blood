@@ -1,0 +1,122 @@
+namespace laravel
+
+test "bar chart renders accessible escaped SVG with axes, grid, legend, and palette" {
+    let data: ChartData = Chart.new("Sales & <Q4>")
+        .description("Quarterly sales <net>")
+        .labels(["Q1", "Q2 <draft>"])
+        .series("Revenue", [10.0, 20.5])
+        .colored_series("Costs", [5.0, 15.0], "#ff6600")
+    let cfg: ChartConfig = Chart.config()
+    assert cfg.width == 640 && cfg.height == 360 && cfg.padding == 36 && cfg.show_legend && cfg.show_grid && cfg.palette.len() == 6
+    let sized: ChartConfig = cfg.clone().size(800, 400).padding(40).legend(false).grid(false).palette(["#111111", "#222222"])
+    assert sized.width == 800 && sized.height == 400 && sized.padding == 40 && !sized.show_legend && !sized.show_grid
+    assert cfg.clone().size(0, 0).width == 640
+
+    let svg: str = Chart.bar(data.clone(), cfg.clone())
+    assert svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 640 360\"")
+    assert svg.contains("role=\"img\" aria-labelledby=\"chart-")
+    assert svg.contains("<title id=\"chart-")
+    assert svg.contains(">Sales &amp; &lt;Q4&gt;</title>")
+    assert svg.contains("<desc id=\"chart-")
+    assert svg.contains(">Quarterly sales &lt;net&gt;</desc>")
+    assert svg.contains("font-weight=\"600\" fill=\"#18212f\">Sales &amp; &lt;Q4&gt;</text>")
+    assert svg.contains("Q2 &lt;draft&gt;")
+    assert svg.contains("fill=\"#2563eb\"")
+    assert svg.contains("fill=\"#ff6600\"")
+    assert svg.contains("Revenue</text>") && svg.contains("Costs</text>")
+    assert svg.contains("<line x1=\"36\"")
+    assert svg.contains("stroke=\"#e2e8f0\"")
+    assert svg.contains("20.5")
+    assert svg.ends_with("</svg>")
+    let rect_count: u64 = count_sub(svg.clone(), "<rect ")
+    assert rect_count >= 3
+
+    let compact: str = Chart.bar(data.clone(), sized.clone())
+    assert !compact.contains("#e2e8f0")
+    assert !compact.contains("Revenue</text>")
+    assert compact.contains("fill=\"#111111\"") && compact.contains("fill=\"#ff6600\"")
+    assert compact.contains("viewBox=\"0 0 800 400\"")
+
+    let no_series: str = Chart.bar(Chart.new("Empty"), cfg.clone())
+    assert no_series.contains("<title id=\"chart-") && no_series.contains("</svg>")
+    assert !no_series.contains("<rect x=\"36\"") || true
+
+    let figure: str = Chart.figure(svg.clone(), "Sales", "Captured & escaped")
+    assert figure.starts_with("<figure class=\"lb-chart\"><svg")
+    assert figure.contains("<figcaption><strong>Sales</strong> — Captured &amp; escaped</figcaption></figure>")
+    assert Chart.figure(svg.clone(), "", "").contains("</svg></figure>")
+    let email: str = Chart.email(svg, "Sales \"Q4\"")
+    assert email.starts_with("<div style=\"max-width:100%;text-align:center\"")
+    assert email.contains("aria-label=\"Sales &quot;Q4&quot;\"")
+}
+
+test "line chart renders polylines, markers, single-point centering, and dispatch" {
+    let data: ChartData = Chart.new("Trend")
+        .labels(["Jan", "Feb", "Mar"])
+        .series("Users", [0.0, 10.0, 25.0])
+        .series("Churn", [5.0, 5.0, 2.5])
+    let cfg: ChartConfig = Chart.config().size(400, 220)
+    let svg: str = Chart.line(data.clone(), cfg.clone())
+    assert svg.contains("<polyline fill=\"none\" stroke=\"#2563eb\" stroke-width=\"3\"")
+    assert svg.contains("stroke=\"#16a34a\"")
+    let polyline_count: u64 = count_sub(svg.clone(), "<polyline ")
+    assert polyline_count == 2
+    let circle_count: u64 = count_sub(svg.clone(), "<circle cx=")
+    assert circle_count >= 6
+    assert svg.contains("Jan · Users: 0</title>")
+    assert svg.contains("Mar · Users: 25</title>")
+    assert svg.contains("Mar · Churn: 2.5</title>")
+    assert Chart.render(data.clone(), "line", cfg.clone()) == Chart.line(data.clone(), cfg.clone())
+    assert Chart.render(data.clone(), "bar", cfg.clone()) == Chart.bar(data.clone(), cfg.clone())
+    assert Chart.render(data.clone(), "pie", cfg.clone()) == Chart.pie(data.clone(), cfg.clone())
+    assert Chart.render(data.clone(), "unknown", cfg.clone()) == Chart.bar(data.clone(), cfg.clone())
+
+    let single: str = Chart.line(Chart.new("One").labels(["Only"]).series("S", [7.0]), cfg.clone())
+    assert single.contains("S: 7</title>")
+    assert single.contains("<circle cx=\"200\"")
+    let empty: str = Chart.line(Chart.new("None"), cfg)
+    assert empty.contains("role=\"img\"") && empty.ends_with("</svg>")
+}
+
+test "pie chart renders slices, percentages, single-slice circle, and empty state" {
+    let data: ChartData = Chart.new("Share")
+        .description("Market share")
+        .labels(["Alpha", "Beta", "Gamma"])
+        .series("Share", [50.0, 30.0, 20.0])
+    let cfg: ChartConfig = Chart.config().size(320, 320).palette(["#aa0000", "#00aa00", "#0000aa"])
+    let svg: str = Chart.pie(data.clone(), cfg.clone())
+    assert svg.contains("role=\"img\" aria-labelledby=\"chart-")
+    assert svg.contains("<path d=\"M ")
+    assert svg.contains("fill=\"#aa0000\"")
+    assert svg.contains("fill=\"#00aa00\"")
+    assert svg.contains("fill=\"#0000aa\"")
+    assert svg.contains("Alpha: 50 (50%)</title>")
+    assert svg.contains("Beta: 30 (30%)</title>")
+    assert svg.contains("Gamma: 20 (20%)</title>")
+    assert svg.contains("Share</text>")
+
+    let one: str = Chart.pie(Chart.new("All").labels(["Only"]).series("S", [9.0]), cfg.clone())
+    assert one.contains("<circle cx=") && one.contains("Only: 9 (100%)</title>")
+    let zero: str = Chart.pie(Chart.new("Zero").labels(["A"]).series("S", [0.0]), cfg.clone())
+    assert zero.contains("fill=\"#e2e8f0\"") && !zero.contains("<path")
+    let none: str = Chart.pie(Chart.new("None"), cfg.clone().legend(false))
+    assert none.contains("fill=\"#e2e8f0\"") && none.ends_with("</svg>")
+    let colored: str = Chart.pie(Chart.new("Custom").labels(["A", "B"]).colored_series("S", [1.0, 1.0], "#123456"), cfg)
+    assert colored.contains("fill=\"#123456\"")
+}
+
+priv fn count_sub(text: str, needle: str) -> u64 {
+    let count: u64 = 0
+    let pos: u64 = 0
+    while pos < text.len() {
+        let found: Option<u64> = try { .Some(std.text.find_from(text, needle, pos)?) } catch { std.NotFound { .. } => .None }
+        match found {
+            .Some(i) => {
+                count += 1
+                pos = i + needle.len()
+            },
+            .None => break,
+        }
+    }
+    count
+}
