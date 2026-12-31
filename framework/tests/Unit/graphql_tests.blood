@@ -1,0 +1,250 @@
+namespace laravel
+
+fn gql_source(a: GqlResolverArgs) -> GqlValue {
+    a.source_field(a.field_name.clone())
+}
+
+fn gql_posts(a: GqlResolverArgs) -> GqlValue {
+    let limit: i64 = a.int_arg("limit") ?? 2
+    let all: Vec<GqlValue> = [
+        GqlValue.Object([
+            ("id".clone(), GqlValue.Str("1".clone())),
+            ("title".clone(), GqlValue.Str("First".clone())),
+            ("published".clone(), GqlValue.Bool(true)),
+            ("author".clone(), GqlValue.Object([("name".clone(), GqlValue.Str("Ada".clone()))])),
+        ]),
+        GqlValue.Object([
+            ("id".clone(), GqlValue.Str("2".clone())),
+            ("title".clone(), GqlValue.Str("Second".clone())),
+            ("published".clone(), GqlValue.Bool(false)),
+            ("author".clone(), GqlValue.Object([("name".clone(), GqlValue.Str("Grace".clone()))])),
+        ]),
+        GqlValue.Object([
+            ("id".clone(), GqlValue.Str("3".clone())),
+            ("title".clone(), GqlValue.Str("Third".clone())),
+            ("published".clone(), GqlValue.Bool(true)),
+        ]),
+    ]
+    let out: Vec<GqlValue> = []
+    for i in 0..all.len() {
+        if i.to_i64() < limit { out.push(all[i].clone()) }
+    }
+    GqlValue.List(out)
+}
+
+fn gql_post(a: GqlResolverArgs) -> GqlValue {
+    let id: str = a.string_arg("id") ?? ""
+    match id {
+        "1" => GqlValue.Object([
+            ("id".clone(), GqlValue.Str("1".clone())),
+            ("title".clone(), GqlValue.Str("First".clone())),
+            ("published".clone(), GqlValue.Bool(true)),
+            ("author".clone(), GqlValue.Object([("name".clone(), GqlValue.Str("Ada".clone()))])),
+        ]),
+        "2" => GqlValue.Object([
+            ("id".clone(), GqlValue.Str("2".clone())),
+            ("title".clone(), GqlValue.Str("Second".clone())),
+            ("published".clone(), GqlValue.Bool(false)),
+            ("author".clone(), GqlValue.Object([("name".clone(), GqlValue.Str("Grace".clone()))])),
+        ]),
+        _ => GqlValue.Null,
+    }
+}
+
+fn gql_status(a: GqlResolverArgs) -> GqlValue {
+    match a.source_field("published".clone()) {
+        GqlValue.Bool(true) => GqlValue.Str("published".clone()),
+        GqlValue.Bool(false) => GqlValue.Str("draft".clone()),
+        _ => GqlValue.Str("unknown".clone()),
+    }
+}
+
+fn gql_echo(a: GqlResolverArgs) -> GqlValue {
+    match a.string_arg("text") {
+        .Some(text) => GqlValue.Str(text.clone()),
+        .None => GqlValue.Null,
+    }
+}
+
+fn gql_count(a: GqlResolverArgs) -> GqlValue {
+    GqlValue.Int(3)
+}
+
+fn gql_null(a: GqlResolverArgs) -> GqlValue {
+    GqlValue.Null
+}
+
+fn gql_create_post(a: GqlResolverArgs) -> GqlValue {
+    let allowed: bool = match a.context {
+        .Some(GqlValue.Object(fields)) => {
+            let role: str = ""
+            for (key, value) in fields {
+                if key == "role" {
+                    match value { GqlValue.Str(text) => role = text.clone(), _ => () }
+                }
+            }
+            role == "admin"
+        },
+        _ => false,
+    }
+    if !allowed { return GqlValue.Null }
+    let title: str = a.string_arg("input") ?? ""
+    GqlValue.Object([
+        ("id".clone(), GqlValue.Str("99".clone())),
+        ("title".clone(), GqlValue.Str(title.clone())),
+    ])
+}
+
+priv fn gql_test_schema() -> GraphQLSchema {
+    let author: GqlObject = GraphQL.object("Author")
+        .field("name", "String!", [], gql_source)
+    let post: GqlObject = GraphQL.object("Post")
+        .field("id", "ID!", [], gql_source)
+        .field("title", "String!", [], gql_source)
+        .field("status", "String", [], gql_status)
+        .field("author", "Author", [], gql_source)
+        .field("secret", "String!", [], gql_source)
+    let query: GqlObject = GraphQL.object("Query")
+        .field("posts", "[Post!]!", [("limit".clone(), "Int".clone())], gql_posts)
+        .field("post", "Post", [("id".clone(), "ID!".clone())], gql_post)
+        .field("echo", "String", [("text".clone(), "String".clone())], gql_echo)
+        .field("count", "Int!", [], gql_count)
+        .field("broken", "String!", [], gql_null)
+    let mutation: GqlObject = GraphQL.object("Mutation")
+        .field("createPost", "Post!", [("input".clone(), "String!".clone())], gql_create_post)
+    GraphQL.schema().query(query).mutation(mutation).add(author).add(post)
+}
+
+priv fn vars_of(entries: Vec<(str, GqlValue)>) -> Map<str, GqlValue> {
+    let vars: Map<str, GqlValue> = Map.new<str, GqlValue>()
+    for (key, value) in entries { vars.insert(key.clone(), value.clone()) }
+    vars
+}
+
+test "GraphQL parses aliases, variables with defaults, fragments, inline fragments, and executes" {
+    let schema: GraphQLSchema = gql_test_schema()
+    let query: str = "query GetPosts($$limit: Int = 1, $$id: ID!, $$greeting: String) {\n  first: posts(limit: $$limit) { ...PostFields }\n  second: posts(limit: 2) { id title aliasTitle: title author { name } }\n  post(id: $$id) { id title ... on Post { status } }\n  echo(text: $$greeting)\n  count\n  __typename\n  ...CountFrag\n}\nfragment PostFields on Post { id title }\nfragment CountFrag on Query { count }"
+    let result: GraphQLResult = GraphQL.execute(schema.clone(), query.clone(), vars_of([("id".clone(), GqlValue.Str("1".clone())), ("greeting".clone(), GqlValue.Str("hi".clone()))]), .Null)
+    assert result.errors.len() == 0
+    let json: str = GraphQL.to_json(result.clone())
+    assert json.starts_with("{\"data\":")
+    assert json.contains("\"first\":[{\"id\":\"1\",\"title\":\"First\"}]")
+    assert json.contains("\"second\":[{\"id\":\"1\",\"title\":\"First\",\"aliasTitle\":\"First\",\"author\":{\"name\":\"Ada\"}},{\"id\":\"2\",\"title\":\"Second\",\"aliasTitle\":\"Second\",\"author\":{\"name\":\"Grace\"}}]")
+    assert json.contains("\"post\":{\"id\":\"1\",\"title\":\"First\",\"status\":\"published\"}")
+    assert json.contains("\"echo\":\"hi\"")
+    assert json.contains("\"count\":3,\"__typename\":\"Query\",\"count\":3")
+    assert !json.contains("\"errors\"")
+
+    let override: GraphQLResult = GraphQL.execute(schema.clone(), query.clone(), vars_of([("id".clone(), GqlValue.Str("2".clone())), ("limit".clone(), GqlValue.Int(2)), ("greeting".clone(), GqlValue.Str("yo".clone()))]), .Null)
+    let ojson: str = GraphQL.to_json(override)
+    assert ojson.contains("\"first\":[{\"id\":\"1\",\"title\":\"First\"},{\"id\":\"2\",\"title\":\"Second\"}]")
+    assert ojson.contains("\"post\":{\"id\":\"2\",\"title\":\"Second\",\"status\":\"draft\"}")
+    assert ojson.contains("\"echo\":\"yo\"")
+
+    let parsed: GqlDocument = GraphQL.parse(query, vars_of([("id".clone(), GqlValue.Str("1".clone()))]))
+    assert parsed.operation == "query" && parsed.name == "GetPosts" && parsed.selections.len() == 7
+    assert parsed.selections[0].alias == "first" && parsed.selections[0].name == "posts"
+    assert parsed.selections[0].selections[0].fragment == "PostFields"
+    assert parsed.fragments.lookup_str("PostFields") is .Some(_)
+    assert parsed.selections[3].args.len() == 1 && parsed.selections[4].args.len() == 0
+    assert parsed.errors.len() == 0
+
+    let missing: GraphQLResult = GraphQL.execute(schema.clone(), query.clone(), vars_of([("greeting".clone(), GqlValue.Str("hi".clone()))]), .Null)
+    let mjson: str = GraphQL.to_json(missing)
+    assert mjson.contains("\"post\":null")
+
+    let shorthand: GraphQLResult = GraphQL.execute(schema.clone(), "{ count }", Map.new<str, GqlValue>(), .Null)
+    assert GraphQL.to_json(shorthand) == "{\"data\":{\"count\":3}}"
+}
+
+test "GraphQL reports field-level errors with response paths and coerces scalar values" {
+    let schema: GraphQLSchema = gql_test_schema()
+    let result: GraphQLResult = GraphQL.execute(schema.clone(), "{ posts(limit: 1) { id secret status } nope broken }", Map.new<str, GqlValue>(), .Null)
+    assert result.errors.len() == 3
+    let json: str = GraphQL.to_json(result.clone())
+    assert json.contains("\"message\":\"Cannot query field `nope` on type `Query`\",\"path\":[\"nope\"]")
+    assert json.contains("Cannot return null for non-nullable field Post.secret")
+    assert json.contains("\"path\":[\"posts\",\"0\",\"secret\"]")
+    assert json.contains("Cannot return null for non-nullable field Query.broken")
+    assert json.contains("\"path\":[\"broken\"]")
+    assert json.contains("\"posts\":[{\"id\":\"1\",\"secret\":null,\"status\":\"published\"}]")
+    assert json.contains("\"broken\":null")
+
+    let coerced: GraphQLResult = GraphQL.execute(schema.clone(), "{ echo(text: \"hello\") }", Map.new<str, GqlValue>(), .Null)
+    assert GraphQL.to_json(coerced) == "{\"data\":{\"echo\":\"hello\"}}"
+
+    let bad: GqlDocument = GraphQL.parse("not ... valid", Map.new<str, GqlValue>())
+    assert bad.errors.len() > 0 && bad.errors[0].message.contains("Unsupported")
+    let missing_post: GraphQLResult = GraphQL.execute(schema.clone(), "{ post(id: \"missing\") { id } }", Map.new<str, GqlValue>(), .Null)
+    assert GraphQL.to_json(missing_post) == "{\"data\":{\"post\":null}}"
+    let badfield: GraphQLResult = GraphQL.execute(schema.clone(), "{ count nope }", Map.new<str, GqlValue>(), .Null)
+    assert badfield.errors.len() == 1 && badfield.errors[0].path == ["nope"]
+}
+
+test "GraphQL mutations use context and schema introspection exposes types" {
+    let schema: GraphQLSchema = gql_test_schema()
+    let mutation: str = "mutation Create($$input: String!) { createPost(input: $$input) { id title } }"
+    let admin_ctx: GqlValue = GqlValue.Object([("role".clone(), GqlValue.Str("admin".clone()))])
+    let ok: GraphQLResult = GraphQL.execute_json(schema.clone(), mutation.clone(), "{\"input\":\"Hello GraphQL\"}", "{\"role\":\"admin\"}")
+    assert ok.errors.len() == 0
+    assert GraphQL.to_json(ok.clone()) == "{\"data\":{\"createPost\":{\"id\":\"99\",\"title\":\"Hello GraphQL\"}}}"
+    let guest: GraphQLResult = GraphQL.execute(schema.clone(), mutation.clone(), vars_of([("input".clone(), GqlValue.Str("Nope".clone()))]), admin_ctx.clone())
+    assert GraphQL.to_json(guest.clone()) == "{\"data\":{\"createPost\":{\"id\":\"99\",\"title\":\"Nope\"}}}"
+    let denied: GraphQLResult = GraphQL.execute(schema.clone(), mutation.clone(), vars_of([("input".clone(), GqlValue.Str("Nope".clone()))]), .Object([("role".clone(), GqlValue.Str("guest".clone()))]))
+    assert denied.errors.len() == 1 && denied.errors[0].path == ["createPost"]
+    assert denied.errors[0].message.contains("Mutation.createPost")
+    assert GraphQL.to_json(denied).contains("\"createPost\":null")
+
+    let intro: GraphQLResult = GraphQL.execute(schema.clone(), "{ __schema { queryType { name } mutationType { name } types { name kind } } __type(name: \"Post\") { name kind fields { name type { kind name ofType { kind name } } } } }", Map.new<str, GqlValue>(), .Null)
+    assert intro.errors.len() == 0
+    let ijson: str = GraphQL.to_json(intro)
+    assert ijson.contains("\"queryType\":{\"name\":\"Query\"}")
+    assert ijson.contains("\"mutationType\":{\"name\":\"Mutation\"}")
+    assert ijson.contains("\"name\":\"Post\",\"kind\":\"OBJECT\"")
+    assert ijson.contains("\"types\":[")
+    assert ijson.contains("\"name\":\"secret\"")
+    assert ijson.contains("\"kind\":\"NON_NULL\",\"name\":null,\"ofType\":{\"kind\":\"SCALAR\",\"name\":\"String\"")
+
+    let no_mut: GraphQLResult = GraphQL.execute(GraphQL.schema().query(GraphQL.object("Query").field("count", "Int!", [], gql_count)), mutation, Map.new<str, GqlValue>(), .Null)
+    assert no_mut.errors[0].message.contains("not configured for mutations")
+
+    let args: GqlResolverArgs = GqlResolverArgs {
+        source: .Some(GqlValue.Object([("name".clone(), GqlValue.Str("Ada".clone()))])),
+        args: vars_of([("n".clone(), GqlValue.Int(7)), ("flag".clone(), GqlValue.Bool(true)), ("text".clone(), GqlValue.Str("x".clone()))]),
+    }
+    assert (args.arg("n") ?? .Null) is .Int(_)
+    assert args.int_arg("n") == .Some(7) && args.int_arg("text") is .None
+    assert args.bool_arg("flag") == .Some(true)
+    assert args.string_arg("text") == .Some("x")
+    assert args.source_field("name") is .Str(_)
+    assert args.source_field("missing") is .Null
+}
+
+test "GraphQL HTTP handler reads POST JSON, GET query, form bodies, and returns JSON envelopes" {
+    let schema: GraphQLSchema = gql_test_schema()
+    let post_req: Request = Request.post("/graphql").with_json("{\"query\":\"query($$id: ID!){ post(id: $$id){ id title } }\",\"variables\":{\"id\":\"2\"}}")
+    let post_res: Response = GraphQL.http(schema.clone(), post_req, "null")
+    assert post_res.status == 200
+    assert post_res.header("Content-Type") == .Some("application/json")
+    let body: str = post_res.text_body() ?? ""
+    assert body == "{\"data\":{\"post\":{\"id\":\"2\",\"title\":\"Second\"}}}"
+
+    let get_res: Response = GraphQL.http(schema.clone(), Request.get("/graphql?query={count}"), "null")
+    assert get_res.status == 200 && (get_res.text_body() ?? "") == "{\"data\":{\"count\":3}}"
+
+    let form_res: Response = GraphQL.http(schema.clone(), Request.post("/graphql").with_form("query={count}"), "null")
+    assert form_res.status == 200 && (form_res.text_body() ?? "").contains("\"count\":3")
+
+    let mutation_res: Response = GraphQL.response(schema.clone(), "mutation($$input: String!){ createPost(input:$$input){ id title } }", "{\"input\":\"HTTP Post\"}", "{\"role\":\"admin\"}")
+    assert (mutation_res.text_body() ?? "").contains("\"id\":\"99\"")
+    let denied: Response = GraphQL.response(schema.clone(), "mutation($$input: String!){ createPost(input:$$input){ id } }", "{\"input\":\"No\"}", "{}")
+    assert (denied.text_body() ?? "").contains("\"errors\":[{\"message\":\"Cannot return null for non-nullable field Mutation.createPost\",\"path\":[\"createPost\"]}]")
+
+    let missing: Response = GraphQL.http(schema.clone(), Request.post("/graphql").with_text(""), "null")
+    assert missing.status == 400
+    assert missing.header("Content-Type") == .Some("application/json")
+    assert (missing.text_body() ?? "").contains("Missing GraphQL query")
+
+    let invalid_json: Response = GraphQL.http(schema.clone(), Request.post("/graphql").with_json("{not json"), "null")
+    assert invalid_json.status == 400
+}
