@@ -11,7 +11,7 @@ laravel-blood my-app
 cd my-app
 ```
 
-The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.35.2`), creates a complete application skeleton, copies the framework into `vendor/laravel_bloodline/` and the Markdown viewer into `vendor/laravel_markdown/`, and adds `workspace.blood`, `package.blood`, `package.lock`, `.env.example`, and this `docs/` directory. It refuses to overwrite a non-empty target directory.
+The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.35.3`), creates a complete application skeleton, copies the framework into `vendor/laravel_bloodline/` and the Markdown viewer into `vendor/laravel_markdown/`, and adds `workspace.blood`, `package.blood`, `package.lock`, `.env.example`, and this `docs/` directory. It refuses to overwrite a non-empty target directory.
 
 The installer automatically creates `.env` from `.env.example`:
 
@@ -27,7 +27,7 @@ Useful optional flags:
 laravel-blood -v               # print installer/framework version (same as --version)
 laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
 laravel-blood --update         # from an app root: update all app files to the latest version
-laravel-blood --update 0.35.2  # from an app root: update to a specific version
+laravel-blood --update 0.35.3  # from an app root: update to a specific version
 ```
 
 `-k`/`--generate-key` generates 32 random bytes encoded as `APP_KEY=base64:...`. On a fresh install the placeholder key in `.env.example` is replaced automatically. If an existing app's `.env` already has a real `APP_KEY`, running `laravel-blood -k <existing-app-dir>` prints a warning with the current value and asks whether to replace it (`[y/N]`); answer `y` or `yes` to replace, otherwise it keeps the existing value and does not rewrite source files.
@@ -37,7 +37,7 @@ From an existing app's root, `laravel-blood --update [version]` updates every sc
 To test a fork or a local checkout, point the installer at another repository or tag:
 
 ```sh
-LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.35.2 laravel-blood /tmp/my-app
+LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.35.3 laravel-blood /tmp/my-app
 ```
 
 ## Step 2 — Run the checks
@@ -165,7 +165,7 @@ Copy the template to create local configuration:
 # `.env` was already created by the installer; edit it as needed (or reset it with `cp .env.example .env`)
 ```
 
-Edit `.env` and restart `blood run` to change `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_PORT`, session settings, `CORS_ALLOWED_ORIGINS`, or the database driver. Process environment variables override `.env` for the keys listed in `config_keys()`:
+Edit `.env` and restart `blood run` to change `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_PORT`, session settings, `CORS_ALLOWED_ORIGINS`, database driver, mail delivery, or authentication settings. Mail defaults to `MAIL_MAILER=log` in `local`/`testing` (emails are written to `storage/logs/laravel.log`) and `smtp` elsewhere; registration sends an email-verification link and `REQUIRE_EMAIL_VERIFICATION=true` blocks sign-in until the email is verified (`/email/verify/resend` sends a new link). Process environment variables override `.env` for the keys listed in `config_keys()`:
 
 ```sh
 APP_PORT=9000 APP_NAME="Demo Night" blood run

@@ -81,7 +81,7 @@ pub fn notify_task(task: Task, recipient: str) -> () needs { laravel.Mail } {
 
 `MailMessage` supports `.text(body)`, `.html(body)` (both render `multipart/alternative`), `.cc`, `.bcc`, `.reply_to`, and optional `.with_date` / `.with_message_id` header overrides. `render()` generates an RFC 5322 UTC `Date` and a unique `<random@from-domain>` `Message-ID` when not supplied. Header values are sanitized against CR/LF injection. `send`, `len`, `is_empty`, `messages`, `last`, `clear` are service operations.
 
-Layers: `Mail.Memory` keeps an in-memory outbox for tests (`Mail.len()`, `Mail.last()`, `Mail.messages()`); `Mail.Log` renders each message through `Log.info` and keeps no outbox; `Mail.Smtp(SmtpConfig)` delivers over real SMTP with TLS/STARTTLS, authentication, and `Mail.try_send` for propagating `SmtpError` (Chapter 15).
+Layers: `Mail.Memory` keeps an in-memory outbox for tests (`Mail.len()`, `Mail.last()`, `Mail.messages()`); `Mail.Log` renders each message through `Log.info` and keeps no outbox; `Mail.Smtp(SmtpConfig)` delivers over real SMTP with TLS/STARTTLS, authentication; and `Mail.Configured(SmtpConfig, mailer)` selects between `log` and `smtp` at runtime. The starter wires `Mail.Configured` from `MAIL_MAILER`: `log` is the default in `local`/`testing` (rendered to `storage/logs/laravel.log` so password-reset and verification links are visible without an SMTP server), `smtp` is the default elsewhere, and production rejects `MAIL_MAILER=log`. Use `Mail.try_send` to propagate `SmtpError` (Chapter 15).
 
 ## Notifications
 

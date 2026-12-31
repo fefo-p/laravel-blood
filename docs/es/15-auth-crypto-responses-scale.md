@@ -69,6 +69,8 @@ if ActionToken.verify(.PasswordReset, token, user_id, APP_KEY, now_ms) {
 
 Usa `.EmailVerification` para enlaces de verificación; los tokens caducan y rechazan otro propósito o secreto.
 
+El andamiaje de autenticación del starter usa estos tokens para restablecimiento de contraseña (`/password/forgot`, `/password/reset`) y verificación de email (`/email/verify`). El registro envía un enlace de verificación; `REQUIRE_EMAIL_VERIFICATION=true` bloquea el inicio de sesión hasta que la cuenta esté verificada, y `/email/verify/resend` emite un enlace nuevo para cuentas sin verificar. La página de cuenta muestra el estado verificado/sin verificar. Los correos de restablecimiento y verificación se envían con `Mail.try_send`, así que los fallos SMTP se registran y se informan en lugar de ignorarse silenciosamente.
+
 ## Tokens API personales
 
 `ApiTokens` guarda hashes BLAKE3 de tokens bearer aleatorios `lb_<64 hex>` en la tabla `api_tokens` (migración reservada `900005`):
@@ -254,7 +256,7 @@ provide {
 }
 ```
 
-`Smtp.send(config, message)` realiza la conversación completa: saludo `220`, `EHLO`, `STARTTLS` o TLS implícito, `AUTH PLAIN`/`LOGIN`, `MAIL FROM`, un `RCPT TO` por destino de To/Cc/Bcc, `DATA` con dot-stuffing y `QUIT`; los fallos se devuelven como `SmtpError`. `Mail.send` sigue siendo infalible por compatibilidad (ignora el fallo); usa `Mail.try_send` para propagarlo. Funciones puras para pruebas: `smtp_envelope`, `smtp_data`, `smtp_parse_reply`, `smtp_parse_capabilities`, `smtp_auth_plain`, `smtp_auth_login_step` y `smtp_address`.
+`Smtp.send(config, message)` realiza la conversación completa: saludo `220`, `EHLO`, `STARTTLS` o TLS implícito, `AUTH PLAIN`/`LOGIN`, `MAIL FROM`, un `RCPT TO` por destino de To/Cc/Bcc, `DATA` con dot-stuffing y `QUIT`; los fallos se devuelven como `SmtpError`. `Mail.send` sigue siendo infalible por compatibilidad (ignora el fallo); usa `Mail.try_send` para propagarlo. `Mail.Configured(SmtpConfig, mailer)` elige `Log.info` para `MAIL_MAILER=log` y SMTP en caso contrario; el starter lo usa (`log` por defecto en `local`/`testing`, `smtp` fuera de ahí y `log` se rechaza en producción). Funciones puras para pruebas: `smtp_envelope`, `smtp_data`, `smtp_parse_reply`, `smtp_parse_capabilities`, `smtp_auth_plain`, `smtp_auth_login_step` y `smtp_address`.
 
 ## Drivers Redis, S3 y SQS
 

@@ -706,3 +706,45 @@ pub layer Mail.Smtp(config: SmtpConfig): Mail needs {
     fn last() -> Option<MailMessage> { .None }
     fn clear() {}
 }
+
+/// Mail transport selected by the `MAIL_MAILER` setting: `log` renders each message through
+/// `Log.info` (for local development and tests), while `smtp` (the default) delivers through
+/// [[Smtp.send]]. Callers that need delivery errors should use `Mail.try_send`.
+pub layer Mail.Configured(config: SmtpConfig, mailer: str): Mail needs {
+    Log,
+    std.sys.Net,
+    std.sys.Dns,
+    std.sys.Poll,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.TlsRoots,
+    tls.Tls,
+} {
+    fn send(message: MailMessage) {
+        let mode: str = std.text.ascii_lower_str(mailer.trim().clone())
+        if mode == "log" {
+            Log.info(message.render())
+        } else {
+            let _: Result<(), SmtpError> = try {
+                Smtp.send(config, message)?
+                .Ok(())
+            } catch { err => .Err(err) }
+        }
+    }
+
+    fn try_send(message: MailMessage) -> Result<(), SmtpError> fails { SmtpError } {
+        let mode: str = std.text.ascii_lower_str(mailer.trim().clone())
+        if mode == "log" {
+            Log.info(message.render())
+            return .Ok(())
+        }
+        Smtp.send(config, message)?
+        .Ok(())
+    }
+
+    fn len() -> u64 { 0 }
+    fn is_empty() -> bool { true }
+    fn messages() -> Vec<MailMessage> { [] }
+    fn last() -> Option<MailMessage> { .None }
+    fn clear() {}
+}

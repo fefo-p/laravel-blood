@@ -27,6 +27,8 @@ pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs 
                 ACTION_RESET_FORM => reset_form(req, settings)?,
                 ACTION_RESET_SUBMIT => reset_submit(req, settings)?,
                 ACTION_VERIFY_EMAIL => verify_email(req, settings)?,
+                ACTION_VERIFY_RESEND_FORM => resend_form(req, settings)?,
+                ACTION_VERIFY_RESEND_SUBMIT => resend_submit(req, settings)?,
                 _ => laravel.error_response(req, 404, "Not Found"),
             })
         } catch { e => .Err(e) }

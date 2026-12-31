@@ -7,6 +7,19 @@ priv layer WallClock(fixed_ns: i64): std.sys.Clock {
     fn sleep(_d: std.time.Duration) {}
 }
 
+priv layer FailingMail: laravel.Mail {
+    fn send(message: laravel.MailMessage) {}
+    fn try_send(message: laravel.MailMessage) -> Result<(), laravel.SmtpError> fails { laravel.SmtpError } {
+        let _ = message
+        fail laravel.SmtpError.Connection
+    }
+    fn len() -> u64 { 0 }
+    fn is_empty() -> bool { true }
+    fn messages() -> Vec<laravel.MailMessage> { [] }
+    fn last() -> Option<laravel.MailMessage> { .None }
+    fn clear() {}
+}
+
 priv fn settings_rejected(settings: AppSettings) -> bool {
     let outcome: Result<(), laravel.ConfigError> = try {
         let _: () = validate_app_settings(settings)?
@@ -112,7 +125,13 @@ test "home, health, API health, and compiled CSS respond" {
         let default_mail: AppSettings = AppSettings.default()
         assert default_mail.mail_host == "127.0.0.1" && default_mail.mail_port == 25
         assert default_mail.mail_from_address == "app@example.test" && default_mail.mail_encryption == "none"
+        assert default_mail.mail_mailer == "smtp" && !default_mail.require_email_verification
+        assert AppSettings.from_config(Config.from_pairs([("APP_ENV", "local")])).mail_mailer == "log"
+        assert AppSettings.from_config(Config.from_pairs([("APP_ENV", "testing")])).mail_mailer == "log"
+        assert AppSettings.from_config(Config.from_pairs([("APP_ENV", "production")])).mail_mailer == "smtp"
+        assert AppSettings.from_config(Config.from_pairs([("REQUIRE_EMAIL_VERIFICATION", "true")])).require_email_verification
         let mail_config: Config = Config.from_pairs([
+            ("MAIL_MAILER", " SMTP "),
             ("MAIL_HOST", "smtp.demo.test"),
             ("MAIL_PORT", "2525"),
             ("MAIL_USERNAME", "demo-user"),
@@ -123,6 +142,7 @@ test "home, health, API health, and compiled CSS respond" {
             ("MAIL_TIMEOUT_MS", "1234"),
         ])
         let mail_settings: AppSettings = AppSettings.from_config(mail_config)
+        assert mail_settings.mail_mailer == "smtp"
         assert mail_settings.mail_host == "smtp.demo.test" && mail_settings.mail_port == 2525
         assert mail_settings.mail_username == "demo-user" && mail_settings.mail_password == "demo-pass"
         assert mail_settings.mail_from_address == "demo@example.test" && mail_settings.mail_encryption == "starttls"
@@ -175,6 +195,22 @@ test "home, health, API health, and compiled CSS respond" {
         assert !skeleton_key_rejected(AppSettings { app_env: "production", app_key: "0123456789abcdefghijklmnopqrstuv" })
         assert !skeleton_key_rejected(AppSettings { app_env: "local", app_key: "x" })
         assert !skeleton_key_rejected(AppSettings { app_env: "testing", app_key: "x" })
+        let production_mail: AppSettings = AppSettings {
+            app_env: "production",
+            app_key: "base64:MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY=",
+            session_secure: true,
+            mail_mailer: "smtp",
+        }
+        assert !settings_rejected(production_mail)
+        let log_production: AppSettings = AppSettings {
+            app_env: "production",
+            app_key: "base64:MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY=",
+            session_secure: true,
+            mail_mailer: "log",
+        }
+        assert settings_rejected(log_production)
+        assert settings_rejected(AppSettings { app_env: "local", app_key: "x", mail_mailer: "bogus" })
+        assert !settings_rejected(AppSettings { app_env: "local", app_key: "x", mail_mailer: "log" })
         let application: laravel.Application<()> = laravel.build_app()
         let client: laravel.TestClient = laravel.TestClient.new()
 
@@ -695,6 +731,119 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
             "_token=$login_csrf3&email=ada%40example.com&password=newpassword123",
         )
         assert new_login.status_is(303) && new_login.location() == .Some("/")
+    }
+}
+
+test "auth mail failures are logged and reported instead of silently ignored" {
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Live,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        FailingMail,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        app.AppActions(AppSettings { app_env: "testing" }),
+        app.Http(AppSettings { app_env: "testing" }),
+    } {
+        let settings: AppSettings = AppSettings { app_env: "testing" }
+        let application: laravel.Application<()> = build_app_with(settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        let register_page: laravel.TestResponse = client.get(application, "/register")
+        let register_csrf: str = form_token(register_page.text() ?? "")
+        let registered: laravel.TestResponse = client.post_form(
+            application,
+            "/register",
+            "_token=$register_csrf&name=Ada&email=ada%40example.com&password=password123&password_confirmation=password123",
+        )
+        assert registered.status_is(303) && registered.location() == .Some("/")
+        let home: laravel.TestResponse = client.get(application, "/")
+        assert home.status_is(200)
+        assert home.see("verification email could not be sent")
+        assert log_has("error", "verification email delivery failed")
+
+        let forgot_page: laravel.TestResponse = client.get(application, "/password/forgot")
+        let forgot_csrf: str = form_token(forgot_page.text() ?? "")
+        let forgot: laravel.TestResponse = client.post_form(
+            application,
+            "/password/forgot",
+            "_token=$forgot_csrf&email=ada%40example.com",
+        )
+        assert forgot.status_is(303) && forgot.location() == .Some("/password/forgot")
+        let forgot_again: laravel.TestResponse = client.get(application, "/password/forgot")
+        assert forgot_again.see("could not send the password reset email")
+        assert log_has("error", "password reset email delivery failed")
+    }
+}
+
+test "email verification can be required before login and resend issues a fresh link" {
+    let settings: AppSettings = AppSettings { app_env: "testing", require_email_verification: true }
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Live,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        let application: laravel.Application<()> = build_app_with(settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        let register_page: laravel.TestResponse = client.get(application, "/register")
+        let csrf: str = form_token(register_page.text() ?? "")
+        let registered: laravel.TestResponse = client.post_form(
+            application,
+            "/register",
+            "_token=$csrf&name=Ada&email=ada%40example.com&password=password123&password_confirmation=password123",
+        )
+        assert registered.status_is(303) && registered.location() == .Some("/login")
+        assert Mail.len() == 1
+        let login_page: laravel.TestResponse = client.get(application, "/login")
+        assert login_page.status_is(200)
+        assert login_page.see("Check your email to verify it")
+        let login_csrf: str = form_token(login_page.text() ?? "")
+        let blocked: laravel.TestResponse = client.post_form(
+            application,
+            "/login",
+            "_token=$login_csrf&email=ada%40example.com&password=password123",
+        )
+        assert blocked.status_is(303) && blocked.location() == .Some("/login")
+        let blocked_page: laravel.TestResponse = client.get(application, "/login")
+        assert blocked_page.see("Please verify your email address")
+
+        let resend_page: laravel.TestResponse = client.get(application, "/email/verify/resend")
+        assert resend_page.status_is(200)
+        assert resend_page.see("Resend verification email")
+        let resend_csrf: str = form_token(resend_page.text() ?? "")
+        let resent: laravel.TestResponse = client.post_form(
+            application,
+            "/email/verify/resend",
+            "_token=$resend_csrf&email=ada%40example.com",
+        )
+        assert resent.status_is(303) && resent.location() == .Some("/login")
+        assert Mail.len() == 2
+        let resend_text: str = (Mail.last() ?? MailMessage.new("", "", "")).text_body ?? ""
+        let token: str = extract_query_value(resend_text, "token")
+        assert token.starts_with("at_")
+        let verified: laravel.TestResponse = client.get(application, "/email/verify?token=$token&email=ada%40example.com")
+        assert verified.status_is(303) && verified.location() == .Some("/login")
+        let login_csrf2: str = form_token(client.get(application, "/login").text() ?? "")
+        let logged_in: laravel.TestResponse = client.post_form(
+            application,
+            "/login",
+            "_token=$login_csrf2&email=ada%40example.com&password=password123",
+        )
+        assert logged_in.status_is(303) && logged_in.location() == .Some("/")
     }
 }
 

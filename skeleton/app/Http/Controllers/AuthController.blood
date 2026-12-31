@@ -57,8 +57,12 @@ fn issue_action_token(purpose: laravel.TokenPurpose, user_id: i64, credential: s
     outcome
 }
 
-fn auth_mail(from: str, to: str, subject: str, body: str) needs { laravel.Mail } {
-    laravel.Mail.send(laravel.MailMessage.new(from, to, subject).text(body))
+fn auth_mail(from: str, to: str, subject: str, body: str) -> Result<(), laravel.SmtpError> needs { laravel.Mail } {
+    let outcome: Result<(), laravel.SmtpError> = try {
+        laravel.Mail.try_send(laravel.MailMessage.new(from, to, subject).text(body))?
+        .Ok(())
+    } catch { err => .Err(err) }
+    outcome
 }
 
 fn login_template() -> str {
@@ -73,6 +77,7 @@ fn login_template() -> str {
 <button class="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm shadow-indigo-500/20 transition hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:focus:ring-offset-2 dark:focus:ring-offset-slate-900" type="submit">Sign in</button>
 </form>
 <p class="mt-4 text-sm text-slate-600 dark:text-slate-400"><a class="font-medium text-indigo-600 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300" href="/register">Create an account</a> · <a class="font-medium text-indigo-600 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300" href="/password/forgot">Forgot password?</a></p>
+<p class="mt-2 text-sm text-slate-600 dark:text-slate-400"><a class="font-medium text-indigo-600 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300" href="/email/verify/resend">Resend verification email</a></p>
 </section>"#
 }
 
@@ -101,6 +106,19 @@ fn forgot_template() -> str {
 <label class="block text-sm font-medium text-slate-700 dark:text-slate-200">Email<input class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-indigo-400 dark:focus:ring-indigo-900" type="email" name="email" required></label>
 <button class="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm shadow-indigo-500/20 transition hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:focus:ring-offset-2 dark:focus:ring-offset-slate-900" type="submit">Send reset link</button>
 </form>
+</section>"#
+}
+
+fn resend_template() -> str {
+    r#"<section class="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+<h1 class="text-2xl font-bold text-slate-900 dark:text-white">Resend verification email</h1>
+{{#if flash}}<p class="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300">{{ flash }}</p>{{/if}}
+<form method="post" action="/email/verify/resend" class="mt-6 space-y-4">
+<input type="hidden" name="_token" value="{{ csrf_token }}">
+<label class="block text-sm font-medium text-slate-700 dark:text-slate-200">Email<input class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-indigo-400 dark:focus:ring-indigo-900" type="email" name="email" required></label>
+<button class="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm shadow-indigo-500/20 transition hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:focus:ring-offset-2 dark:focus:ring-offset-slate-900" type="submit">Send verification email</button>
+</form>
+<p class="mt-4 text-sm text-slate-600 dark:text-slate-400"><a class="font-medium text-indigo-600 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300" href="/login">Back to sign in</a></p>
 </section>"#
 }
 
@@ -141,6 +159,9 @@ pub fn login_submit(req: laravel.Request, settings: laravel.AppSettings) -> lara
     if !hasher.encoded_verify(password, user.password_hash) {
         return flash_redirect(req, settings, "/login", "Invalid email or password.")?
     }
+    if settings.require_email_verification && user.email_verified_at_ms is .None {
+        return flash_redirect(req, settings, "/login", "Please verify your email address before signing in. You can request a new verification email.")?
+    }
     let now: u64 = now_ms()
     if hasher.needs_rehash(user.password_hash) {
         let next_hash: str = hash_password(password)
@@ -168,7 +189,7 @@ pub fn register_form(req: laravel.Request, settings: laravel.AppSettings) -> lar
     auth_form_page(req, settings, "Create account", register_template())?
 }
 
-pub fn register_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, laravel.Mail, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+pub fn register_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, laravel.Mail, laravel.Log, std.sys.Random, std.sys.Clock } fails { sql.Error } {
     let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
         ("name", "required|string|min:2|max:120"),
         ("email", "required|email|max:190"),
@@ -191,17 +212,27 @@ pub fn register_submit(req: laravel.Request, settings: laravel.AppSettings) -> l
     let .Some(user) = create_user(name, email, hash, now)? else {
         return flash_redirect(req, settings, "/register", "Could not create the account. Try again.")?
     }
+    let mail_notice: str = "Account created. Check your email to verify it."
     if issue_action_token(.EmailVerification, user.id, email, now, 86_400_000)? is .Ok(token) {
-        auth_mail(
+        match auth_mail(
             settings.app_name,
             email,
             "Verify your email",
             "Verify your account: /email/verify?token=$token&email=$email",
-        )
+        ) {
+            .Ok(_) => {}
+            .Err(err) => {
+                laravel.Log.error("verification email delivery failed: ${laravel.SmtpError.describe(err)}")
+                mail_notice = "Account created, but the verification email could not be sent. Check MAIL_* settings or use Resend verification email."
+            },
+        }
+    }
+    if settings.require_email_verification {
+        return flash_redirect(req, settings, "/login", mail_notice)?
     }
     let session: laravel.Session = start_session(req, now)?
     laravel.Auth.login(mut session, user.id.to_u64())
-    session.flash("flash", "Account created. Check your email to verify it.")
+    session.flash("flash", mail_notice)
     let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
     laravel.Response.see_other("/").with_cookie(cookie)
 }
@@ -227,15 +258,18 @@ pub fn account_page(req: laravel.Request, settings: laravel.AppSettings) -> lara
     }
     let ctx: WebContext = begin_web(req, settings)?
     let verified: str = if user.email_verified_at_ms is .Some(_) { "verified" } else { "unverified" }
+    let need_verification: str = if user.email_verified_at_ms is .None { "1" } else { "" }
     let data: laravel.Input = laravel.Input.from_pairs([
         ("name", user.name),
         ("email", user.email),
         ("verified", verified),
+        ("need_verification", need_verification),
         ("csrf_token", ctx.csrf.clone()),
     ])
     let content: str = laravel.View.render(r#"<section class="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900">
 <h1 class="text-2xl font-bold text-slate-900 dark:text-white">Account</h1>
 <p class="mt-2 text-slate-600 dark:text-slate-300">{{ name }} · {{ email }} ({{ verified }})</p>
+{{#if need_verification}}<p class="mt-2 text-sm"><a class="font-medium text-indigo-600 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300" href="/email/verify/resend">Resend verification email</a></p>{{/if}}
 <form method="post" action="/logout" class="mt-6"><input type="hidden" name="_token" value="{{ csrf_token }}"><button class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800" type="submit">Sign out</button></form>
 </section>"#, data)
     let shell: laravel.ShellPage = laravel.ShellPage { title: "Account", content, flash: ctx.flash, csrf: ctx.csrf, authenticated: ctx.authenticated }
@@ -246,7 +280,7 @@ pub fn forgot_form(req: laravel.Request, settings: laravel.AppSettings) -> larav
     auth_form_page(req, settings, "Reset password", forgot_template())?
 }
 
-pub fn forgot_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, laravel.Mail, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+pub fn forgot_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, laravel.Mail, laravel.Log, std.sys.Random, std.sys.Clock } fails { sql.Error } {
     let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
         ("email", "required|email|max:190"),
     ])
@@ -257,15 +291,55 @@ pub fn forgot_submit(req: laravel.Request, settings: laravel.AppSettings) -> lar
     let now: u64 = now_ms()
     if user_by_email(email)? is .Some(user) {
         if issue_action_token(.PasswordReset, user.id, user.password_hash, now, 3_600_000)? is .Ok(token) {
-            auth_mail(
+            match auth_mail(
                 settings.app_name,
                 email,
                 "Reset your password",
                 "Reset your password: /password/reset?token=$token&email=$email",
-            )
+            ) {
+                .Ok(_) => {}
+                .Err(err) => {
+                    laravel.Log.error("password reset email delivery failed: ${laravel.SmtpError.describe(err)}")
+                    return flash_redirect(req, settings, "/password/forgot", "We could not send the password reset email. Check MAIL_* settings or the application log.")?
+                },
+            }
         }
     }
     flash_redirect(req, settings, "/login", "If that email exists, a reset link has been sent.")?
+}
+
+pub fn resend_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    auth_form_page(req, settings, "Resend verification email", resend_template())?
+}
+
+pub fn resend_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, laravel.Mail, laravel.Log, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
+        ("email", "required|email|max:190"),
+    ])
+    if result.failed() {
+        return flash_redirect(req, settings, "/email/verify/resend", "Enter a valid email address.")?
+    }
+    let email: str = normalize_email(result.string("email") ?? "")
+    let now: u64 = now_ms()
+    if user_by_email(email)? is .Some(user) {
+        if user.email_verified_at_ms is .None {
+            if issue_action_token(.EmailVerification, user.id, email, now, 86_400_000)? is .Ok(token) {
+                match auth_mail(
+                    settings.app_name,
+                    email,
+                    "Verify your email",
+                    "Verify your account: /email/verify?token=$token&email=$email",
+                ) {
+                    .Ok(_) => {}
+                    .Err(err) => {
+                        laravel.Log.error("verification email delivery failed: ${laravel.SmtpError.describe(err)}")
+                        return flash_redirect(req, settings, "/email/verify/resend", "We could not send the verification email. Check MAIL_* settings or the application log.")?
+                    },
+                }
+            }
+        }
+    }
+    flash_redirect(req, settings, "/login", "If that account needs verification, a new link has been sent.")?
 }
 
 pub fn reset_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {

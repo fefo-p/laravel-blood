@@ -34,6 +34,10 @@ pub fn register_web_routes(mut application: laravel.Application<()>, settings: A
         web.name("password.reset.submit")
         web.get_action("/email/verify", app.ACTION_VERIFY_EMAIL)
         web.name("email.verify")
+        web.get_action("/email/verify/resend", app.ACTION_VERIFY_RESEND_FORM)
+        web.name("email.verify.resend")
+        web.post_action("/email/verify/resend", app.ACTION_VERIFY_RESEND_SUBMIT)
+        web.name("email.verify.resend.submit")
         web.get_action("/assets/app.css", app.ACTION_ASSET_CSS)
         web.name("assets.css")
         if show_docs {

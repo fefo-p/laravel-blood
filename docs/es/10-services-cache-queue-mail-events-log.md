@@ -81,7 +81,7 @@ pub fn notify_task(task: Task, recipient: str) -> () needs { laravel.Mail } {
 
 `MailMessage` admite `.text(body)`, `.html(body)` (ambos generan `multipart/alternative`), `.cc`, `.bcc`, `.reply_to` y overrides opcionales de cabeceras `.with_date` / `.with_message_id`. `render()` genera una cabecera `Date` UTC RFC 5322 y un `Message-ID` único `<random@from-domain>` cuando no se proporcionan. Los valores de las cabeceras se sanean contra inyección por CR/LF. `send`, `len`, `is_empty`, `messages`, `last` y `clear` son operaciones del servicio.
 
-Capas: `Mail.Memory` mantiene una bandeja de salida en memoria para las pruebas (`Mail.len()`, `Mail.last()`, `Mail.messages()`); `Mail.Log` renderiza cada mensaje mediante `Log.info` y no mantiene bandeja de salida; `Mail.Smtp(SmtpConfig)` entrega por SMTP real con TLS/STARTTLS, autenticación y `Mail.try_send` para propagar `SmtpError` (Capítulo 15).
+Capas: `Mail.Memory` mantiene una bandeja de salida en memoria para las pruebas (`Mail.len()`, `Mail.last()`, `Mail.messages()`); `Mail.Log` renderiza cada mensaje mediante `Log.info` y no mantiene bandeja de salida; `Mail.Smtp(SmtpConfig)` entrega por SMTP real con TLS/STARTTLS y autenticación; y `Mail.Configured(SmtpConfig, mailer)` elige entre `log` y `smtp` en tiempo de ejecución. El starter cablea `Mail.Configured` desde `MAIL_MAILER`: `log` es el valor por defecto en `local`/`testing` (se renderiza en `storage/logs/laravel.log` para ver enlaces de restablecimiento y verificación sin servidor SMTP), `smtp` es el valor por defecto fuera de ahí y producción rechaza `MAIL_MAILER=log`. Usa `Mail.try_send` para propagar `SmtpError` (Capítulo 15).
 
 ## Notificaciones
 

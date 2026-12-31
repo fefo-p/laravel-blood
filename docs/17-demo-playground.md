@@ -4,7 +4,7 @@ The starter guide ships four interactive demo pages under the docs viewer. They 
 
 Every demo page shows the effective configuration it will use (mail settings, queue driver, event dispatcher, notification channels, and log sink), renders a CSRF-protected form or button, redirects back with a flash message, and writes log lines to the application log (`storage/logs/laravel.log` for `blood run`, or `Log.Memory` in tests). Mail, event, and queued-mail actions log at `info`; the notification demo logs at the submitted notification level (`warning`/`error` map to the same log level, `info`/`success` to `info`), so `LOG_LEVEL=warn` keeps warning and error notifications visible.
 
-- [Send an email](/docs/demo/mail) — sends a message directly with `laravel.Mail` through the configured SMTP layer (`MAIL_HOST`, `MAIL_PORT`, `MAIL_ENCRYPTION`, `MAIL_FROM_ADDRESS`, ...). Secrets are shown as set/not set, never their values.
+- [Send an email](/docs/demo/mail) — sends a message directly with `laravel.Mail` through `Mail.Configured` (`MAIL_MAILER=log|smtp`, `MAIL_HOST`, `MAIL_PORT`, `MAIL_ENCRYPTION`, `MAIL_FROM_ADDRESS`, ...). Secrets are shown as set/not set, never their values.
 - [Queue an event](/docs/demo/event) — dispatches a `DatabaseQueue` job, drains it, and runs the payload through `laravel.EventDispatcher` with two chained listeners.
 - [Queue an email](/docs/demo/queued-mail) — dispatches a `DatabaseQueue` job and sends the email after the inline drain.
 - [Queue a notification](/docs/demo/notification) — dispatches a `DatabaseQueue` job, stores a notification in the `notifications` table for the signed-in user (or `0` for guests), and sends it through the mail layer.

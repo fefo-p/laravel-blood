@@ -152,12 +152,17 @@ fn demo_config_rows(settings: laravel.AppSettings, kind: str, spanish: bool) -> 
     let rows: Vec<(str, str)> = []
     rows.push(("APP_ENV", settings.app_env.clone()))
     if kind == DEMO_MAIL || kind == DEMO_QUEUED_MAIL || kind == DEMO_NOTIFICATION {
-        rows.push((
-            demo_tr(spanish, "Capa de correo", "Mail layer"),
+        let layer_label: str = if std.text.ascii_lower_str(settings.mail_mailer.trim().clone()) == "log" {
             demo_tr(spanish,
-                "SMTP en ejecución (laravel.Mail.Smtp); Mail.Memory en pruebas",
-                "SMTP at runtime (laravel.Mail.Smtp); Mail.Memory in tests"),
-        ))
+                "Log en ejecución (laravel.Mail.Configured -> Log); Mail.Memory en pruebas",
+                "Log at runtime (laravel.Mail.Configured -> Log); Mail.Memory in tests")
+        } else {
+            demo_tr(spanish,
+                "SMTP en ejecución (laravel.Mail.Configured -> SMTP); Mail.Memory en pruebas",
+                "SMTP at runtime (laravel.Mail.Configured -> SMTP); Mail.Memory in tests")
+        }
+        rows.push((demo_tr(spanish, "Capa de correo", "Mail layer"), layer_label))
+        rows.push(("MAIL_MAILER", settings.mail_mailer.clone()))
         rows.push(("MAIL_HOST", settings.mail_host.clone()))
         rows.push(("MAIL_PORT", "${settings.mail_port}"))
         rows.push(("MAIL_ENCRYPTION", settings.mail_encryption.clone()))

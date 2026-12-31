@@ -74,6 +74,8 @@ if ActionToken.verify(.PasswordReset, token, user_id, APP_KEY, now_ms) {
 
 Use `.EmailVerification` for verification links. Tokens are rejected after their expiry, for another purpose, or with a different secret.
 
+The starter auth scaffolding uses these tokens for password reset (`/password/forgot`, `/password/reset`) and email verification (`/email/verify`). Registration sends a verification link; `REQUIRE_EMAIL_VERIFICATION=true` blocks sign-in until the account is verified, and `/email/verify/resend` issues a fresh link for unverified accounts. The account page shows verified/unverified status. Password reset and verification emails are sent with `Mail.try_send`, so SMTP failures are logged and reported instead of being silently ignored.
+
 ## Personal API tokens
 
 `ApiTokens` stores BLAKE3 hashes of random `lb_<64 hex>` bearer tokens in the `api_tokens` table (migration reserved version `900005`):
@@ -301,7 +303,7 @@ provide {
 }
 ```
 
-`Smtp.send(config, message)` runs the full conversation: `220` greeting, `EHLO`, `STARTTLS` or implicit TLS, `AUTH PLAIN`/`LOGIN`, `MAIL FROM`, one `RCPT TO` per To/Cc/Bcc recipient, dot-stuffed `DATA`, and `QUIT`; failures surface as `SmtpError`. `Mail.send` stays infallible for compatibility (it ignores a delivery failure); use `Mail.try_send` when you need the error. Pure helpers for tests: `smtp_envelope`, `smtp_data`, `smtp_parse_reply`, `smtp_parse_capabilities`, `smtp_auth_plain`, `smtp_auth_login_step`, and `smtp_address`.
+`Smtp.send(config, message)` runs the full conversation: `220` greeting, `EHLO`, `STARTTLS` or implicit TLS, `AUTH PLAIN`/`LOGIN`, `MAIL FROM`, one `RCPT TO` per To/Cc/Bcc recipient, dot-stuffed `DATA`, and `QUIT`; failures surface as `SmtpError`. `Mail.send` stays infallible for compatibility (it ignores a delivery failure); use `Mail.try_send` when you need the error. `Mail.Configured(SmtpConfig, mailer)` chooses `Log.info` for `MAIL_MAILER=log` and SMTP otherwise; the starter uses it (default `log` in `local`/`testing`, `smtp` elsewhere, and `log` is rejected in production). Pure helpers for tests: `smtp_envelope`, `smtp_data`, `smtp_parse_reply`, `smtp_parse_capabilities`, `smtp_auth_plain`, `smtp_auth_login_step`, and `smtp_address`.
 
 ## Redis, S3, and SQS drivers
 

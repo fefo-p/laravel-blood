@@ -27,7 +27,7 @@ Banderas opcionales útiles:
 ./laravel-blood -v               # print installer/framework version (same as --version)
 ./laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
 ./laravel-blood --update         # from an app root: update all app files to the latest version
-./laravel-blood --update 0.35.2  # from an app root: update to a specific version
+./laravel-blood --update 0.35.3  # from an app root: update to a specific version
 ```
 
 `-k`/`--generate-key` genera 32 bytes aleatorios codificados como `APP_KEY=base64:...`. En una instalación nueva, la clave de marcador de `.env.example` se reemplaza automáticamente. Si el `.env` de una aplicación existente ya tiene una `APP_KEY` real, ejecutar `laravel-blood -k <existing-app-dir>` muestra una advertencia con el valor actual y pregunta si se debe reemplazar (`[y/N]`); responde `y` o `yes` para reemplazarla; de lo contrario, conserva el valor existente y no reescribe los archivos fuente.
@@ -166,7 +166,7 @@ Copia la plantilla para crear la configuración local:
 # `.env` was already created by the installer; edit it as needed (or reset it with `cp .env.example .env`)
 ```
 
-Edita `.env` y reinicia `blood run` para cambiar `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_PORT`, la configuración de sesiones, `CORS_ALLOWED_ORIGINS` o el controlador de base de datos. Las variables de entorno del proceso anulan `.env` para las claves enumeradas en `config_keys()`:
+Edita `.env` y reinicia `blood run` para cambiar `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_PORT`, la configuración de sesiones, `CORS_ALLOWED_ORIGINS`, el controlador de base de datos, el envío de correo o la configuración de autenticación. El correo usa `MAIL_MAILER=log` por defecto en `local`/`testing` (los correos se escriben en `storage/logs/laravel.log`) y `smtp` fuera de ahí; el registro envía un enlace de verificación de email y `REQUIRE_EMAIL_VERIFICATION=true` bloquea el inicio de sesión hasta verificar el email (`/email/verify/resend` envía un enlace nuevo). Las variables de entorno del proceso anulan `.env` para las claves enumeradas en `config_keys()`:
 
 ```sh
 APP_PORT=9000 APP_NAME="Demo Night" blood run

@@ -18,6 +18,7 @@ pub struct AppSettings {
     pub rate_limit_per_minute: u64 = 120,
     pub cors_allowed_origins: Vec<str> = [],
     pub trusted_proxies: Vec<str> = [],
+    pub mail_mailer: str = "smtp",
     pub mail_host: str = "127.0.0.1",
     pub mail_port: u16 = 25,
     pub mail_username: str = "",
@@ -27,6 +28,7 @@ pub struct AppSettings {
     pub mail_helo_domain: str = "localhost",
     pub mail_timeout_ms: u64 = 10_000,
     pub notification_channels: Vec<str> = ["mail", "database"],
+    pub require_email_verification: bool = false,
     pub log_level: str = "info",
 }
 
@@ -192,6 +194,13 @@ pub fn validate_app_settings(settings: AppSettings) -> () fails { laravel.Config
         fail laravel.ConfigError { message: "SESSION_SAME_SITE must be Strict, Lax, or None" }
     }
     let env: str = settings.app_env.trim().lower()
+    let mailer: str = std.text.ascii_lower_str(settings.mail_mailer.trim().clone())
+    if mailer != "smtp" && mailer != "log" {
+        fail laravel.ConfigError { message: "MAIL_MAILER must be smtp or log" }
+    }
+    if env != "local" && env != "testing" && mailer == "log" {
+        fail laravel.ConfigError { message: "MAIL_MAILER=log is only allowed in local/testing; use smtp with real SMTP settings outside local/testing" }
+    }
     if env == "local" || env == "testing" { return }
     if !settings.session_secure {
         fail laravel.ConfigError { message: "SESSION_SECURE must be true outside local/testing (serve HTTPS or terminate TLS at a trusted proxy)" }
@@ -207,6 +216,8 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
     let lifetime_secs: u64 = cfg.u64("SESSION_LIFETIME", 86_400)
     let lifetime_ms: u64 = if lifetime_secs > std.u64.MAX / 1000 { std.u64.MAX } else { lifetime_secs * 1000 }
     let app_env: str = cfg.get("APP_ENV", "local")
+    let env_name: str = std.text.ascii_lower_str(app_env.trim().clone())
+    let default_mailer: str = if env_name == "local" || env_name == "testing" { "log" } else { "smtp" }
     let debug: bool = debug_enabled(app_env, cfg.bool("APP_DEBUG", false))
     let parsed_channels: Vec<str> = parse_notification_channels(cfg.get("NOTIFICATION_CHANNELS", "mail,database"))
     let notification_channels: Vec<str> = if parsed_channels.len() > 0 {
@@ -226,6 +237,7 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
         rate_limit_per_minute: cfg.u64("RATE_LIMIT_PER_MINUTE", 120),
         cors_allowed_origins: parse_cors_origins(cfg.get("CORS_ALLOWED_ORIGINS", "")),
         trusted_proxies: parse_cors_origins(cfg.get("APP_TRUSTED_PROXIES", "")),
+        mail_mailer: std.text.ascii_lower_str(cfg.get("MAIL_MAILER", default_mailer).trim().clone()),
         mail_host: cfg.get("MAIL_HOST", "127.0.0.1"),
         mail_port: cfg.u16("MAIL_PORT", 25),
         mail_username: cfg.get("MAIL_USERNAME", ""),
@@ -235,12 +247,13 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
         mail_helo_domain: cfg.get("MAIL_HELO_DOMAIN", "localhost"),
         mail_timeout_ms: cfg.u64("MAIL_TIMEOUT_MS", 10_000),
         notification_channels,
+        require_email_verification: cfg.bool("REQUIRE_EMAIL_VERIFICATION", false),
         log_level: parse_log_level(cfg.get("LOG_LEVEL", "info")),
     }
 }
 
 /// Every configuration key the application reads; listed keys can be overridden by real process env vars.
-pub fn config_keys() -> [str; 66] {
+pub fn config_keys() -> [str; 68] {
     [
         "APP_NAME",
         "APP_ENV",
@@ -263,6 +276,7 @@ pub fn config_keys() -> [str; 66] {
         "DB_PORT",
         "DB_USERNAME",
         "DB_PASSWORD",
+        "MAIL_MAILER",
         "MAIL_HOST",
         "MAIL_PORT",
         "MAIL_USERNAME",
@@ -272,6 +286,7 @@ pub fn config_keys() -> [str; 66] {
         "MAIL_HELO_DOMAIN",
         "MAIL_TIMEOUT_MS",
         "NOTIFICATION_CHANNELS",
+        "REQUIRE_EMAIL_VERIFICATION",
         "LOG_LEVEL",
         "REDIS_HOST",
         "REDIS_PORT",

@@ -6,7 +6,7 @@ namespace laravel
 /// `DB_CONNECTION` selects `sqlite` (default, file `DB_DATABASE` = `database.db`), `mysql`
 /// (`laravel.Mysql`), or `pgsql` (`sql.pg` pool). Production layers are database-backed:
 /// `Sessions.Database`, `CacheStore.Database`, `Log.File("storage/logs/laravel.log")`,
-/// `Sms.Log`, `Mail.Smtp`, `app.AppActions`, and
+/// `Sms.Log`, `Mail.Configured` (SMTP or log based on `MAIL_MAILER`), `app.AppActions`, and
 /// `app.Http`. Requests are offloaded to isolated worker child processes through `app.HttpWorker`
 /// and `http.WorkerPool` (`HTTP_WORKERS`) so slow handler I/O does not block the HTTP reactor. See
 /// `.env.example` for every key.
@@ -42,7 +42,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
                     laravel.Sms.Log,
-                    laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
+                    laravel.Mail.Configured(laravel.SmtpConfig.from_config(config), settings.mail_mailer.clone()),
                     laravel.Broadcast.Configured(laravel.BroadcastConfig.from_config(config)),
                     laravel.RateLimiter.Redis(laravel.RedisConfig.from_config(config)),
                     app.AppActions(settings.clone()),
@@ -63,7 +63,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
                     laravel.Sms.Log,
-                    laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
+                    laravel.Mail.Configured(laravel.SmtpConfig.from_config(config), settings.mail_mailer.clone()),
                     laravel.Broadcast.Configured(laravel.BroadcastConfig.from_config(config)),
                     laravel.RateLimiter.Cache,
                     app.AppActions(settings.clone()),
@@ -95,7 +95,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
                     laravel.Sms.Log,
-                    laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
+                    laravel.Mail.Configured(laravel.SmtpConfig.from_config(config), settings.mail_mailer.clone()),
                     laravel.Broadcast.Configured(laravel.BroadcastConfig.from_config(config)),
                     laravel.RateLimiter.Redis(laravel.RedisConfig.from_config(config)),
                     app.AppActions(settings.clone()),
@@ -116,7 +116,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
                     laravel.Sms.Log,
-                    laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
+                    laravel.Mail.Configured(laravel.SmtpConfig.from_config(config), settings.mail_mailer.clone()),
                     laravel.Broadcast.Configured(laravel.BroadcastConfig.from_config(config)),
                     laravel.RateLimiter.Cache,
                     app.AppActions(settings.clone()),
@@ -141,7 +141,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
                     laravel.Sms.Log,
-                    laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
+                    laravel.Mail.Configured(laravel.SmtpConfig.from_config(config), settings.mail_mailer.clone()),
                     laravel.Broadcast.Configured(laravel.BroadcastConfig.from_config(config)),
                     laravel.RateLimiter.Redis(laravel.RedisConfig.from_config(config)),
                     app.AppActions(settings.clone()),
@@ -162,7 +162,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
                     laravel.CacheStore.Database,
                     laravel.Log.File("storage/logs/laravel.log"),
                     laravel.Sms.Log,
-                    laravel.Mail.Smtp(laravel.SmtpConfig.from_config(config)),
+                    laravel.Mail.Configured(laravel.SmtpConfig.from_config(config), settings.mail_mailer.clone()),
                     laravel.Broadcast.Configured(laravel.BroadcastConfig.from_config(config)),
                     laravel.RateLimiter.Cache,
                     app.AppActions(settings.clone()),
