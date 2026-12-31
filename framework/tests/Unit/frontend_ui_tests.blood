@@ -1,0 +1,155 @@
+namespace laravel
+
+test "Inertia protocol versioning, partial prop filtering, and redirects" {
+    let props: Map<str, str> = Map.new<str, str>()
+    props.insert("user", "ada")
+    props.insert("posts", "[]")
+    props.insert("flash", "saved")
+    let version: str = Inertia.asset_version(["app.js", "app.css"])
+    assert version.len() == 16 && version == Inertia.asset_version(["app.js", "app.css"])
+    assert version != Inertia.asset_version(["app.js"])
+
+    let inertia_req: Request = Request.get("/posts").with_header("X-Inertia", "true")
+        .with_header("X-Inertia-Version", version)
+    assert Inertia.is_partial(inertia_req, "Posts/Index") == false
+    let res: Response = Inertia.respond(inertia_req, "Posts/Index", props, version, "/app.js", "app")
+    assert res.status == 200
+    assert res.header("X-Inertia") == .Some("true")
+    assert res.header("X-Inertia-Version") == .Some(version.clone())
+    assert res.header("Vary") == .Some("X-Inertia")
+    let page: InertiaPage = res.json_body<InertiaPage>()?
+    assert page.component == "Posts/Index" && page.version == version
+    assert (page.props.get("user") ?? "") == "ada" && (page.props.get("flash") ?? "") == "saved"
+
+    let partial_req: Request = Request.get("/posts").with_header("X-Inertia", "true")
+        .with_header("X-Inertia-Version", version)
+        .with_header("X-Inertia-Partial-Component", "Posts/Index")
+        .with_header("X-Inertia-Partial-Data", "user, posts")
+    let partial: InertiaPage = Inertia.respond(partial_req, "Posts/Index", props, version, "/app.js", "app").json_body<InertiaPage>()?
+    assert partial.props.len() == 2 && (partial.props.get("user") ?? "") == "ada"
+    assert partial.props.contains("posts") && !partial.props.contains("flash")
+
+    let except_req: Request = Request.get("/posts").with_header("X-Inertia", "true")
+        .with_header("X-Inertia-Version", version)
+        .with_header("X-Inertia-Partial-Component", "Posts/Index")
+        .with_header("X-Inertia-Partial-Except", "flash")
+    let excepted: InertiaPage = Inertia.respond(except_req, "Posts/Index", props, version, "/app.js", "app").json_body<InertiaPage>()?
+    assert excepted.props.len() == 2 && !excepted.props.contains("flash")
+
+    let other_component: Request = Request.get("/posts").with_header("X-Inertia", "true")
+        .with_header("X-Inertia-Version", version)
+        .with_header("X-Inertia-Partial-Component", "Posts/Show")
+        .with_header("X-Inertia-Partial-Data", "user")
+    let untouched: InertiaPage = Inertia.respond(other_component, "Posts/Index", props, version, "/app.js", "app").json_body<InertiaPage>()?
+    assert untouched.props.len() == 3
+
+    let stale_req: Request = Request.get("/posts").with_header("X-Inertia", "true")
+        .with_header("X-Inertia-Version", "old-version")
+    let stale: Response = Inertia.respond(stale_req, "Posts/Index", props, version, "/app.js", "app")
+    assert stale.status == 409
+    assert stale.header("X-Inertia") == .Some("true")
+    assert stale.header("X-Inertia-Version") == .Some(version.clone())
+
+    let form_req: Request = Request.post("/posts").with_header("X-Inertia", "true")
+    let moved: Response = Inertia.redirect(form_req, "/posts/1", false)
+    assert moved.status == 303 && moved.header("Location") == .Some("/posts/1")
+    assert Inertia.redirect(Request.get("/posts"), "/posts/1", false).status == 302
+    let external: Request = Request.post("/posts").with_header("X-Inertia", "true")
+    let ext: Response = Inertia.redirect(external, "https://example.test/docs", true)
+    assert ext.status == 409 && ext.header("X-Inertia-Location") == .Some("https://example.test/docs")
+    assert Inertia.redirect(Request.get("/"), "https://example.test", false).status == 302
+
+    let shared: Map<str, str> = Map.new<str, str>()
+    shared.insert("user", "shared")
+    shared.insert("app", "Laravel Bloodline")
+    let merged: Map<str, str> = Inertia.share(shared, props)
+    assert merged.len() == 4 && (merged.get("user") ?? "") == "ada" && (merged.get("app") ?? "") == "Laravel Bloodline"
+
+    let errors: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
+    errors.insert("email", ["The email is required."])
+    assert Inertia.validation_errors(errors).contains("\"email\":[\"The email is required.\"]")
+}
+
+test "Inertia document embeds escaped page payload and ships adapter client" {
+    let props: Map<str, str> = Map.new<str, str>()
+    props.insert("greeting", "<script>alert(1)</script>")
+    let doc: Response = Inertia.respond(Request.get("/"), "Home", props, "v1", "/app.js", "root")
+    assert doc.status == 200
+    let html: str = doc.text_body() ?? ""
+    assert html.contains("<div id=\"root\" data-page=\"")
+    assert html.contains("&quot;component&quot;:&quot;Home&quot;")
+    assert !html.contains("<script>alert(1)</script>")
+    assert html.contains("<script type=\"module\" src=\"/app.js\"></script>")
+    assert (Inertia.document("Home", props, "v1", "", "").text_body() ?? "").contains("id=\"app\"")
+
+    let adapter: str = Inertia.adapter_js()
+    assert adapter.contains("'X-Inertia':'true'")
+    assert adapter.contains("'X-Inertia-Version':version")
+    assert adapter.contains("X-Inertia-Location")
+    assert adapter.contains("X-Inertia-Partial-Data")
+    assert adapter.contains("window.LaravelBloodInertia")
+    assert adapter.contains("inertia:page")
+}
+
+test "UI kit renders escaped accessible components and design tokens" {
+    let button: str = Ui.button("Save <draft>", "primary", [("data-action", "save"), ("aria-describedby", "hint")])
+    assert button.starts_with("<button type=\"button\" class=\"lb-btn lb-btn--primary\"")
+    assert button.contains("data-action=\"save\"")
+    assert button.contains("Save &lt;draft&gt;")
+    assert Ui.submit("Publish", "ghost", []).contains("type=\"submit\"")
+    assert Ui.link("Docs", "/docs?tab=a&b=1", "secondary", []).contains("href=\"/docs?tab=a&amp;b=1\"")
+    assert Ui.button("Danger", "danger", []).contains("lb-btn--danger")
+
+    let missing: str = Ui.input("email", "Email", "a\"b@test", "email", true, .Some("Email is invalid"), [("autocomplete", "email")])
+    assert missing.contains("<label class=\"lb-label\" for=\"field-email\">Email")
+    assert missing.contains("required aria-required=\"true\"")
+    assert missing.contains("aria-invalid=\"true\"")
+    assert missing.contains("aria-describedby=\"field-email-error\"")
+    assert missing.contains("value=\"a&quot;b@test\"")
+    assert missing.contains("<p class=\"lb-field__error\" id=\"field-email-error\" role=\"alert\">Email is invalid</p>")
+    assert missing.contains("autocomplete=\"email\"")
+    let valid: str = Ui.input("name", "Name", "Ada", "text", false, .None, [])
+    assert !valid.contains("aria-invalid") && !valid.contains("required") && !valid.contains("lb-field__error")
+
+    let alert: str = Ui.alert("Failed <badly>", "error", true)
+    assert alert.contains("role=\"alert\"") && alert.contains("Failed &lt;badly&gt;")
+    assert alert.contains("aria-label=\"Dismiss\"") && alert.contains("data-lb-dismiss")
+    assert Ui.alert("Saved", "success", false).contains("role=\"status\"")
+    assert !Ui.alert("Saved", "success", false).contains("data-lb-dismiss")
+    assert Ui.alert("Odd", "unknown", false).contains("lb-alert--info")
+
+    let table: str = Ui.table("Orders <open>", ["ID", "Total"], [["1", "$5"], ["2"]])
+    assert table.contains("<caption>Orders &lt;open&gt;</caption>")
+    assert table.contains("<th scope=\"col\">ID</th>")
+    assert table.contains("<td>$5</td>")
+    assert table.contains("<td>2</td><td></td>")
+
+    let modal: str = Ui.modal("confirm", "Delete <item>?", "<p>Sure?</p>", true)
+    assert modal.starts_with("<dialog class=\"lb-modal\" id=\"confirm\" aria-modal=\"true\"")
+    assert modal.contains(" aria-labelledby=\"confirm-title\" open")
+    assert modal.contains("<h2 id=\"confirm-title\">Delete &lt;item&gt;?</h2>")
+    assert modal.contains("<form method=\"dialog\">")
+    assert !Ui.modal("", "Title", "", false).contains(" open")
+
+    let toast: str = Ui.toast("Copied <ok>", "success")
+    assert toast.contains("role=\"status\" aria-live=\"polite\"")
+    assert toast.contains("Copied &lt;ok&gt;")
+    assert Ui.sr_only("<saved>").contains("lb-sr-only")
+    assert Ui.skip_link("main", "Skip to content").contains("href=\"#main\"")
+
+    let icon: str = Ui.icon("check", "Saved", 24)
+    assert icon.contains("role=\"img\" aria-label=\"Saved\"")
+    assert icon.contains("width=\"24\" height=\"24\"")
+    assert icon.contains("M20 6 9 17l-5-5")
+    let decorative: str = Ui.icon("info", "", 0)
+    assert decorative.contains("aria-hidden=\"true\"")
+    assert decorative.contains("<circle cx=\"12\" cy=\"12\" r=\"10\"/>")
+    assert decorative.contains("width=\"20\"")
+    assert Ui.icon("unknown-icon", "Unknown", 16).contains("M12 22a10 10")
+
+    let tokens: str = Ui.tokens()
+    assert tokens.contains("--lb-color-primary:#2563eb")
+    assert tokens.contains(".lb-btn--primary")
+    assert tokens.contains(":focus-visible")
+    assert Ui.escape("<a href=\"x\">'&") == "&lt;a href=&quot;x&quot;&gt;&#39;&amp;"
+}

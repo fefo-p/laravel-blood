@@ -1,0 +1,176 @@
+/// Accessible, dependency-free server-rendered UI kit producing escaped HTML fragments and
+/// design tokens. Components work in views, emails, and tests without a JavaScript framework.
+namespace laravel
+
+/// UI kit builders and component renderers.
+pub struct Ui {}
+
+/// Escapes HTML text and attributes (delegates to [[escape_html]]).
+pub fn Ui.escape(value: str) -> str {
+    escape_html(value)
+}
+
+/// Renders an attribute list as escaped ` name="value"` pairs.
+pub fn Ui.attrs(attrs: Vec<(str, str)>) -> str {
+    let out: str = ""
+    for (name, value) in attrs {
+        out.push(" ${escape_html(name)}=\"${escape_html(value)}\"")
+    }
+    out
+}
+
+/// Design tokens and baseline component CSS for the UI kit.
+pub fn Ui.tokens() -> str {
+    let out: str = ":root{--lb-color-bg:#ffffff;--lb-color-fg:#18212f;--lb-color-muted:#5b6778;--lb-color-primary:#2563eb;--lb-color-primary-fg:#ffffff;--lb-color-danger:#b42318;--lb-color-success:#067647;--lb-color-warning:#b54708;--lb-color-border:#d0d7e2;--lb-radius:8px;--lb-space:0.75rem;--lb-focus:2px solid #2563eb}"
+    out.push(".lb-btn{display:inline-flex;align-items:center;gap:.5rem;border:1px solid transparent;border-radius:var(--lb-radius);padding:.55rem .9rem;font:inherit;font-weight:600;cursor:pointer;text-decoration:none}.lb-btn:focus-visible,.lb-input:focus-visible,.lb-link:focus-visible{outline:var(--lb-focus);outline-offset:2px}.lb-btn--primary{background:var(--lb-color-primary);color:var(--lb-color-primary-fg)}.lb-btn--secondary{background:#fff;color:var(--lb-color-fg);border-color:var(--lb-color-border)}.lb-btn--danger{background:var(--lb-color-danger);color:#fff}.lb-btn--ghost{background:transparent;color:var(--lb-color-primary)}.lb-field{display:grid;gap:.35rem}.lb-label{font-weight:600}.lb-input{font:inherit;padding:.55rem .7rem;border:1px solid var(--lb-color-border);border-radius:var(--lb-radius);color:var(--lb-color-fg)}.lb-input[aria-invalid=\"true\"]{border-color:var(--lb-color-danger)}.lb-field__error{color:var(--lb-color-danger);margin:0}.lb-alert{display:flex;gap:.5rem;align-items:flex-start;border:1px solid var(--lb-color-border);border-radius:var(--lb-radius);padding:var(--lb-space)}.lb-alert--error{border-color:var(--lb-color-danger);color:var(--lb-color-danger)}.lb-alert--success{border-color:var(--lb-color-success);color:var(--lb-color-success)}.lb-alert--warning{border-color:var(--lb-color-warning);color:var(--lb-color-warning)}.lb-table{width:100%;border-collapse:collapse}.lb-table th,.lb-table td{text-align:left;padding:.5rem;border-bottom:1px solid var(--lb-color-border)}.lb-modal{border:0;border-radius:var(--lb-radius);padding:1rem;max-width:min(32rem,92vw)}.lb-modal::backdrop{background:rgb(0 0 0 / .45)}.lb-toast{position:fixed;inset-block-end:1rem;inset-inline-end:1rem;background:var(--lb-color-fg);color:#fff;padding:.65rem .9rem;border-radius:var(--lb-radius)}.lb-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}")
+    out
+}
+
+/// Skip-to-content link for keyboard users.
+pub fn Ui.skip_link(target_id: str, label: str) -> str {
+    "<a class=\"lb-skip-link lb-link\" href=\"#${escape_html(target_id)}\">${escape_html(label)}</a>"
+}
+
+/// Button or link rendered with accessible variant classes.
+pub fn Ui.button(label: str, variant: str, attrs: Vec<(str, str)>) -> str {
+    let v: str = tone_class(variant, "primary")
+    "<button type=\"button\" class=\"lb-btn lb-btn--${v}\"${Ui.attrs(attrs)}>${escape_html(label)}</button>"
+}
+
+/// Submit button (`type="submit"`).
+pub fn Ui.submit(label: str, variant: str, attrs: Vec<(str, str)>) -> str {
+    let v: str = tone_class(variant, "primary")
+    "<button type=\"submit\" class=\"lb-btn lb-btn--${v}\"${Ui.attrs(attrs)}>${escape_html(label)}</button>"
+}
+
+/// Anchor styled as a button.
+pub fn Ui.link(label: str, href: str, variant: str, attrs: Vec<(str, str)>) -> str {
+    let v: str = tone_class(variant, "secondary")
+    "<a class=\"lb-btn lb-btn--${v}\" href=\"${escape_html(href)}\"${Ui.attrs(attrs)}>${escape_html(label)}</a>"
+}
+
+/// Labeled input with generated id, required marker, `aria-invalid`, `aria-describedby`,
+/// and inline error message.
+pub fn Ui.input(
+    name: str,
+    label: str,
+    value: str,
+    input_type: str,
+    required: bool,
+    error: Option<str>,
+    attrs: Vec<(str, str)>,
+) -> str {
+    let id: str = "field-${name}"
+    let err: str = match error { .Some(message) => message.clone(), .None => "" }
+    let invalid: bool = err.len() > 0
+    let out: str = "<div class=\"lb-field\">"
+    out.push("<label class=\"lb-label\" for=\"${escape_html(id)}\">${escape_html(label)}")
+    if required { out.push("<span aria-hidden=\"true\"> *</span>") }
+    out.push("</label>")
+    out.push("<input class=\"lb-input\" id=\"${escape_html(id)}\" name=\"${escape_html(name)}\" type=\"${escape_html(input_type)}\" value=\"${escape_html(value)}\"")
+    if required { out.push(" required aria-required=\"true\"") }
+    if invalid { out.push(" aria-invalid=\"true\" aria-describedby=\"${escape_html(id)}-error\"") }
+    out.push(Ui.attrs(attrs))
+    out.push(">")
+    if invalid {
+        out.push("<p class=\"lb-field__error\" id=\"${escape_html(id)}-error\" role=\"alert\">${escape_html(err)}</p>")
+    }
+    out.push("</div>")
+    out
+}
+
+/// Inline alert banner; error/warning use `role="alert"` and others `role="status"`.
+pub fn Ui.alert(message: str, tone: str, dismissible: bool) -> str {
+    let t: str = tone_class(tone, "info")
+    let role: str = if t == "danger" || t == "error" || t == "warning" { "alert" } else { "status" }
+    let out: str = "<div class=\"lb-alert lb-alert--${t}\" role=\"${role}\" aria-live=\"polite\">"
+    out.push("<span>${escape_html(message)}</span>")
+    if dismissible {
+        out.push("<button type=\"button\" class=\"lb-btn lb-btn--ghost\" aria-label=\"Dismiss\" data-lb-dismiss>×</button>")
+    }
+    out.push("</div>")
+    out
+}
+
+/// Accessible data table with caption, scoped column headers, and escaped cells. Rows shorter
+/// than the header list are padded with empty cells.
+pub fn Ui.table(caption: str, headers: Vec<str>, rows: Vec<Vec<str>>) -> str {
+    let out: str = "<table class=\"lb-table\">"
+    if caption.len() > 0 { out.push("<caption>${escape_html(caption)}</caption>") }
+    out.push("<thead><tr>")
+    for header in headers {
+        out.push("<th scope=\"col\">${escape_html(header)}</th>")
+    }
+    out.push("</tr></thead><tbody>")
+    for row in rows {
+        out.push("<tr>")
+        for i in 0..headers.len() {
+            let cell: str = if i < row.len() { row[i].clone() } else { "" }
+            out.push("<td>${escape_html(cell)}</td>")
+        }
+        out.push("</tr>")
+    }
+    out.push("</tbody></table>")
+    out
+}
+
+/// Accessible modal using native `<dialog>` with labelled heading and close control.
+pub fn Ui.modal(id: str, title: str, body_html: str, open: bool) -> str {
+    let modal_id: str = if id.len() == 0 { "modal".clone() } else { id.clone() }
+    let out: str = "<dialog class=\"lb-modal\" id=\"${escape_html(modal_id)}\" aria-modal=\"true\" aria-labelledby=\"${escape_html(modal_id)}-title\""
+    if open { out.push(" open") }
+    out.push("><h2 id=\"${escape_html(modal_id)}-title\">${escape_html(title)}</h2>")
+    out.push("<div class=\"lb-modal__body\">${body_html}</div>")
+    out.push("<form method=\"dialog\"><button type=\"submit\" class=\"lb-btn lb-btn--secondary\" aria-label=\"Close dialog\">Close</button></form></dialog>")
+    out
+}
+
+/// Live-region toast message.
+pub fn Ui.toast(message: str, tone: str) -> str {
+    let t: str = tone_class(tone, "info")
+    "<div class=\"lb-toast lb-toast--${t}\" role=\"status\" aria-live=\"polite\">${escape_html(message)}</div>"
+}
+
+/// Inline SVG icon with either decorative (`aria-hidden`) or labelled (`role="img"`) semantics.
+pub fn Ui.icon(name: str, label: str, size: u64) -> str {
+    let d: str = match name {
+        "check" => "M20 6 9 17l-5-5",
+        "x" => "M18 6 6 18M6 6l12 12",
+        "info" => "M12 16v-4M12 8h.01",
+        "search" => "M21 21l-4.3-4.3M11 19a8 8 0 100-16 8 8 0 000 16z",
+        "menu" => "M4 6h16M4 12h16M4 18h16",
+        "chevron-right" => "M9 18l6-6-6-6",
+        "alert" => "M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L14.7 3.9a2 2 0 00-3.4 0z",
+        _ => "M12 22a10 10 0 100-20 10 10 0 000 20z",
+    }
+    let dim: u64 = if size == 0 { 20 } else { size }
+    let a11y: str = if label.len() > 0 {
+        " role=\"img\" aria-label=\"${escape_html(label)}\""
+    } else {
+        " aria-hidden=\"true\""
+    }
+    let out: str = "<svg class=\"lb-icon\" xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"${dim}\" height=\"${dim}\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" focusable=\"false\"${a11y}><path d=\"${d}\"/></svg>"
+    if name == "info" {
+        out.replace("<path d=\"", "<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"")
+    } else {
+        out
+    }
+}
+
+/// Visually hidden live region for screen-reader announcements.
+pub fn Ui.sr_only(text: str) -> str {
+    "<span class=\"lb-sr-only\" aria-live=\"polite\">${escape_html(text)}</span>"
+}
+
+priv fn tone_class(tone: str, fallback: str) -> str {
+    match tone {
+        "primary" => "primary",
+        "secondary" => "secondary",
+        "danger" | "error" => "danger",
+        "ghost" => "ghost",
+        "success" => "success",
+        "warning" => "warning",
+        "info" => "info",
+        _ => fallback.clone(),
+    }
+}

@@ -20,3 +20,152 @@ pub fn Inertia.page(component: str, props: Map<str, str>, version: str) -> Respo
 pub fn Request.is_inertia(r: Request) -> bool {
     r.header("X-Inertia") == .Some("true")
 }
+
+/// Returns `true` when the request is an Inertia partial reload for `component`.
+pub fn Inertia.is_partial(r: Request, component: str) -> bool {
+    r.header("X-Inertia-Partial-Component") == .Some(component.clone())
+}
+
+/// Filters `props` according to Inertia partial-reload headers (`only` and `except`).
+pub fn Inertia.filter_props(r: Request, component: str, props: Map<str, str>) -> Map<str, str> {
+    if !Inertia.is_partial(r, component) { return props.clone() }
+    let only: Vec<str> = split_header_list(r.header("X-Inertia-Partial-Data"))
+    let except: Vec<str> = split_header_list(r.header("X-Inertia-Partial-Except"))
+    if only.len() == 0 && except.len() == 0 { return props.clone() }
+    let out: Map<str, str> = Map.new<str, str>()
+    for key in props.keys_view() {
+        let allowed: bool = only.len() == 0 || contains_text(only, key)
+        let blocked: bool = contains_text(except, key)
+        if allowed && !blocked {
+            let value: str = props.get(key.clone()) ?? ""
+            out.insert(key.clone(), value)
+        }
+    }
+    out
+}
+
+/// Merges shared props with page-specific props (page props win on key collisions).
+pub fn Inertia.share(shared: Map<str, str>, props: Map<str, str>) -> Map<str, str> {
+    let out: Map<str, str> = shared.clone()
+    for key in props.keys_view() {
+        out.insert(key.clone(), props.get(key.clone()) ?? "")
+    }
+    out
+}
+
+/// Computes a content-based asset version token from one or more source strings.
+pub fn Inertia.asset_version(sources: Vec<str>) -> str {
+    let joined: str = std.text.join(sources, "|")
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(joined))
+    std.enc.hex_str(digest[0..8])
+}
+
+/// Validation errors shaped for Inertia page props (`errors: { field: [messages] }`).
+pub fn Inertia.validation_errors(errors: Map<str, Vec<str>>) -> str {
+    std.json.encode(errors)
+}
+
+/// Redirect helper following Inertia semantics: `303` after non-GET requests, `302` otherwise;
+/// external destinations during an Inertia visit return `409` with `X-Inertia-Location`.
+pub fn Inertia.redirect(r: Request, location: str, external: bool) -> Response {
+    if r.is_inertia() && external {
+        return Response.new(409)
+            .with_header("X-Inertia-Location", location.clone())
+            .with_header("X-Inertia", "true")
+    }
+    if r.method is .Get || r.method is .Head {
+        Response.redirect(location)
+    } else {
+        Response.see_other(location)
+    }
+}
+
+/// Full response helper: Inertia XHR/fetch requests receive a versioned JSON page (with partial
+/// prop filtering and `409` on version mismatch), while first visits receive an HTML document
+/// mounting the JSON page payload.
+pub fn Inertia.respond(
+    r: Request,
+    component: str,
+    props: Map<str, str>,
+    version: str,
+    entry: str,
+    root_id: str,
+) -> Response {
+    if r.is_inertia() {
+        match r.header("X-Inertia-Version") {
+            .Some(client_version) => {
+                if !constant_time_eq(client_version, version) {
+                    return Response.new(409)
+                        .with_header("X-Inertia", "true")
+                        .with_header("X-Inertia-Version", version.clone())
+                }
+            },
+            .None => (),
+        }
+        let filtered: Map<str, str> = Inertia.filter_props(r, component.clone(), props)
+        Inertia.page(component, filtered, version)
+            .with_header("X-Inertia-Version", version)
+            .with_header("Vary", "X-Inertia")
+    } else {
+        Inertia.document(component, props, version, entry, root_id)
+    }
+}
+
+/// Renders the HTML root document used on the first Inertia visit. The page payload is embedded
+/// as an escaped `data-page` attribute; `entry` loads the client adapter/app module.
+pub fn Inertia.document(
+    component: str,
+    props: Map<str, str>,
+    version: str,
+    entry: str,
+    root_id: str,
+) -> Response {
+    let page: InertiaPage = InertiaPage { component: component.clone(), props: props.clone(), version: version.clone() }
+    let payload: str = std.json.encode(page)
+    let id: str = if root_id.len() == 0 { "app".clone() } else { root_id.clone() }
+    let html: str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Laravel Bloodline</title></head><body><div id=\"${escape_html(id)}\" data-page=\"${escape_html(payload)}\"></div><script type=\"module\" src=\"${escape_html(entry)}\"></script></body></html>"
+    Response.html(200, html)
+}
+
+/// Official dependency-free Inertia-style browser adapter. Serve this module at the `entry` URL
+/// (or import it from your app entry). It handles link clicks, form submissions, versioned
+/// headers, `409` location redirects, history updates, and emits `inertia:page` CustomEvents.
+pub fn Inertia.adapter_js() -> str {
+    let out: str = ""
+    out.push("const version=(()=>{const m=document.querySelector('#app,[data-page]');if(!m)return '';try{return JSON.parse(m.dataset.page).version||''}catch{return ''}})();\n")
+    out.push("function emit(page,url,pop){window.dispatchEvent(new CustomEvent('inertia:page',{detail:{page,url,pop:!!pop}}));}\n")
+    out.push("async function visit(url,opts={}){\n")
+    out.push("  const headers={'X-Inertia':'true','X-Inertia-Version':version,'Accept':'text/html, application/xhtml+xml'};\n")
+    out.push("  if(opts.only||opts.except){const root=document.querySelector('#app,[data-page]');const page=root?JSON.parse(root.dataset.page):{};headers['X-Inertia-Partial-Component']=opts.component||page.component;if(opts.only)headers['X-Inertia-Partial-Data']=opts.only.join(',');if(opts.except)headers['X-Inertia-Partial-Except']=opts.except.join(',')}\n")
+    out.push("  const res=await fetch(url,{method:opts.method||'GET',headers,body:opts.body,credentials:'same-origin',redirect:'manual'});\n")
+    out.push("  if(res.status===409){const loc=res.headers.get('X-Inertia-Location');if(loc){window.location.href=loc}return null}\n")
+    out.push("  if(res.status>=300&&res.status<400){const loc=res.headers.get('Location');if(loc){window.location.href=new URL(loc,location.href).href}return null}\n")
+    out.push("  const page=await res.json();if(!opts.pop)history.pushState({page:page.url||url},'',url);const root=document.querySelector('#app,[data-page]');if(root)root.dataset.page=JSON.stringify(page);emit(page,url,opts.pop);return page;\n")
+    out.push("}\n")
+    out.push("document.addEventListener('click',e=>{const a=e.target.closest('a[data-inertia], a[href]:not([target]):not([data-no-inertia])');if(!a||a.origin!==location.origin||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();visit(a.pathname+a.search)}\n")
+    out.push("document.addEventListener('submit',e=>{const f=e.target.closest('form[data-inertia], form:not([data-no-inertia])');if(!f||f.method.toLowerCase()==='get')return;e.preventDefault();const fd=new FormData(f);visit(f.action,{method:f.method.toUpperCase(),body:new URLSearchParams(fd)})})\n")
+    out.push("window.addEventListener('popstate',()=>visit(location.pathname+location.search,{pop:true}));\n")
+    out.push("window.LaravelBloodInertia={visit,version};\n")
+    out
+}
+
+priv fn split_header_list(value: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    match value {
+        .Some(raw) => {
+            for part in raw.split(",") {
+                let trimmed: str = part.trim().clone()
+                if trimmed.len() > 0 { out.push(trimmed) }
+            }
+        },
+        .None => (),
+    }
+    out
+}
+
+priv fn contains_text(items: Vec<str>, needle: str) -> bool {
+    for item in items {
+        if item == needle { return true }
+    }
+    false
+}
