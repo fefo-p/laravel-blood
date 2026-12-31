@@ -57,6 +57,11 @@ fn issue_action_token(purpose: laravel.TokenPurpose, user_id: i64, credential: s
     outcome
 }
 
+fn auth_mail_from(settings: laravel.AppSettings) -> str {
+    let trimmed: str = settings.mail_from_address.trim().clone()
+    if trimmed.len() == 0 { "app@example.test" } else { trimmed }
+}
+
 fn auth_mail(from: str, to: str, subject: str, body: str) -> Result<(), laravel.SmtpError> needs { laravel.Mail } {
     let outcome: Result<(), laravel.SmtpError> = try {
         laravel.Mail.try_send(laravel.MailMessage.new(from, to, subject).text(body))?
@@ -215,7 +220,7 @@ pub fn register_submit(req: laravel.Request, settings: laravel.AppSettings) -> l
     let mail_notice: str = "Account created. Check your email to verify it."
     if issue_action_token(.EmailVerification, user.id, email, now, 86_400_000)? is .Ok(token) {
         match auth_mail(
-            settings.app_name,
+            auth_mail_from(settings),
             email,
             "Verify your email",
             "Verify your account: /email/verify?token=$token&email=$email",
@@ -292,7 +297,7 @@ pub fn forgot_submit(req: laravel.Request, settings: laravel.AppSettings) -> lar
     if user_by_email(email)? is .Some(user) {
         if issue_action_token(.PasswordReset, user.id, user.password_hash, now, 3_600_000)? is .Ok(token) {
             match auth_mail(
-                settings.app_name,
+                auth_mail_from(settings),
                 email,
                 "Reset your password",
                 "Reset your password: /password/reset?token=$token&email=$email",
@@ -325,7 +330,7 @@ pub fn resend_submit(req: laravel.Request, settings: laravel.AppSettings) -> lar
         if user.email_verified_at_ms is .None {
             if issue_action_token(.EmailVerification, user.id, email, now, 86_400_000)? is .Ok(token) {
                 match auth_mail(
-                    settings.app_name,
+                    auth_mail_from(settings),
                     email,
                     "Verify your email",
                     "Verify your account: /email/verify?token=$token&email=$email",

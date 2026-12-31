@@ -27,12 +27,12 @@ Qué crea la instalación:
 Opciones del instalador:
 
 ```sh
-./laravel-blood -v                  # or --version: laravel-blood 0.35.3 (Laravel Bloodline 0.35.3)
+./laravel-blood -v                  # or --version: laravel-blood 0.35.4 (Laravel Bloodline 0.35.4)
 ./laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 ./laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 ./laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
 ./laravel-blood --update            # from an app root: update all app files to the latest release
-./laravel-blood --update 0.35.3     # from an app root: update to a specific version (v0.35.3 also accepted)
+./laravel-blood --update 0.35.4     # from an app root: update to a specific version (v0.35.4 also accepted)
 ./laravel-blood --help              # usage, options y comandos de la app
 ./laravel-blood migrate             # desde la raíz de la app: aplica migraciones pendientes
 ./laravel-blood migrate:status      # desde la raíz de la app: muestra el estado de migraciones

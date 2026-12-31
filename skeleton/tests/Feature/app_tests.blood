@@ -659,6 +659,7 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
         assert user.email == "ada@example.com"
         assert user.password_hash.starts_with("pbkdf2_sha256$")
         assert Mail.len() == 1
+        assert (Mail.last() ?? MailMessage.new("", "", "")).from == "app@example.test"
 
         // Verify the emailed token and mark the account verified.
         let mail_text: str = (Mail.last() ?? MailMessage.new("", "", "")).text_body ?? ""
@@ -706,6 +707,7 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
         )
         assert forgot.status_is(303) && forgot.location() == .Some("/login")
         assert Mail.len() == before_mail + 1
+        assert (Mail.last() ?? MailMessage.new("", "", "")).from == "app@example.test"
         let reset_text: str = (Mail.last() ?? MailMessage.new("", "", "")).text_body ?? ""
         let reset_token: str = extract_query_value(reset_text, "token")
         assert reset_token.starts_with("at_")
@@ -781,7 +783,7 @@ test "auth mail failures are logged and reported instead of silently ignored" {
 }
 
 test "email verification can be required before login and resend issues a fresh link" {
-    let settings: AppSettings = AppSettings { app_env: "testing", require_email_verification: true }
+    let settings: AppSettings = AppSettings { app_env: "testing", require_email_verification: true, mail_from_address: "noreply@example.test" }
     provide {
         WallClock(1_798_649_897_123_456_789),
         std.sys.Random.Live,
@@ -808,6 +810,7 @@ test "email verification can be required before login and resend issues a fresh 
         )
         assert registered.status_is(303) && registered.location() == .Some("/login")
         assert Mail.len() == 1
+        assert (Mail.last() ?? MailMessage.new("", "", "")).from == "noreply@example.test"
         let login_page: laravel.TestResponse = client.get(application, "/login")
         assert login_page.status_is(200)
         assert login_page.see("Check your email to verify it")
