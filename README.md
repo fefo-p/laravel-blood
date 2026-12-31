@@ -4,12 +4,12 @@
 
 # Laravel Bloodline
 
-A batteries-included web framework for the [Blood programming language](https://blood-lang.org/), modelled on the conventions of Laravel and Laravel Rust: expressive routing, middleware, typed validation, sessions and auth, server-rendered views, JSON APIs, `.env` configuration, SQLite/PostgreSQL/MySQL repositories, a fluent query builder, Eloquent-style relationships with eager loading, reversible migrations, schema introspection, repository/cache/queue/mail/events, rate limiting, signed URLs, localization, cron scheduling, storage/uploads, an outbound HTTP client, soft deletes, factories/seeders, scaffolding commands, config validation, AES-GCM encryption, personal API tokens, RFC 9457 problem responses, SSE/gzip/ETag/request-id/maintenance middleware, metrics and health probes, encrypted sessions, advanced queues/cache, CTE/subquery/full-text queries, route model binding, mailables, configurable multi-channel notifications (mail, database, SMS, broadcast, log), configurable minimum log levels (LOG_LEVEL), real SMTP delivery, WebSocket broadcasting, Redis/S3/SQS drivers, Tailwind CSS v4 support, and zero-socket testing helpers — all in statically typed Blood, with no dynamic dispatch.
+A batteries-included web framework for the [Blood programming language](https://blood-lang.org/), modelled on the conventions of Laravel and Laravel Rust: expressive routing, middleware, typed validation, sessions and auth, server-rendered views, JSON APIs, `.env` configuration, SQLite/PostgreSQL/MySQL repositories, a fluent query builder, Eloquent-style relationships with eager loading, reversible migrations, schema introspection, repository/cache/queue/mail/events, rate limiting, signed URLs, localization, cron scheduling, storage/uploads, an outbound HTTP client, soft deletes, factories/seeders, scaffolding commands, config validation, AES-GCM encryption, personal API tokens, RFC 9457 problem responses, SSE/gzip/ETag/request-id/maintenance middleware, metrics and health probes, encrypted sessions, advanced queues/cache, CTE/subquery/full-text queries, route model binding, mailables, configurable multi-channel notifications (mail, database, SMS, broadcast, log), configurable minimum log levels (LOG_LEVEL), real SMTP delivery, WebSocket broadcasting, Redis/S3/SQS drivers, Tailwind CSS v4 support, OAuth/OIDC + TOTP/WebAuthn primitives, error tracking/APM, an Inertia-style frontend adapter with an accessible UI kit, browser E2E/Playwright/WebDriver tooling, PDF/CSV/XLSX/DOCX report generation, Meilisearch search drivers, server-rendered SVG charts, schema-first GraphQL, a provider-agnostic LLM client, DynamoDB/document-store and message-broker adapters, and zero-socket testing helpers — all in statically typed Blood, with no dynamic dispatch.
 
 This public repository is both the **installer download page** and the **framework payload source**:
 
 - Only the `laravel-blood` executable is distributed. You install it once.
-- When you run `laravel-blood <directory>`, it fetches the matching source tag (`v0.34.3`) from this public repository with `git`, copies the application skeleton plus the vendored `laravel_bloodline` and `laravel_markdown` packages into the new app, writes `.env` with an `APP_NAME` derived from the directory name, generates a fresh `APP_KEY=base64:...`, and writes `herd.yml` (Laravel Herd app-server manifest with the directory as its `name`).
+- When you run `laravel-blood <directory>`, it fetches the matching source tag (`v0.35.0`) from this public repository with `git`, copies the application skeleton plus the vendored `laravel_bloodline` and `laravel_markdown` packages into the new app, writes `.env` with an `APP_NAME` derived from the directory name, generates a fresh `APP_KEY=base64:...`, and writes `herd.yml` (Laravel Herd app-server manifest with the directory as its `name`).
 - The complete user guide lives in [`docs/README.md`](docs/README.md) and is also copied into every generated app.
 
 > **Pre-alpha warning.** Blood is early pre-alpha, and its cryptography/TLS are unaudited. `.Memory` layers are process-local; production wiring uses `Sessions.Database`/`Sessions.Redis`, `CacheStore.Database`/`CacheStore.Redis`, `DatabaseQueue`/`RedisQueue`/`SqsQueue`, `Log.File`, `HttpTransport.Live`, `Broadcast.Configured`, and `Mail.Smtp` (with `Mail.Log` only as an explicit development/test layer). The default `APP_KEY` is for local development only. The bundled MySQL adapter speaks plain TCP with `mysql_native_password` only (no TLS); terminate TLS at a trusted proxy and keep database listeners private. Use this for prototypes and experiments with test data, not for production workloads.
@@ -45,8 +45,8 @@ export PATH="$HOME/.local/bin:$PATH"
 Useful overrides:
 
 ```sh
-# Install a specific version (maps to GitHub tag v0.34.3):
-LARAVEL_BLOOD_VERSION=0.34.3 curl -fsSL https://raw.githubusercontent.com/fefo-p/laravel-blood/main/scripts/install-laravel-blood.sh | sh
+# Install a specific version (maps to GitHub tag v0.35.0):
+LARAVEL_BLOOD_VERSION=0.35.0 curl -fsSL https://raw.githubusercontent.com/fefo-p/laravel-blood/main/scripts/install-laravel-blood.sh | sh
 
 # Install somewhere else:
 INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/fefo-p/laravel-blood/main/scripts/install-laravel-blood.sh | sh
@@ -76,7 +76,7 @@ INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/fefo-p/l
 
 ```sh
 laravel-blood -v
-# laravel-blood 0.34.3 (Laravel Bloodline 0.34.3)
+# laravel-blood 0.35.0 (Laravel Bloodline 0.35.0)
 ```
 
 ## Create an application
@@ -94,7 +94,7 @@ blood run          # http://127.0.0.1:8080/
 
 What `laravel-blood my-app` does:
 
-1. Fetches the source for this installer's version from `https://github.com/fefo-p/laravel-blood.git` at tag `v0.34.3` (depth 1).
+1. Fetches the source for this installer's version from `https://github.com/fefo-p/laravel-blood.git` at tag `v0.35.0` (depth 1).
 2. Copies `skeleton/` into `my-app/`, `framework/` into `my-app/vendor/laravel_bloodline/` (package source under `src/`), and `markdown/` into `my-app/vendor/laravel_markdown/`.
 3. Copies `docs/` and the locked `package.lock`.
 4. Creates `.env` from `.env.example`, sets `APP_NAME="My App"` from the target directory name, and replaces the starter placeholder with a fresh 32-byte `APP_KEY=base64:...` (standard base64). SQLite defaults to `database.db`.
@@ -110,7 +110,7 @@ laravel-blood my-app                 # default install: app + .env (derived APP_
 laravel-blood -k my-app              # accepted on install; also used to rotate keys on existing apps
 laravel-blood -k my-existing-app     # updates only existing app's .env APP_KEY, prompting before replacing a real key
 laravel-blood --update               # from an app root: update all app files to the latest release
-laravel-blood --update 0.34.3        # from an app root: update to a specific version (v0.34.3 also accepted)
+laravel-blood --update 0.35.0        # from an app root: update to a specific version (v0.35.0 also accepted)
 laravel-blood migrate               # from an app root: apply pending migrations
 laravel-blood migrate:status        # from an app root: show migration status
 laravel-blood make:model Post       # from an app root: scaffold app/Models/Post.blood
@@ -124,7 +124,7 @@ From the root of an existing app, `laravel-blood --update [version]` updates eve
 For testing a fork or a local checkout:
 
 ```sh
-LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.34.3 laravel-blood /tmp/my-app
+LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.35.0 laravel-blood /tmp/my-app
 ```
 
 - `LARAVEL_BLOOD_REPO` — git repository URL or local path (default `https://github.com/fefo-p/laravel-blood.git`).
@@ -169,10 +169,10 @@ Use the generated app's `docs/README.md` or start with [`docs/01-hello-world.md`
 
 ## Releases and the version contract
 
-- Installer `VERSION` (`0.34.3`) maps to Git tag `v0.34.3`.
+- Installer `VERSION` (`0.35.0`) maps to Git tag `v0.35.0`.
 - Release assets:
   - `laravel-blood-darwin-aarch64`, `laravel-blood-darwin-x86_64`, `laravel-blood-linux-aarch64`, `laravel-blood-linux-x86_64`
-  - `laravel-bloodline-v0.34.3.tar.gz` — packaged payload mirror (`framework/`, `markdown/`, `skeleton/`, `docs/`, `package.lock`)
+  - `laravel-bloodline-v0.35.0.tar.gz` — packaged payload mirror (`framework/`, `markdown/`, `skeleton/`, `docs/`, `package.lock`)
   - `SHASUMS256.txt` — SHA-256 checksums for all release assets
 - Pushing a `v*` tag runs `.github/workflows/release.yml`, builds the platform binaries with `blood build cli.main --release`, packages the payload, writes `SHASUMS256.txt`, and publishes the GitHub Release.
 
