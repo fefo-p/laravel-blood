@@ -30,12 +30,12 @@ What installation creates:
 Installer options:
 
 ```sh
-laravel-blood -v                  # or --version: laravel-blood 0.35.0 (Laravel Bloodline 0.35.0)
+laravel-blood -v                  # or --version: laravel-blood 0.35.1 (Laravel Bloodline 0.35.1)
 laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
 laravel-blood --update            # from an app root: update all app files to the latest release
-laravel-blood --update 0.35.0     # from an app root: update to a specific version (v0.35.0 also accepted)
+laravel-blood --update 0.35.1     # from an app root: update to a specific version (v0.35.1 also accepted)
 laravel-blood --help              # usage and options, including app commands
 laravel-blood migrate             # from an app root: apply pending migrations
 laravel-blood migrate:status      # from an app root: show migration status
@@ -97,7 +97,7 @@ Read in order if you are new to Blood or to the framework. Each chapter is self-
 13. [Deploy](13-deploy.md) — build a production binary, run it with systemd, and publish it behind Nginx or Apache (TLS reverse proxy and direct binary serving).
 14. [Platform extras](14-platform-extras.md) — rate limiting, signed URLs, localization, scheduling, storage/uploads, outbound HTTP client and fakes, soft deletes, factories/seeders, scaffolding commands, and config validation.
 15. [Auth, encryption, resilient responses, and scale](15-auth-crypto-responses-scale.md) — AES-GCM encryption and encrypted sessions, password rehash/API tokens/action tokens, problem+json/SSE/compression/ETag/request-id/maintenance/error pages, metrics/health, queues, cache locks/tags, CTE/subquery/full-text queries, route model binding, mailables, and notifications.
-16. [External security and functional audit](es/16-auditoria-externa-seguridad-funcionalidad.md) — parity gaps vs Laravel/Rust/Go and step-by-step external verification guide (Spanish).
+16. [External security and functional audit](16-external-security-functional-audit.md) — parity gaps vs Laravel/Rust/Go and step-by-step external verification guide.
 17. [Interactive demo pages](17-demo-playground.md) — forms and buttons that send mail, queue events/emails/notifications, show the effective configuration, and log every action.
 
 Spanish: [Guía de Laravel Bloodline](es/README.md).

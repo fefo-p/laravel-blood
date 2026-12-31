@@ -11,7 +11,7 @@ laravel-blood my-app
 cd my-app
 ```
 
-The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.35.0`), creates a complete application skeleton, copies the framework into `vendor/laravel_bloodline/` and the Markdown viewer into `vendor/laravel_markdown/`, and adds `workspace.blood`, `package.blood`, `package.lock`, `.env.example`, and this `docs/` directory. It refuses to overwrite a non-empty target directory.
+The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.35.1`), creates a complete application skeleton, copies the framework into `vendor/laravel_bloodline/` and the Markdown viewer into `vendor/laravel_markdown/`, and adds `workspace.blood`, `package.blood`, `package.lock`, `.env.example`, and this `docs/` directory. It refuses to overwrite a non-empty target directory.
 
 The installer automatically creates `.env` from `.env.example`:
 
@@ -27,7 +27,7 @@ Useful optional flags:
 laravel-blood -v               # print installer/framework version (same as --version)
 laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
 laravel-blood --update         # from an app root: update all app files to the latest version
-laravel-blood --update 0.35.0  # from an app root: update to a specific version
+laravel-blood --update 0.35.1  # from an app root: update to a specific version
 ```
 
 `-k`/`--generate-key` generates 32 random bytes encoded as `APP_KEY=base64:...`. On a fresh install the placeholder key in `.env.example` is replaced automatically. If an existing app's `.env` already has a real `APP_KEY`, running `laravel-blood -k <existing-app-dir>` prints a warning with the current value and asks whether to replace it (`[y/N]`); answer `y` or `yes` to replace, otherwise it keeps the existing value and does not rewrite source files.
@@ -37,7 +37,7 @@ From an existing app's root, `laravel-blood --update [version]` updates every sc
 To test a fork or a local checkout, point the installer at another repository or tag:
 
 ```sh
-LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.35.0 laravel-blood /tmp/my-app
+LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.35.1 laravel-blood /tmp/my-app
 ```
 
 ## Step 2 — Run the checks
@@ -65,7 +65,7 @@ curl -s http://127.0.0.1:8080/api/health
 
 Both return JSON such as `{"status":"ok"}`.
 
-The starter landing page also has a **Read the docs** button in `local` and `testing`. It links to `/docs`, which redirects to `/docs/README.md`; the guide chapters are served from the bundled `docs/` directory at `/docs/{file}` (for example `/docs/01-hello-world.md`) and Spanish translations at `/docs/es/{file}` as styled HTML rendered by the default `laravel_markdown` viewer package (`vendor/laravel_markdown/`, `namespace markdown`). Markdown links between chapters (`01-hello-world.md`, `02-language-basics.md`, ...) work in the browser, the viewer bar switches between English and Español, headings get anchor ids for fragment links, and fenced Blood, bash/sh, env, config, nginx, apache, JSON, and XML code blocks are syntax-highlighted with token colours so examples stand out in the viewer. Link URLs are scheme-checked (`http:`, `https:`, `mailto:`, or relative paths/fragments; unsafe schemes are rendered as plain text). Outside `local`/`testing` the `/docs` routes are not registered, the viewer answers `404`, and the landing page hides the docs link.
+The starter landing page also has **Sign in** and **Create an account** actions (plus **Sign in** and **Register** links in the header) pointing to the starter auth forms at `/login` and `/register`, and it has a **Read the docs** button in `local` and `testing`. That button links to `/docs`, which redirects to `/docs/README.md`; the guide chapters are served from the bundled `docs/` directory at `/docs/{file}` (for example `/docs/01-hello-world.md`) and Spanish translations at `/docs/es/{file}` as styled HTML rendered by the default `laravel_markdown` viewer package (`vendor/laravel_markdown/`, `namespace markdown`). Markdown links between chapters (`01-hello-world.md`, `02-language-basics.md`, ...) work in the browser, the viewer bar switches between English and Español, headings get anchor ids for fragment links, and fenced Blood, bash/sh, env, config, nginx, apache, JSON, and XML code blocks are syntax-highlighted with token colours so examples stand out in the viewer. Link URLs are scheme-checked (`http:`, `https:`, `mailto:`, or relative paths/fragments; unsafe schemes are rendered as plain text). Outside `local`/`testing` the `/docs` routes are not registered, the viewer answers `404`, and the landing page hides the docs link.
 
 `blood run` loads `.env` on every start (if the file exists; otherwise defaults apply), refuses to boot when `APP_KEY` is missing, still the placeholder, shorter than 32 bytes, or trivially weak outside `local`/`testing` (generate one with `laravel-blood -k .` or `openssl rand -base64 32`), selects the database from `DB_CONNECTION` (`sqlite` by default, file `database.db`), restricts SQLite database and sidecar files to `0600`, runs pending migrations, configures sessions, and binds `APP_HOST:APP_PORT`. Stop it with `Ctrl-C`.
 

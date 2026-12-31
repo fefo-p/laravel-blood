@@ -196,6 +196,10 @@ test "home, health, API health, and compiled CSS respond" {
         assert home.cookie("laravel_session") is .Some(_)
         assert !(home.header("set-cookie") ?? "").contains("Secure")
         assert home.see("href=\"/docs\"")
+        assert home.see("href=\"/login\"")
+        assert home.see("href=\"/register\"")
+        assert home.see("Sign in")
+        assert home.see("Create an account")
         assert home.see("<title>Home · Laravel Bloodline App</title>")
         assert !home.see(r#"$title"#)
 
@@ -251,6 +255,14 @@ test "home, health, API health, and compiled CSS respond" {
         assert docs_es.see("href=\"01-hello-world.md\"")
         assert docs_es.see("href=\"/docs/README.md\"")
         assert docs_es.see("href=\"/docs/es/README.md\"")
+
+        assert docs.see("href=\"16-external-security-functional-audit.md\"")
+        let audit_en: laravel.TestResponse = client.get(application, "/docs/16-external-security-functional-audit.md")
+        assert audit_en.status_is(200)
+        assert audit_en.see("External audit: gaps versus Laravel, Rust, and Go")
+        let audit_es: laravel.TestResponse = client.get(application, "/docs/es/16-auditoria-externa-seguridad-funcionalidad.md")
+        assert audit_es.status_is(200)
+        assert audit_es.see("Auditoría externa")
 
         let chapter: laravel.TestResponse = client.get(application, "/docs/01-hello-world.md")
         assert chapter.status_is(200)
