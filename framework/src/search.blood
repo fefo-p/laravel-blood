@@ -120,7 +120,7 @@ pub struct Search {}
 
 /// Creates an in-memory index.
 pub fn Search.memory(name: str, primary_key: str) -> SearchIndex {
-    SearchIndex { name: name.clone(), primary_key: if primary_key.len() == 0 { "id".clone() } else { primary_key.clone() } }
+    SearchIndex { name: name.clone(), primary_key: if primary_key.len() == 0 { "id" } else { primary_key.clone() } }
 }
 
 /// Alias for [[Search.memory]] expressing the in-memory engine layer.
@@ -507,13 +507,13 @@ priv fn parse_meili_result(raw: str, query: SearchQuery) -> SearchResult fails {
 priv fn cursor_text(c: std.json.Cursor) -> str fails { std.json.Bad } {
     match c.kind()? {
         .Str => c.as_str()?,
-        .Bool => if c.as_bool()? { "true".clone() } else { "false".clone() },
+        .Bool => if c.as_bool()? { "true" } else { "false" },
         .Number => {
             let raw: [u8] = c.raw()?
             std.text.from_utf8(raw.to_vec()) ?? ""
         },
-        .Null => "".clone(),
-        _ => "".clone(),
+        .Null => "",
+        _ => "",
     }
 }
 

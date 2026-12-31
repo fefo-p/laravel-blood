@@ -122,7 +122,7 @@ pub fn Inertia.document(
 ) -> Response {
     let page: InertiaPage = InertiaPage { component: component.clone(), props: props.clone(), version: version.clone() }
     let payload: str = std.json.encode(page)
-    let id: str = if root_id.len() == 0 { "app".clone() } else { root_id.clone() }
+    let id: str = if root_id.len() == 0 { "app" } else { root_id.clone() }
     let html: str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Laravel Bloodline</title></head><body><div id=\"${escape_html(id)}\" data-page=\"${escape_html(payload)}\"></div><script type=\"module\" src=\"${escape_html(entry)}\"></script></body></html>"
     Response.html(200, html)
 }

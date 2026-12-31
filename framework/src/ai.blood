@@ -94,33 +94,33 @@ pub struct Llm {}
 /// OpenAI provider configuration.
 pub fn Llm.openai(api_key: str, model: str) -> LlmConfig {
     LlmConfig {
-        provider: "openai".clone(),
-        base_url: "https://api.openai.com/v1".clone(),
+        provider: "openai",
+        base_url: "https://api.openai.com/v1",
         api_key: api_key.clone(),
         model: model.clone(),
-        anthropic_version: "2023-06-01".clone(),
+        anthropic_version: "2023-06-01",
     }
 }
 
 /// Anthropic provider configuration.
 pub fn Llm.anthropic(api_key: str, model: str) -> LlmConfig {
     LlmConfig {
-        provider: "anthropic".clone(),
-        base_url: "https://api.anthropic.com/v1".clone(),
+        provider: "anthropic",
+        base_url: "https://api.anthropic.com/v1",
         api_key: api_key.clone(),
         model: model.clone(),
-        anthropic_version: "2023-06-01".clone(),
+        anthropic_version: "2023-06-01",
     }
 }
 
 /// OpenAI-compatible provider configuration for local/self-hosted endpoints.
 pub fn Llm.compatible(base_url: str, api_key: str, model: str) -> LlmConfig {
     LlmConfig {
-        provider: "openai-compatible".clone(),
+        provider: "openai-compatible",
         base_url: base_url.clone(),
         api_key: api_key.clone(),
         model: model.clone(),
-        anthropic_version: "2023-06-01".clone(),
+        anthropic_version: "2023-06-01",
     }
 }
 
@@ -153,23 +153,23 @@ pub fn Llm.message(role: str, content: str) -> LlmMessage {
 
 /// System prompt message.
 pub fn Llm.system(content: str) -> LlmMessage {
-    LlmMessage { role: "system".clone(), content: content.clone() }
+    LlmMessage { role: "system", content: content.clone() }
 }
 
 /// User message.
 pub fn Llm.user(content: str) -> LlmMessage {
-    LlmMessage { role: "user".clone(), content: content.clone() }
+    LlmMessage { role: "user", content: content.clone() }
 }
 
 /// Assistant message.
 pub fn Llm.assistant(content: str) -> LlmMessage {
-    LlmMessage { role: "assistant".clone(), content: content.clone() }
+    LlmMessage { role: "assistant", content: content.clone() }
 }
 
 /// Tool result message responding to `call`.
 pub fn Llm.tool_result(call: ToolCall, content: str) -> LlmMessage {
     LlmMessage {
-        role: "tool".clone(),
+        role: "tool",
         content: content.clone(),
         name: call.name.clone(),
         tool_call_id: call.id.clone(),
@@ -178,13 +178,13 @@ pub fn Llm.tool_result(call: ToolCall, content: str) -> LlmMessage {
 
 /// Assistant message carrying tool calls.
 pub fn Llm.assistant_tool_calls(calls: Vec<ToolCall>) -> LlmMessage {
-    LlmMessage { role: "assistant".clone(), tool_calls: calls.clone() }
+    LlmMessage { role: "assistant", tool_calls: calls.clone() }
 }
 
 /// Creates a tool definition with a JSON schema string.
 pub fn Llm.tool(name: str, description: str, parameters_json: str) -> LlmTool {
     let schema: str = if parameters_json.trim().len() == 0 {
-        "{\"type\":\"object\",\"properties\":{}}".clone()
+        "{\"type\":\"object\",\"properties\":{}}"
     } else {
         parameters_json.clone()
     }
@@ -318,7 +318,7 @@ pub fn Llm.anthropic_chat_json(cfg: LlmConfig, req: ChatRequest) -> str {
             messages.push("{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":${std.json.encode(m.tool_call_id.clone())},\"content\":${std.json.encode(m.content.clone())}}]}")
             continue
         }
-        let role: str = if m.role == "assistant" { "assistant".clone() } else { "user".clone() }
+        let role: str = if m.role == "assistant" { "assistant" } else { "user" }
         if m.tool_calls.len() > 0 {
             messages.push("{\"role\":${std.json.encode(role.clone())},\"content\":[")
             let first: bool = true
@@ -377,7 +377,7 @@ pub fn Llm.stream(cfg: LlmConfig, req: ChatRequest) -> ChatResponse needs { Http
     }
     let content: str = ""
     for delta in deltas { content.push(delta.clone()) }
-    ChatResponse { model: if request.model.len() > 0 { request.model.clone() } else { cfg.model.clone() }, content, finish_reason: "stop".clone(), raw }
+    ChatResponse { model: if request.model.len() > 0 { request.model.clone() } else { cfg.model.clone() }, content, finish_reason: "stop", raw }
 }
 
 priv fn send_chat(cfg: LlmConfig, req: ChatRequest) -> str needs { HttpTransport } fails { HttpError } {
@@ -448,7 +448,7 @@ priv fn parse_openai_response(raw: str) -> ChatResponse fails { std.json.Bad } {
                                                 }
                                                 let fn_args: str = match call_cur.get_field("function")? {
                                                     .Some(f) => cursor_field_str(f, "arguments") ?? "{}",
-                                                    .None => "{}".clone(),
+                                                    .None => "{}",
                                                 }
                                                 mut_calls.push(ToolCall { id: cid, name: fn_name, arguments: fn_args })
                                             },
@@ -482,18 +482,18 @@ priv fn parse_anthropic_response(raw: str) -> ChatResponse fails { std.json.Bad 
         while more {
             match arr.next_elem()? {
                 .Some(block) => {
-                    let kind: str = cursor_field_str(block.clone(), "type") ?? ""
+                    let kind: str = cursor_field_str(block, "type") ?? ""
                     if kind == "text" {
                         content.push(cursor_field_str(block, "text") ?? "")
                     } else if kind == "tool_use" {
-                        let cid: str = cursor_field_str(block.clone(), "id") ?? ""
-                        let name: str = cursor_field_str(block.clone(), "name") ?? ""
+                        let cid: str = cursor_field_str(block, "id") ?? ""
+                        let name: str = cursor_field_str(block, "name") ?? ""
                         let args: str = match block.get_field("input")? {
                             .Some(inp) => {
                                 let raw_bytes: [u8] = try { inp.raw()? } catch { std.json.Bad { .. } => [] }
-                                if raw_bytes.len() > 0 { std.text.from_utf8(raw_bytes.to_vec()) ?? "{}" } else { "{}".clone() }
+                                if raw_bytes.len() > 0 { std.text.from_utf8(raw_bytes.to_vec()) ?? "{}" } else { "{}" }
                             },
-                            .None => "{}".clone(),
+                            .None => "{}",
                         }
                         calls.push(ToolCall { id: cid, name, arguments: args })
                     }
@@ -679,7 +679,7 @@ pub fn Llm.structured_request(cfg: LlmConfig, user_prompt: str, schema_json: str
 /// Extracts a JSON object/array from model text, stripping code fences and surrounding prose.
 pub fn Llm.extract_json(text: str) -> str {
     let trimmed: str = text.trim().clone()
-    let mut_s: str = trimmed.clone()
+    let mut_s: str = trimmed
     if mut_s.starts_with("```") {
         let after_first: u64 = std.text.find_from(mut_s.clone(), "\n", 0) ?? 0
         if after_first > 0 { mut_s = mut_s[after_first + 1..].clone() }

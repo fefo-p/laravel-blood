@@ -319,12 +319,12 @@ pub fn Spreadsheet.xlsx(sheet_name: str, rows: Vec<Vec<str>>) -> Vec<u8> {
     let styles: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs></styleSheet>"
     let sheet: str = xlsx_sheet_xml(rows)
     let entries: Vec<ZipEntry> = [
-        ZipEntry { name: "[Content_Types].xml".clone(), data: std.bytes.of_str(content_types) },
-        ZipEntry { name: "_rels/.rels".clone(), data: std.bytes.of_str(rels) },
-        ZipEntry { name: "xl/workbook.xml".clone(), data: std.bytes.of_str(workbook) },
-        ZipEntry { name: "xl/_rels/workbook.xml.rels".clone(), data: std.bytes.of_str(workbook_rels) },
-        ZipEntry { name: "xl/styles.xml".clone(), data: std.bytes.of_str(styles) },
-        ZipEntry { name: "xl/worksheets/sheet1.xml".clone(), data: std.bytes.of_str(sheet) },
+        ZipEntry { name: "[Content_Types].xml", data: std.bytes.of_str(content_types) },
+        ZipEntry { name: "_rels/.rels", data: std.bytes.of_str(rels) },
+        ZipEntry { name: "xl/workbook.xml", data: std.bytes.of_str(workbook) },
+        ZipEntry { name: "xl/_rels/workbook.xml.rels", data: std.bytes.of_str(workbook_rels) },
+        ZipEntry { name: "xl/styles.xml", data: std.bytes.of_str(styles) },
+        ZipEntry { name: "xl/worksheets/sheet1.xml", data: std.bytes.of_str(sheet) },
     ]
     build_zip(entries)
 }
@@ -363,9 +363,9 @@ pub fn Documents.docx(title: str, paragraphs: Vec<str>) -> Vec<u8> {
     let rels: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
     let doc: str = docx_document_xml(title, paragraphs)
     let entries: Vec<ZipEntry> = [
-        ZipEntry { name: "[Content_Types].xml".clone(), data: std.bytes.of_str(content_types) },
-        ZipEntry { name: "_rels/.rels".clone(), data: std.bytes.of_str(rels) },
-        ZipEntry { name: "word/document.xml".clone(), data: std.bytes.of_str(doc) },
+        ZipEntry { name: "[Content_Types].xml", data: std.bytes.of_str(content_types) },
+        ZipEntry { name: "_rels/.rels", data: std.bytes.of_str(rels) },
+        ZipEntry { name: "word/document.xml", data: std.bytes.of_str(doc) },
     ]
     build_zip(entries)
 }
@@ -400,22 +400,22 @@ pub fn Documents.attachment_text(filename: str, content_type: str, body: str) ->
 
 /// Builds an attachment response for a rendered [[PdfDocument]].
 pub fn Documents.pdf(filename: str, doc: PdfDocument) -> Response {
-    Documents.attachment_bytes(filename.clone(), "application/pdf".clone(), Pdf.bytes(doc))
+    Documents.attachment_bytes(filename.clone(), "application/pdf", Pdf.bytes(doc))
 }
 
 /// Builds an attachment response for CSV rows.
 pub fn Documents.csv(filename: str, rows: Vec<Vec<str>>) -> Response {
-    Documents.attachment_text(filename.clone(), "text/csv; charset=utf-8".clone(), Spreadsheet.csv(rows))
+    Documents.attachment_text(filename.clone(), "text/csv; charset=utf-8", Spreadsheet.csv(rows))
 }
 
 /// Builds an XLSX attachment response.
 pub fn Documents.xlsx(filename: str, sheet_name: str, rows: Vec<Vec<str>>) -> Response {
-    Documents.attachment_bytes(filename.clone(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".clone(), Spreadsheet.xlsx(sheet_name, rows))
+    Documents.attachment_bytes(filename.clone(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", Spreadsheet.xlsx(sheet_name, rows))
 }
 
 /// Builds a DOCX attachment response.
 pub fn Documents.docx_response(filename: str, title: str, paragraphs: Vec<str>) -> Response {
-    Documents.attachment_bytes(filename.clone(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document".clone(), Documents.docx(title, paragraphs))
+    Documents.attachment_bytes(filename.clone(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document", Documents.docx(title, paragraphs))
 }
 
 priv fn xml_escape(text: str) -> str {

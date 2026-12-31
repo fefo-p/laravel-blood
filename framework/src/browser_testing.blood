@@ -279,11 +279,11 @@ pub fn BrowserHtml.forms(html: str) -> Vec<HtmlForm> {
         }
         for textarea in BrowserHtml.tags(inner, "textarea") {
             let name: str = BrowserHtml.attr(textarea, "name") ?? ""
-            inputs.push(HtmlInput { name, kind: "textarea".clone(), required: BrowserHtml.has_attr(textarea, "required") })
+            inputs.push(HtmlInput { name, kind: "textarea", required: BrowserHtml.has_attr(textarea, "required") })
         }
         for select in BrowserHtml.tags(inner, "select") {
             let name: str = BrowserHtml.attr(select, "name") ?? ""
-            inputs.push(HtmlInput { name, kind: "select".clone(), required: BrowserHtml.has_attr(select, "required") })
+            inputs.push(HtmlInput { name, kind: "select", required: BrowserHtml.has_attr(select, "required") })
         }
         out.push(HtmlForm { action, method, inputs })
         pos = if close < low.len() { close + 6 } else { low.len() }
@@ -310,7 +310,7 @@ pub fn BrowserHtml.matches(html: str, selector: str) -> bool {
 priv fn parse_attr_selector(sel: str) -> (str, str, str) {
     let open: u64 = match find_from_opt(sel, "[", 0) {
         .Some(i) => i,
-        .None => return (sel.clone(), "".clone(), "".clone()),
+        .None => return (sel.clone(), "", ""),
     }
     let close: u64 = match find_from_opt(sel, "]", open) {
         .Some(i) => i,
@@ -320,7 +320,7 @@ priv fn parse_attr_selector(sel: str) -> (str, str, str) {
     let inside: str = sel[open + 1..close].clone()
     let eq: u64 = match find_from_opt(inside, "=", 0) {
         .Some(i) => i,
-        .None => return (body, inside.trim().clone(), "".clone()),
+        .None => return (body, inside.trim().clone(), ""),
     }
     let name: str = inside[..eq].trim().clone()
     let raw_value: str = inside[eq + 1..].trim().clone()

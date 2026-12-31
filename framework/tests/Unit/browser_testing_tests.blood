@@ -184,7 +184,7 @@ test "WebDriver adapter drives a session through HttpTransport" {
         HttpTransport.fake([Http.response(200, "{}"), Http.response(200, "{\"value\":null}")])
         let missing: Result<WebDriverSession, HttpError> = try { .Ok(WebDriver.create("http://wd.test", "firefox")?) } catch {
             HttpError.BadHeader { message } => .Err(HttpError.BadHeader { message }),
-            _ => .Err(HttpError.BadHeader { message: "other".clone() }),
+            _ => .Err(HttpError.BadHeader { message: "other" }),
         }
         assert missing is .Err(HttpError.BadHeader { message: "WebDriver session id missing" })
     }

@@ -41,7 +41,7 @@ pub fn GqlResolverArgs.string_arg(a: GqlResolverArgs, name: str) -> Option<str> 
         .Some(GqlValue.Str(value)) => .Some(value.clone()),
         .Some(GqlValue.Int(value)) => .Some("${value}"),
         .Some(GqlValue.Float(value)) => .Some(fmt_gql_float(value)),
-        .Some(GqlValue.Bool(value)) => .Some(if value { "true".clone() } else { "false".clone() }),
+        .Some(GqlValue.Bool(value)) => .Some(if value { "true" } else { "false" }),
         _ => .None,
     }
 }
@@ -49,7 +49,7 @@ pub fn GqlResolverArgs.string_arg(a: GqlResolverArgs, name: str) -> Option<str> 
 /// Integer coercion of an argument.
 pub fn GqlResolverArgs.int_arg(a: GqlResolverArgs, name: str) -> Option<i64> {
     match a.args.lookup_str(name) {
-        .Some(GqlValue.Int(value)) => .Some(value.clone()),
+        .Some(GqlValue.Int(value)) => .Some(value),
         .Some(GqlValue.Float(value)) => .Some(value.to_i64()),
         .Some(GqlValue.Str(value)) => try { .Some(std.num.parse_i64(value.clone())?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None },
         _ => .None,
@@ -59,7 +59,7 @@ pub fn GqlResolverArgs.int_arg(a: GqlResolverArgs, name: str) -> Option<i64> {
 /// Boolean coercion of an argument.
 pub fn GqlResolverArgs.bool_arg(a: GqlResolverArgs, name: str) -> Option<bool> {
     match a.args.lookup_str(name) {
-        .Some(GqlValue.Bool(value)) => .Some(value.clone()),
+        .Some(GqlValue.Bool(value)) => .Some(value),
         _ => .None,
     }
 }
@@ -215,8 +215,8 @@ pub fn GraphQL.execute(schema: GraphQLSchema, query: str, variables: Map<str, Gq
 
 /// Executes a query with JSON variables and JSON context text.
 pub fn GraphQL.execute_json(schema: GraphQLSchema, query: str, variables_json: str, context_json: str) -> GraphQLResult {
-    let vars: Map<str, GqlValue> = try { parse_variables_json(variables_json.clone())? } catch { _ => Map.new<str, GqlValue>() }
-    let ctx: GqlValue = try { parse_value_json(context_json.clone())? } catch { _ => .Null }
+    let vars: Map<str, GqlValue> = try { parse_variables_json(variables_json.clone())? } catch { std.json.Bad { .. } => Map.new<str, GqlValue>() }
+    let ctx: GqlValue = try { parse_value_json(context_json.clone())? } catch { std.json.Bad { .. } => .Null }
     GraphQL.execute(schema, query, vars, ctx)
 }
 
@@ -337,7 +337,7 @@ priv fn parse_document(mut p: GqlParser, mut variables: Map<str, GqlValue>) -> G
         p.skip_ws()
         let on_word: str = p.parse_name()
         p.skip_ws()
-        let type_name: str = if on_word == "on" { p.parse_name() } else { p.parse_name() }
+        if on_word == "on" { p.parse_name() } else { p.parse_name() }
         p.skip_directives()
         p.skip_ws()
         if p.eof() || p.peek() != '{' {
@@ -500,10 +500,10 @@ priv fn GqlParser.parse_value(mut p: GqlParser, vars: Map<str, GqlValue>) -> Gql
     if ch == '-' || (ch >= '0' && ch <= '9') {
         let raw: str = p.parse_number_raw()
         if raw.contains(".") || raw.contains("e") || raw.contains("E") {
-            let num: f64 = try { std.num.parse_f64(raw.clone())? } catch { _ => 0.0 }
+            let num: f64 = try { std.num.parse_f64(raw.clone())? } catch { std.Malformed { .. } => 0.0 }
             return GqlValue.Float(num)
         }
-        let num: i64 = try { std.num.parse_i64(raw.clone())? } catch { _ => 0 }
+        let num: i64 = try { std.num.parse_i64(raw)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
         return GqlValue.Int(num)
     }
     let word: str = p.parse_name()
@@ -575,7 +575,7 @@ priv fn GqlParser.parse_string(mut p: GqlParser) -> str {
             else if esc == 'u' {
                 let hex: str = if p.pos + 4 <= p.src.len() { p.src[p.pos..p.pos + 4].clone() } else { "" }
                 p.pos += hex.len()
-                let cp: u64 = try { std.num.parse_u64_radix(hex.clone(), 16)? } catch { _ => 63 }
+                let cp: u64 = try { std.num.parse_u64_radix(hex.clone(), 16)? } catch { std.Malformed { .. } => 63, std.Overflow { .. } => 63 }
                 if cp <= 0x7f { out.push(std.text.from_utf8([cp.to_u8()]) ?? "") } else { out.push("?") }
             }
         } else {
@@ -596,7 +596,6 @@ priv fn GqlParser.parse_number_raw(mut p: GqlParser) -> str {
     p.src[start..p.pos].clone()
 }
 priv fn GqlParser.skip_type_ref(mut p: GqlParser) {
-    let mut_inner: bool = false
     while !p.eof() && !p.boundary_at(p.pos) && p.peek() != ')' && p.peek() != '=' {
         let b: u8 = p.peek()
         if b == '[' || b == ']' || b == '!' { p.pos += 1; continue }
@@ -813,11 +812,11 @@ priv fn expand_selections(selections: Vec<GqlSelection>, fragments: Map<str, Vec
 
 priv fn select_object(fields: Vec<(str, GqlValue)>, selections: Vec<GqlSelection>, fragments: Map<str, Vec<GqlSelection>>, path: Vec<str>, mut errors: Vec<GqlError>) -> Vec<(str, GqlValue)> {
     let out: Vec<(str, GqlValue)> = []
-    for selection in expand_selections(selections.clone(), fragments.clone(), "".clone()) {
+    for selection in expand_selections(selections.clone(), fragments.clone(), "") {
         if selection.name.len() == 0 { continue }
         let key: str = if selection.alias.len() > 0 { selection.alias.clone() } else { selection.name.clone() }
         if selection.name == "__typename" {
-            out.push((key.clone(), GqlValue.Str("Object".clone())))
+            out.push((key.clone(), GqlValue.Str("Object")))
             continue
         }
         let found: GqlValue = .Null
@@ -861,7 +860,7 @@ priv fn is_non_null(type_ref: str) -> bool {
 
 priv fn unwrap_type(type_ref: str) -> str {
     let t: str = type_ref.trim().clone()
-    let mut_s: str = t.clone()
+    let mut_s: str = t
     let changed: bool = true
     while changed {
         changed = false
@@ -884,7 +883,7 @@ priv fn coerce_value(value: GqlValue, type_ref: str) -> GqlValue {
         "String" | "ID" => match value {
             GqlValue.Str(_) => value.clone(),
             GqlValue.Int(n) => GqlValue.Str("${n}"),
-            GqlValue.Bool(b) => GqlValue.Str(if b { "true".clone() } else { "false".clone() }),
+            GqlValue.Bool(b) => GqlValue.Str(if b { "true" } else { "false" }),
             _ => .Null,
         },
         "Int" => match value {
@@ -913,20 +912,20 @@ priv fn introspect_type(schema: GraphQLSchema, name: str) -> Option<GqlValue> {
                 let args: Vec<GqlValue> = []
                 for (arg_name, arg_type) in f.args {
                     args.push(GqlValue.Object([
-                        ("name".clone(), GqlValue.Str(arg_name.clone())),
-                        ("type".clone(), type_ref_value(arg_type.clone())),
+                        ("name", GqlValue.Str(arg_name.clone())),
+                        ("type", type_ref_value(arg_type.clone())),
                     ]))
                 }
                 field_values.push(GqlValue.Object([
-                    ("name".clone(), GqlValue.Str(f.name.clone())),
-                    ("type".clone(), type_ref_value(f.type_ref.clone())),
-                    ("args".clone(), GqlValue.List(args)),
+                    ("name", GqlValue.Str(f.name.clone())),
+                    ("type", type_ref_value(f.type_ref.clone())),
+                    ("args", GqlValue.List(args)),
                 ]))
             }
             .Some(GqlValue.Object([
-                ("name".clone(), GqlValue.Str(t.name.clone())),
-                ("kind".clone(), GqlValue.Str("OBJECT".clone())),
-                ("fields".clone(), GqlValue.List(field_values)),
+                ("name", GqlValue.Str(t.name.clone())),
+                ("kind", GqlValue.Str("OBJECT")),
+                ("fields", GqlValue.List(field_values)),
             ]))
         },
     }
@@ -937,17 +936,17 @@ priv fn type_ref_value(type_ref: str) -> GqlValue {
     if t.ends_with("!") {
         let inner: str = t[..t.len() - 1].clone()
         return GqlValue.Object([
-            ("kind".clone(), GqlValue.Str("NON_NULL".clone())),
-            ("name".clone(), .Null),
-            ("ofType".clone(), type_ref_value(inner)),
+            ("kind", GqlValue.Str("NON_NULL")),
+            ("name", .Null),
+            ("ofType", type_ref_value(inner)),
         ])
     }
     if t.starts_with("[") && t.ends_with("]") && t.len() >= 2 {
         let inner: str = t[1..t.len() - 1].clone()
         return GqlValue.Object([
-            ("kind".clone(), GqlValue.Str("LIST".clone())),
-            ("name".clone(), .Null),
-            ("ofType".clone(), type_ref_value(inner)),
+            ("kind", GqlValue.Str("LIST")),
+            ("name", .Null),
+            ("ofType", type_ref_value(inner)),
         ])
     }
     let kind: str = match t {
@@ -955,9 +954,9 @@ priv fn type_ref_value(type_ref: str) -> GqlValue {
         _ => "OBJECT",
     }
     GqlValue.Object([
-        ("kind".clone(), GqlValue.Str(kind.clone())),
-        ("name".clone(), GqlValue.Str(t.clone())),
-        ("ofType".clone(), .Null),
+        ("kind", GqlValue.Str(kind.clone())),
+        ("name", GqlValue.Str(t.clone())),
+        ("ofType", .Null),
     ])
 }
 
@@ -965,24 +964,24 @@ priv fn introspect_schema(schema: GraphQLSchema) -> GqlValue {
     let types: Vec<GqlValue> = []
     for t in schema.types.clone() {
         types.push(GqlValue.Object([
-            ("name".clone(), GqlValue.Str(t.name.clone())),
-            ("kind".clone(), GqlValue.Str("OBJECT".clone())),
+            ("name", GqlValue.Str(t.name.clone())),
+            ("kind", GqlValue.Str("OBJECT")),
         ]))
     }
     let mutation: GqlValue = if schema.mutation_type.len() > 0 {
-        GqlValue.Object([("name".clone(), GqlValue.Str(schema.mutation_type.clone()))])
+        GqlValue.Object([("name", GqlValue.Str(schema.mutation_type.clone()))])
     } else { .Null }
     GqlValue.Object([
-        ("queryType".clone(), GqlValue.Object([("name".clone(), GqlValue.Str(schema.query_type.clone()))])),
-        ("mutationType".clone(), mutation),
-        ("types".clone(), GqlValue.List(types)),
+        ("queryType", GqlValue.Object([("name", GqlValue.Str(schema.query_type.clone()))])),
+        ("mutationType", mutation),
+        ("types", GqlValue.List(types)),
     ])
 }
 
 priv fn encode_value(value: GqlValue) -> str {
     match value {
-        .Null => "null".clone(),
-        .Bool(b) => if b { "true".clone() } else { "false".clone() },
+        .Null => "null",
+        .Bool(b) => if b { "true" } else { "false" },
         .Int(n) => "${n}",
         .Float(f) => fmt_gql_float(f),
         .Str(s) => std.json.encode(s),
@@ -1063,10 +1062,10 @@ priv fn cursor_gql(c: std.json.Cursor) -> GqlValue fails { std.json.Bad } {
         .Number => {
             let raw: str = std.text.from_utf8(c.raw()?.to_vec()) ?? ""
             if raw.contains(".") || raw.contains("e") || raw.contains("E") {
-                let f: f64 = try { std.num.parse_f64(raw.clone())? } catch { _ => 0.0 }
+                let f: f64 = try { std.num.parse_f64(raw.clone())? } catch { std.Malformed { .. } => 0.0 }
                 .Float(f)
             } else {
-                let n: i64 = try { std.num.parse_i64(raw.clone())? } catch { _ => 0 }
+                let n: i64 = try { std.num.parse_i64(raw)? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
                 .Int(n)
             }
         },
@@ -1102,7 +1101,11 @@ priv fn cursor_gql(c: std.json.Cursor) -> GqlValue fails { std.json.Bad } {
 
 priv fn parse_http_json(text: str) -> Option<(str, str)> {
     let cur: std.json.Cursor = std.json.Cursor.new(std.bytes.of_str(text.clone()))
-    let query: str = try { cur.field("query")?.as_str()? } catch { std.json.Bad { .. } => "" }
+    let query_opt: Option<str> = try { .Some(cur.field("query")?.as_str()?) } catch { std.json.Bad { .. } => .None }
+    let query: str = match query_opt {
+        .Some(value) => value,
+        .None => return .None,
+    }
     if query.len() == 0 { return .None }
     let vars_opt: Option<std.json.Cursor> = try { .Some(std.json.Cursor.new(std.bytes.of_str(text.clone())).field("variables")?) } catch { std.json.Bad { .. } => .None }
     let mut_vars: str = "{}"

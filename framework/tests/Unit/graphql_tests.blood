@@ -8,21 +8,21 @@ fn gql_posts(a: GqlResolverArgs) -> GqlValue {
     let limit: i64 = a.int_arg("limit") ?? 2
     let all: Vec<GqlValue> = [
         GqlValue.Object([
-            ("id".clone(), GqlValue.Str("1".clone())),
-            ("title".clone(), GqlValue.Str("First".clone())),
-            ("published".clone(), GqlValue.Bool(true)),
-            ("author".clone(), GqlValue.Object([("name".clone(), GqlValue.Str("Ada".clone()))])),
+            ("id", GqlValue.Str("1")),
+            ("title", GqlValue.Str("First")),
+            ("published", GqlValue.Bool(true)),
+            ("author", GqlValue.Object([("name", GqlValue.Str("Ada"))])),
         ]),
         GqlValue.Object([
-            ("id".clone(), GqlValue.Str("2".clone())),
-            ("title".clone(), GqlValue.Str("Second".clone())),
-            ("published".clone(), GqlValue.Bool(false)),
-            ("author".clone(), GqlValue.Object([("name".clone(), GqlValue.Str("Grace".clone()))])),
+            ("id", GqlValue.Str("2")),
+            ("title", GqlValue.Str("Second")),
+            ("published", GqlValue.Bool(false)),
+            ("author", GqlValue.Object([("name", GqlValue.Str("Grace"))])),
         ]),
         GqlValue.Object([
-            ("id".clone(), GqlValue.Str("3".clone())),
-            ("title".clone(), GqlValue.Str("Third".clone())),
-            ("published".clone(), GqlValue.Bool(true)),
+            ("id", GqlValue.Str("3")),
+            ("title", GqlValue.Str("Third")),
+            ("published", GqlValue.Bool(true)),
         ]),
     ]
     let out: Vec<GqlValue> = []
@@ -36,26 +36,26 @@ fn gql_post(a: GqlResolverArgs) -> GqlValue {
     let id: str = a.string_arg("id") ?? ""
     match id {
         "1" => GqlValue.Object([
-            ("id".clone(), GqlValue.Str("1".clone())),
-            ("title".clone(), GqlValue.Str("First".clone())),
-            ("published".clone(), GqlValue.Bool(true)),
-            ("author".clone(), GqlValue.Object([("name".clone(), GqlValue.Str("Ada".clone()))])),
+            ("id", GqlValue.Str("1")),
+            ("title", GqlValue.Str("First")),
+            ("published", GqlValue.Bool(true)),
+            ("author", GqlValue.Object([("name", GqlValue.Str("Ada"))])),
         ]),
         "2" => GqlValue.Object([
-            ("id".clone(), GqlValue.Str("2".clone())),
-            ("title".clone(), GqlValue.Str("Second".clone())),
-            ("published".clone(), GqlValue.Bool(false)),
-            ("author".clone(), GqlValue.Object([("name".clone(), GqlValue.Str("Grace".clone()))])),
+            ("id", GqlValue.Str("2")),
+            ("title", GqlValue.Str("Second")),
+            ("published", GqlValue.Bool(false)),
+            ("author", GqlValue.Object([("name", GqlValue.Str("Grace"))])),
         ]),
         _ => GqlValue.Null,
     }
 }
 
 fn gql_status(a: GqlResolverArgs) -> GqlValue {
-    match a.source_field("published".clone()) {
-        GqlValue.Bool(true) => GqlValue.Str("published".clone()),
-        GqlValue.Bool(false) => GqlValue.Str("draft".clone()),
-        _ => GqlValue.Str("unknown".clone()),
+    match a.source_field("published") {
+        GqlValue.Bool(true) => GqlValue.Str("published"),
+        GqlValue.Bool(false) => GqlValue.Str("draft"),
+        _ => GqlValue.Str("unknown"),
     }
 }
 
@@ -90,8 +90,8 @@ fn gql_create_post(a: GqlResolverArgs) -> GqlValue {
     if !allowed { return GqlValue.Null }
     let title: str = a.string_arg("input") ?? ""
     GqlValue.Object([
-        ("id".clone(), GqlValue.Str("99".clone())),
-        ("title".clone(), GqlValue.Str(title.clone())),
+        ("id", GqlValue.Str("99")),
+        ("title", GqlValue.Str(title.clone())),
     ])
 }
 
@@ -105,13 +105,13 @@ priv fn gql_test_schema() -> GraphQLSchema {
         .field("author", "Author", [], gql_source)
         .field("secret", "String!", [], gql_source)
     let query: GqlObject = GraphQL.object("Query")
-        .field("posts", "[Post!]!", [("limit".clone(), "Int".clone())], gql_posts)
-        .field("post", "Post", [("id".clone(), "ID!".clone())], gql_post)
-        .field("echo", "String", [("text".clone(), "String".clone())], gql_echo)
+        .field("posts", "[Post!]!", [("limit", "Int")], gql_posts)
+        .field("post", "Post", [("id", "ID!")], gql_post)
+        .field("echo", "String", [("text", "String")], gql_echo)
         .field("count", "Int!", [], gql_count)
         .field("broken", "String!", [], gql_null)
     let mutation: GqlObject = GraphQL.object("Mutation")
-        .field("createPost", "Post!", [("input".clone(), "String!".clone())], gql_create_post)
+        .field("createPost", "Post!", [("input", "String!")], gql_create_post)
     GraphQL.schema().query(query).mutation(mutation).add(author).add(post)
 }
 
@@ -124,7 +124,7 @@ priv fn vars_of(entries: Vec<(str, GqlValue)>) -> Map<str, GqlValue> {
 test "GraphQL parses aliases, variables with defaults, fragments, inline fragments, and executes" {
     let schema: GraphQLSchema = gql_test_schema()
     let query: str = "query GetPosts($$limit: Int = 1, $$id: ID!, $$greeting: String) {\n  first: posts(limit: $$limit) { ...PostFields }\n  second: posts(limit: 2) { id title aliasTitle: title author { name } }\n  post(id: $$id) { id title ... on Post { status } }\n  echo(text: $$greeting)\n  count\n  __typename\n  ...CountFrag\n}\nfragment PostFields on Post { id title }\nfragment CountFrag on Query { count }"
-    let result: GraphQLResult = GraphQL.execute(schema.clone(), query.clone(), vars_of([("id".clone(), GqlValue.Str("1".clone())), ("greeting".clone(), GqlValue.Str("hi".clone()))]), .Null)
+    let result: GraphQLResult = GraphQL.execute(schema.clone(), query.clone(), vars_of([("id", GqlValue.Str("1")), ("greeting", GqlValue.Str("hi"))]), .Null)
     assert result.errors.len() == 0
     let json: str = GraphQL.to_json(result.clone())
     assert json.starts_with("{\"data\":")
@@ -135,13 +135,13 @@ test "GraphQL parses aliases, variables with defaults, fragments, inline fragmen
     assert json.contains("\"count\":3,\"__typename\":\"Query\",\"count\":3")
     assert !json.contains("\"errors\"")
 
-    let override: GraphQLResult = GraphQL.execute(schema.clone(), query.clone(), vars_of([("id".clone(), GqlValue.Str("2".clone())), ("limit".clone(), GqlValue.Int(2)), ("greeting".clone(), GqlValue.Str("yo".clone()))]), .Null)
+    let override: GraphQLResult = GraphQL.execute(schema.clone(), query.clone(), vars_of([("id", GqlValue.Str("2")), ("limit", GqlValue.Int(2)), ("greeting", GqlValue.Str("yo"))]), .Null)
     let ojson: str = GraphQL.to_json(override)
     assert ojson.contains("\"first\":[{\"id\":\"1\",\"title\":\"First\"},{\"id\":\"2\",\"title\":\"Second\"}]")
     assert ojson.contains("\"post\":{\"id\":\"2\",\"title\":\"Second\",\"status\":\"draft\"}")
     assert ojson.contains("\"echo\":\"yo\"")
 
-    let parsed: GqlDocument = GraphQL.parse(query, vars_of([("id".clone(), GqlValue.Str("1".clone()))]))
+    let parsed: GqlDocument = GraphQL.parse(query, vars_of([("id", GqlValue.Str("1"))]))
     assert parsed.operation == "query" && parsed.name == "GetPosts" && parsed.selections.len() == 7
     assert parsed.selections[0].alias == "first" && parsed.selections[0].name == "posts"
     assert parsed.selections[0].selections[0].fragment == "PostFields"
@@ -149,7 +149,7 @@ test "GraphQL parses aliases, variables with defaults, fragments, inline fragmen
     assert parsed.selections[3].args.len() == 1 && parsed.selections[4].args.len() == 0
     assert parsed.errors.len() == 0
 
-    let missing: GraphQLResult = GraphQL.execute(schema.clone(), query.clone(), vars_of([("greeting".clone(), GqlValue.Str("hi".clone()))]), .Null)
+    let missing: GraphQLResult = GraphQL.execute(schema.clone(), query.clone(), vars_of([("greeting", GqlValue.Str("hi"))]), .Null)
     let mjson: str = GraphQL.to_json(missing)
     assert mjson.contains("\"post\":null")
 
@@ -184,13 +184,13 @@ test "GraphQL reports field-level errors with response paths and coerces scalar 
 test "GraphQL mutations use context and schema introspection exposes types" {
     let schema: GraphQLSchema = gql_test_schema()
     let mutation: str = "mutation Create($$input: String!) { createPost(input: $$input) { id title } }"
-    let admin_ctx: GqlValue = GqlValue.Object([("role".clone(), GqlValue.Str("admin".clone()))])
+    let admin_ctx: GqlValue = GqlValue.Object([("role", GqlValue.Str("admin"))])
     let ok: GraphQLResult = GraphQL.execute_json(schema.clone(), mutation.clone(), "{\"input\":\"Hello GraphQL\"}", "{\"role\":\"admin\"}")
     assert ok.errors.len() == 0
     assert GraphQL.to_json(ok.clone()) == "{\"data\":{\"createPost\":{\"id\":\"99\",\"title\":\"Hello GraphQL\"}}}"
-    let guest: GraphQLResult = GraphQL.execute(schema.clone(), mutation.clone(), vars_of([("input".clone(), GqlValue.Str("Nope".clone()))]), admin_ctx.clone())
-    assert GraphQL.to_json(guest.clone()) == "{\"data\":{\"createPost\":{\"id\":\"99\",\"title\":\"Nope\"}}}"
-    let denied: GraphQLResult = GraphQL.execute(schema.clone(), mutation.clone(), vars_of([("input".clone(), GqlValue.Str("Nope".clone()))]), .Object([("role".clone(), GqlValue.Str("guest".clone()))]))
+    let guest: GraphQLResult = GraphQL.execute(schema.clone(), mutation.clone(), vars_of([("input", GqlValue.Str("Nope"))]), admin_ctx)
+    assert GraphQL.to_json(guest) == "{\"data\":{\"createPost\":{\"id\":\"99\",\"title\":\"Nope\"}}}"
+    let denied: GraphQLResult = GraphQL.execute(schema.clone(), mutation.clone(), vars_of([("input", GqlValue.Str("Nope"))]), .Object([("role", GqlValue.Str("guest"))]))
     assert denied.errors.len() == 1 && denied.errors[0].path == ["createPost"]
     assert denied.errors[0].message.contains("Mutation.createPost")
     assert GraphQL.to_json(denied).contains("\"createPost\":null")
@@ -209,8 +209,8 @@ test "GraphQL mutations use context and schema introspection exposes types" {
     assert no_mut.errors[0].message.contains("not configured for mutations")
 
     let args: GqlResolverArgs = GqlResolverArgs {
-        source: .Some(GqlValue.Object([("name".clone(), GqlValue.Str("Ada".clone()))])),
-        args: vars_of([("n".clone(), GqlValue.Int(7)), ("flag".clone(), GqlValue.Bool(true)), ("text".clone(), GqlValue.Str("x".clone()))]),
+        source: .Some(GqlValue.Object([("name", GqlValue.Str("Ada"))])),
+        args: vars_of([("n", GqlValue.Int(7)), ("flag", GqlValue.Bool(true)), ("text", GqlValue.Str("x"))]),
     }
     assert (args.arg("n") ?? .Null) is .Int(_)
     assert args.int_arg("n") == .Some(7) && args.int_arg("text") is .None

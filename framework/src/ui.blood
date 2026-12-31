@@ -116,7 +116,7 @@ pub fn Ui.table(caption: str, headers: Vec<str>, rows: Vec<Vec<str>>) -> str {
 
 /// Accessible modal using native `<dialog>` with labelled heading and close control.
 pub fn Ui.modal(id: str, title: str, body_html: str, open: bool) -> str {
-    let modal_id: str = if id.len() == 0 { "modal".clone() } else { id.clone() }
+    let modal_id: str = if id.len() == 0 { "modal" } else { id.clone() }
     let out: str = "<dialog class=\"lb-modal\" id=\"${escape_html(modal_id)}\" aria-modal=\"true\" aria-labelledby=\"${escape_html(modal_id)}-title\""
     if open { out.push(" open") }
     out.push("><h2 id=\"${escape_html(modal_id)}-title\">${escape_html(title)}</h2>")

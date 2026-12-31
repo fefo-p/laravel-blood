@@ -111,7 +111,7 @@ priv fn page_slice(items: Vec<Document>, start: u64, limit: u64) -> DocumentPage
     let begin: u64 = if start < total { start } else { total }
     let take: u64 = if limit == 0 { total - begin } else if limit > total - begin { total - begin } else { limit }
     let out: Vec<Document> = items[begin..begin + take].to_vec()
-    let next: str = if begin + take < total { "${begin + take}" } else { "".clone() }
+    let next: str = if begin + take < total { "${begin + take}" } else { "" }
     DocumentPage { items: out, next_cursor: next }
 }
 
@@ -133,8 +133,8 @@ pub fn Dynamo.config(aws_region: str, table: str, credentials: AwsCredentials) -
     DynamoConfig {
         aws_region: aws_region.clone(),
         table: table.clone(),
-        endpoint: "https://dynamodb.${aws_region.clone()}.amazonaws.com".clone(),
-        key_field: "id".clone(),
+        endpoint: "https://dynamodb.${aws_region.clone()}.amazonaws.com",
+        key_field: "id",
         credentials: credentials.clone(),
     }
 }
@@ -203,7 +203,7 @@ priv fn dynamo_call(cfg: DynamoConfig, target: str, body: str, now_epoch_secs: i
         "dynamodb",
         cfg.aws_region.clone(),
         payload,
-        [("content-type".clone(), "application/x-amz-json-1.0".clone()), ("x-amz-target".clone(), target.clone())],
+        [("content-type", "application/x-amz-json-1.0"), ("x-amz-target", target.clone())],
         cfg.credentials.clone(),
         now_epoch_secs,
     )
@@ -266,14 +266,14 @@ priv fn dynamo_attr_text(attr: std.json.Cursor) -> str fails { std.json.Bad } {
                 let kind: str = std.text.from_utf8(field.key_raw.to_vec()) ?? ""
                 if kind == "S" { return field.value.as_str()? }
                 if kind == "N" { return field.value.as_str()? }
-                if kind == "BOOL" { return if field.value.as_bool()? { "true".clone() } else { "false".clone() } }
-                if kind == "NULL" { return "".clone() }
+                if kind == "BOOL" { return if field.value.as_bool()? { "true" } else { "false" } }
+                if kind == "NULL" { return "" }
                 return std.text.from_utf8(field.value.raw()?.to_vec()) ?? ""
             },
             .None => more = false,
         }
     }
-    "".clone()
+    ""
 }
 
 priv fn parse_dynamo_page(raw: str, key_field: str) -> DocumentPage {
@@ -455,7 +455,7 @@ pub fn MemoryBroker.nack(move b: MemoryBroker, id: str, requeue: bool) -> Memory
             } else {
                 let dead: BrokerMessage = msg.clone()
                 dead.dead_letter = true
-                dead.metadata.insert("dead_letter_reason".clone(), if requeue { "max_attempts".clone() } else { "rejected".clone() })
+                dead.metadata.insert("dead_letter_reason", if requeue { "max_attempts" } else { "rejected" })
                 b.dead_letters.push(dead)
             }
         } else {
@@ -473,7 +473,7 @@ pub fn MemoryBroker.dead_letter(move b: MemoryBroker, id: str, reason: str) -> M
         if msg.id == id {
             let dead: BrokerMessage = msg.clone()
             dead.dead_letter = true
-            dead.metadata.insert("dead_letter_reason".clone(), reason.clone())
+            dead.metadata.insert("dead_letter_reason", reason.clone())
             b.dead_letters.push(dead)
         } else {
             kept.push(msg.clone())
