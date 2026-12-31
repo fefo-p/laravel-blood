@@ -1,0 +1,138 @@
+namespace laravel
+
+test "error events serialize with tags, breadcrumbs, request, and exception data" {
+    let req: Request = Request.get("/orders/42?expand=items")
+        .with_header("User-Agent", "TestAgent/1.0")
+    let crumb: Breadcrumb = ErrorTracking.crumb("http", "GET /orders", "info")
+    let ev: ErrorEvent = ErrorTracking.exception_event("OrderError", "not found", "nonce-1")
+        .with_context("app@1.2.3", "staging")
+        .at("2026-12-31T10:00:00Z", "GET /orders/{id}")
+        .tag("tenant", "acme")
+        .extra("order_id", "42")
+        .user("id", "7")
+        .with_request(req)
+        .breadcrumb(crumb)
+        .frame("app/Http/Orders.blood:42")
+    let event_id: str = ErrorTracking.event_id("error|OrderError: not found|nonce-1")
+    assert ev.event_id == event_id && ev.event_id.len() == 32
+    assert ev.level == "error" && ev.release == "app@1.2.3" && ev.environment == "staging"
+    assert (ev.tags.get("tenant") ?? "___") == "acme"
+    assert (ev.extra.get("order_id") ?? "___") == "42"
+    assert (ev.user.get("id") ?? "___") == "7"
+    assert (ev.user.get("ip_address") ?? "") == ""
+    assert (ev.request.get("method") ?? "___") == "GET"
+    assert (ev.request.get("path") ?? "___") == "/orders/42"
+    assert (ev.request.get("query_string") ?? "___") == "expand=items"
+    assert (ev.request.get("headers") ?? "___") == "User-Agent: TestAgent/1.0"
+    assert ev.breadcrumbs.len() == 1 && ev.breadcrumbs[0].category == "http"
+    assert ev.exception is .Some(_)
+    let .Some(detail) = ev.exception else { assert false }
+    assert detail.kind == "OrderError" && detail.value == "not found"
+    assert detail.stacktrace == ["app/Http/Orders.blood:42"]
+
+    let envelope: str = ErrorTracking.envelope(ev)
+    assert envelope.starts_with("{\"event_id\":\"${event_id}\"}\n")
+    assert envelope.contains("\"type\":\"event\"")
+    assert envelope.contains("\"event_id\":\"${event_id}\"")
+    assert envelope.contains("\"message\":\"OrderError: not found\"")
+    assert envelope.contains("\"tenant\":\"acme\"")
+    assert envelope.contains("User-Agent: TestAgent/1.0")
+
+    let plain: ErrorEvent = ErrorTracking.event("job finished", "info", "n-2")
+    assert ErrorTracking.envelope(plain).contains("\"level\":\"info\"")
+    assert ErrorTracking.event_id("a") != ErrorTracking.event_id("b")
+}
+
+test "DSN parsing and Sentry envelope dispatch use HttpTransport" {
+    let parsed: Option<SentryDsn> = ErrorTracking.parse_dsn("https://pub:sec@o1.ingest.sentry.io:8443/org/primary/4504")
+    let .Some(dsn) = parsed else { assert false; return }
+    assert dsn.scheme == "https" && dsn.public_key == "pub" && dsn.secret_key == "sec"
+    assert dsn.host == "o1.ingest.sentry.io" && dsn.port == .Some(8443)
+    assert dsn.project_id == "4504" && dsn.path == "org/primary"
+    assert ErrorTracking.endpoint(dsn) == "https://o1.ingest.sentry.io:8443/org/primary/api/4504/envelope/"
+    assert ErrorTracking.auth_header(dsn) == "Sentry sentry_version=7, sentry_client=laravel-blood/1.0, sentry_key=pub, sentry_secret=sec"
+
+    let short: SentryDsn = ErrorTracking.parse_dsn("http://key@localhost:8080/12") ?? dsn
+    assert short.secret_key == "" && short.port == .Some(8080) && short.path == ""
+    assert ErrorTracking.endpoint(short) == "http://localhost:8080/api/12/envelope/"
+    assert !ErrorTracking.auth_header(short).contains("sentry_secret")
+
+    assert ErrorTracking.parse_dsn("ftp://k@host/1") is .None
+    assert ErrorTracking.parse_dsn("https://host/1") is .None
+    assert ErrorTracking.parse_dsn("https://key@host") is .None
+    assert ErrorTracking.parse_dsn("https://key@host:bad/1") is .None
+    assert ErrorTracking.parse_dsn("https://key@host/") is .None
+
+    provide { HttpTransport.Fake } {
+        HttpTransport.fake([Http.response(200, "{\"id\":\"ok\"}"), Http.response(500, "nope")])
+        let ev: ErrorEvent = ErrorTracking.event("boom", "fatal", "seed")
+            .tag("region", "eu")
+        let id: str = ErrorTracking.capture(dsn, ev)?
+        assert id.len() == 32
+        let recorded: Vec<HttpRequest> = HttpTransport.recorded()
+        assert recorded[0].method is .Post
+        assert recorded[0].url == ErrorTracking.endpoint(dsn)
+        assert recorded[0].header_value("Content-Type") == .Some("application/x-sentry-envelope")
+        assert recorded[0].header_value("X-Sentry-Auth") == .Some(ErrorTracking.auth_header(dsn))
+        assert (recorded[0].body ?? "").contains("\"message\":\"boom\"")
+        let failed: Result<str, HttpError> = try { .Ok(ErrorTracking.capture(dsn, ev)?) } catch {
+            HttpError.Status { status } => .Err(HttpError.Status { status }),
+            _ => .Err(HttpError.Status { status: 0 }),
+        }
+        assert failed is .Err(HttpError.Status { status: 500 })
+        assert HttpTransport.recorded().len() == 2
+    }
+}
+
+test "APM transactions, spans, sampling, and memory tracker" {
+    let trace: str = Apm.trace_id("order-flow")
+    assert trace.len() == 64 && trace == Apm.trace_id("order-flow")
+    assert Apm.span_id("step-1").len() == 16
+    assert Apm.sample(trace, 0.0) == false
+    assert Apm.sample(trace, 1.0)
+    assert Apm.sample(trace, 0.5) == Apm.sample(trace, 0.5)
+
+    let tx: Transaction = Apm.transaction("POST /checkout", "http.server", 1000, 1.0)
+        .tag("route", "checkout.store")
+    assert tx.sampled && tx.trace_id.len() == 64 && tx.event_id.len() == 32
+    let span1: Span = Apm.span(tx.trace_id, "db.query", "insert order", 1010)
+    let span2: Span = Apm.span(tx.trace_id, "http.client", "charge card", 1100)
+    let done1: Span = span1.end(1045, "ok")
+    let done2: Span = span2.end(1180, "ok")
+    assert Span.duration_ms(done1) == 35 && Span.duration_ms(done2) == 80
+    let tx2: Transaction = tx.clone().add_span(done1).add_span(done2)
+    let finished: Transaction = tx2.finish(1200, "ok")
+    assert Transaction.duration_ms(finished) == 200 && finished.spans.len() == 2
+    assert finished.spans[0].parent_span_id == "" && finished.spans[0].trace_id == finished.trace_id
+
+    let unsampled: Transaction = Apm.transaction("GET /health", "http.server", 5, 0.0)
+    assert !unsampled.sampled
+    let no_span: Transaction = unsampled.add_span(done2)
+    assert no_span.spans.len() == 0
+
+    let envelope: str = ErrorTracking.transaction_envelope(finished)
+    assert envelope.contains("\"type\":\"transaction\"")
+    assert envelope.contains("\"description\":\"charge card\"")
+    assert envelope.contains("\"route\":\"checkout.store\"")
+
+    let tracker: MemoryTracker = ErrorTracking.memory(2)
+        .record(ErrorTracking.event("one", "info", "1"))
+        .record(ErrorTracking.event("two", "warning", "2"))
+        .record(ErrorTracking.event("three", "error", "3"))
+        .add_breadcrumb(ErrorTracking.crumb("auth", "login", "info"))
+        .record_transaction(finished)
+    assert tracker.events.len() == 2 && tracker.events[0].message == "two" && tracker.events[1].message == "three"
+    assert tracker.transactions.len() == 1 && tracker.breadcrumbs.len() == 1
+    let attached: ErrorEvent = ErrorTracking.attach_breadcrumbs(ErrorTracking.event("final", "error", "9"), tracker)
+    assert attached.breadcrumbs.len() == 1 && attached.breadcrumbs[0].message == "login"
+
+    provide { HttpTransport.Fake } {
+        HttpTransport.fake([Http.response(200, "{}")])
+        let dsn: SentryDsn = ErrorTracking.parse_dsn("https://pub@host/99") ?? ErrorTracking.parse_dsn("https://p@h/1") ?? SentryDsn { scheme: "https", public_key: "p", host: "h", project_id: "1" }
+        let sent: str = ErrorTracking.capture_transaction(dsn, finished)?
+        assert sent == finished.event_id
+        let reqs: Vec<HttpRequest> = HttpTransport.recorded()
+        assert reqs[0].url == "https://host/api/99/envelope/"
+        assert reqs[0].header_value("Content-Type") == .Some("application/x-sentry-envelope")
+    }
+}

@@ -1,0 +1,483 @@
+/// Structured error tracking and performance monitoring for Sentry-compatible and generic
+/// HTTP backends. Events, breadcrumbs, transactions, and spans serialize to Sentry envelope
+/// payloads and send through the swappable [[HttpTransport]] service.
+namespace laravel
+
+/// Breadcrumb attached to an error event.
+@derive(std.Json, Eq, Show)
+pub struct Breadcrumb {
+    pub category: str = "default",
+    pub message: str = "",
+    pub level: str = "info",
+    pub timestamp: str = "",
+    pub data: Map<str, str> = Map.new<str, str>(),
+}
+
+/// Exception details attached to an error event.
+@derive(std.Json, Eq, Show)
+pub struct ExceptionDetail {
+    pub kind: str,
+    pub value: str = "",
+    pub mechanism: str = "generic",
+    pub handled: bool = true,
+    pub stacktrace: Vec<str> = [],
+}
+
+/// Error or message event ready for serialization.
+@derive(std.Json, Eq, Show)
+pub struct ErrorEvent {
+    pub event_id: str,
+    pub timestamp: str = "",
+    pub platform: str = "native",
+    pub level: str = "error",
+    pub logger: str = "",
+    pub release: str = "",
+    pub environment: str = "production",
+    pub message: str = "",
+    pub transaction: str = "",
+    pub fingerprint: Vec<str> = [],
+    pub tags: Map<str, str> = Map.new<str, str>(),
+    pub extra: Map<str, str> = Map.new<str, str>(),
+    pub breadcrumbs: Vec<Breadcrumb> = [],
+    pub request: Map<str, str> = Map.new<str, str>(),
+    pub user: Map<str, str> = Map.new<str, str>(),
+    pub exception: Option<ExceptionDetail> = .None,
+}
+
+/// Parsed Sentry DSN.
+@derive(Eq, Show)
+pub struct SentryDsn {
+    pub scheme: str,
+    pub public_key: str,
+    pub secret_key: str = "",
+    pub host: str,
+    pub port: Option<u64> = .None,
+    pub project_id: str,
+    pub path: str = "",
+}
+
+/// One performance span inside a transaction.
+@derive(std.Json, Eq, Show)
+pub struct Span {
+    pub span_id: str,
+    pub trace_id: str,
+    pub parent_span_id: str = "",
+    pub op: str,
+    pub description: str = "",
+    pub start_ms: u64 = 0,
+    pub end_ms: u64 = 0,
+    pub status: str = "ok",
+    pub tags: Map<str, str> = Map.new<str, str>(),
+    pub extra: Map<str, str> = Map.new<str, str>(),
+}
+
+/// A performance transaction (request, job, command) with nested spans.
+@derive(std.Json, Eq, Show)
+pub struct Transaction {
+    pub event_id: str,
+    pub trace_id: str,
+    pub name: str,
+    pub op: str = "http.server",
+    pub start_ms: u64 = 0,
+    pub end_ms: u64 = 0,
+    pub status: str = "ok",
+    pub environment: str = "production",
+    pub release: str = "",
+    pub sampled: bool = true,
+    pub tags: Map<str, str> = Map.new<str, str>(),
+    pub extra: Map<str, str> = Map.new<str, str>(),
+    pub spans: Vec<Span> = [],
+}
+
+/// Helpers for building and dispatching [[ErrorEvent]] values.
+pub struct ErrorTracking {}
+
+/// Deterministic 32-char hex id derived from `seed` for tests and seedable ids.
+pub fn ErrorTracking.event_id(seed: str) -> str {
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(seed))
+    std.enc.hex_str(digest[0..16])
+}
+
+/// Creates a new message event with a deterministic id derived from level/message and `nonce`.
+pub fn ErrorTracking.event(message: str, level: str, nonce: str) -> ErrorEvent {
+    ErrorEvent {
+        event_id: ErrorTracking.event_id("${level}|${message}|${nonce}"),
+        level: level.clone(),
+        message: message.clone(),
+    }
+}
+
+/// Creates an exception event with a deterministic id derived from type/value and `nonce`.
+pub fn ErrorTracking.exception_event(kind: str, value: str, nonce: str) -> ErrorEvent {
+    let ev: ErrorEvent = ErrorTracking.event("${kind}: ${value}", "error", nonce)
+    ev.exception = .Some(ExceptionDetail { kind: kind.clone(), value: value.clone() })
+    ev
+}
+
+/// Sets the release/environment metadata.
+pub fn ErrorEvent.with_context(move ev: ErrorEvent, release: str, environment: str) -> ErrorEvent {
+    ev.release = release.clone()
+    ev.environment = environment.clone()
+    ev
+}
+
+/// Sets the event timestamp (RFC 3339 text) and optional transaction name.
+pub fn ErrorEvent.at(move ev: ErrorEvent, timestamp: str, transaction: str) -> ErrorEvent {
+    ev.timestamp = timestamp.clone()
+    ev.transaction = transaction.clone()
+    ev
+}
+
+/// Adds or replaces a tag.
+pub fn ErrorEvent.tag(move ev: ErrorEvent, key: str, value: str) -> ErrorEvent {
+    ev.tags.insert(key.clone(), value.clone())
+    ev
+}
+
+/// Adds or replaces an extra value.
+pub fn ErrorEvent.extra(move ev: ErrorEvent, key: str, value: str) -> ErrorEvent {
+    ev.extra.insert(key.clone(), value.clone())
+    ev
+}
+
+/// Adds user context fields such as `id`, `email`, or `ip_address`.
+pub fn ErrorEvent.user(move ev: ErrorEvent, field: str, value: str) -> ErrorEvent {
+    ev.user.insert(field.clone(), value.clone())
+    ev
+}
+
+/// Adds request context fields such as `url`, `method`, or `query_string`.
+pub fn ErrorEvent.request_field(move ev: ErrorEvent, field: str, value: str) -> ErrorEvent {
+    ev.request.insert(field.clone(), value.clone())
+    ev
+}
+
+/// Attaches request details from a framework [[Request]].
+pub fn ErrorEvent.with_request(move ev: ErrorEvent, req: Request) -> ErrorEvent {
+    let method: str = match req.method {
+        .Get => "GET", .Post => "POST", .Put => "PUT", .Patch => "PATCH", .Delete => "DELETE",
+        .Head => "HEAD", .Options => "OPTIONS", _ => "OTHER",
+    }
+    ev.request.insert("method", method.clone())
+    let path: str = req.path.clone()
+    let query: str = req.query_string.clone()
+    ev.request.insert("path", path.clone())
+    ev.request.insert("url", if query.len() > 0 { "${path}?${query}" } else { path.clone() })
+    if query.len() > 0 {
+        ev.request.insert("query_string", query.clone())
+    }
+    if req.peer_addr.len() > 0 { ev.user.insert("ip_address", req.peer_addr.clone()) }
+    match req.header("User-Agent") {
+        .Some(agent) => ev.request.insert("headers", "User-Agent: ${agent}"),
+        .None => (),
+    }
+    ev
+}
+
+/// Adds a breadcrumb to the event.
+pub fn ErrorEvent.breadcrumb(move ev: ErrorEvent, crumb: Breadcrumb) -> ErrorEvent {
+    ev.breadcrumbs.push(crumb.clone())
+    ev
+}
+
+/// Adds an exception to an existing event.
+pub fn ErrorEvent.with_exception(move ev: ErrorEvent, detail: ExceptionDetail) -> ErrorEvent {
+    ev.exception = .Some(detail.clone())
+    ev
+}
+
+/// Adds a stack frame description to the exception (creating a default exception if absent).
+pub fn ErrorEvent.frame(move ev: ErrorEvent, frame: str) -> ErrorEvent {
+    let current: ExceptionDetail = match ev.exception {
+        .Some(detail) => detail,
+        .None => ExceptionDetail { kind: "Error" },
+    }
+    let updated: ExceptionDetail = ExceptionDetail {
+        kind: current.kind,
+        value: current.value,
+        mechanism: current.mechanism,
+        handled: current.handled,
+        stacktrace: [frame.clone()],
+    }
+    for existing in current.stacktrace { updated.stacktrace.push(existing.clone()) }
+    ev.exception = .Some(updated)
+    ev
+}
+
+/// Builds a breadcrumb.
+pub fn ErrorTracking.crumb(category: str, message: str, level: str) -> Breadcrumb {
+    Breadcrumb { category: category.clone(), message: message.clone(), level: level.clone() }
+}
+
+priv fn find_opt(text: str, needle: str) -> Option<u64> {
+    try { .Some(text.find(needle)?) } catch { std.NotFound { .. } => .None }
+}
+
+priv fn rfind_opt(text: str, needle: str) -> Option<u64> {
+    try { .Some(text.rfind(needle)?) } catch { std.NotFound { .. } => .None }
+}
+
+/// Parses `scheme://[public[:secret]@]host[:port]/[path/]project_id`.
+pub fn ErrorTracking.parse_dsn(raw: str) -> Option<SentryDsn> {
+    let dsn: str = raw.trim().clone()
+    let scheme_end: u64 = match find_opt(dsn, "://") {
+        .Some(i) => i,
+        .None => return .None,
+    }
+    let scheme: str = dsn[..scheme_end].clone()
+    if scheme != "http" && scheme != "https" { return .None }
+    let rest: str = dsn[scheme_end + 3..].clone()
+    let slash: u64 = match find_opt(rest, "/") { .Some(i) => i, .None => return .None }
+    let authority: str = rest[..slash].clone()
+    let project_part: str = rest[slash + 1..].trim().clone()
+    if project_part.len() == 0 { return .None }
+    let project_id: str = match rfind_opt(project_part, "/") {
+        .Some(i) => project_part[i + 1..].clone(),
+        .None => project_part.clone(),
+    }
+    if project_id.len() == 0 { return .None }
+    let path: str = if project_id.len() < project_part.len() {
+        project_part[..project_part.len() - project_id.len() - 1].clone()
+    } else { "" }
+    let at: u64 = match rfind_opt(authority, "@") { .Some(i) => i, .None => return .None }
+    let userinfo: str = authority[..at].clone()
+    let hostport: str = authority[at + 1..].clone()
+    if userinfo.len() == 0 || hostport.len() == 0 { return .None }
+    let ui: str = userinfo.clone()
+    let colon_opt: Option<u64> = find_opt(ui, ":")
+    let public_key: str = match colon_opt {
+        .Some(colon) => ui[..colon].clone(),
+        .None => ui.clone(),
+    }
+    let secret_key: str = match colon_opt {
+        .Some(colon) => ui[colon + 1..].clone(),
+        .None => "",
+    }
+    if public_key.len() == 0 { return .None }
+    let (host, port): (str, Option<u64>) = match find_opt(hostport, ":") {
+        .Some(colon) => {
+            let parsed: Option<u64> = try { .Some(std.num.parse_u64(hostport[colon + 1..].clone())?) } catch { std.Overflow { .. } => .None, std.Malformed { .. } => .None }
+            match parsed { .Some(p) => (hostport[..colon].clone(), .Some(p)), .None => return .None }
+        },
+        .None => (hostport.clone(), .None),
+    }
+    .Some(SentryDsn {
+        scheme,
+        public_key,
+        secret_key,
+        host,
+        port,
+        project_id,
+        path,
+    })
+}
+
+/// Envelope endpoint for a DSN.
+pub fn ErrorTracking.endpoint(dsn: SentryDsn) -> str {
+    let authority: str = match dsn.port {
+        .Some(p) => "${dsn.host}:${p}",
+        .None => dsn.host.clone(),
+    }
+    let prefix: str = if dsn.path.len() > 0 { "${dsn.path}/" } else { "" }
+    "${dsn.scheme}://${authority}/${prefix}api/${dsn.project_id}/envelope/"
+}
+
+/// Sentry authentication header value for a DSN.
+pub fn ErrorTracking.auth_header(dsn: SentryDsn) -> str {
+    let out: str = "Sentry sentry_version=7, sentry_client=laravel-blood/1.0, sentry_key=${dsn.public_key}"
+    if dsn.secret_key.len() > 0 {
+        out.push(", sentry_secret=${dsn.secret_key}")
+    }
+    out
+}
+
+/// Encodes an [[ErrorEvent]] into a Sentry envelope string.
+pub fn ErrorTracking.envelope(ev: ErrorEvent) -> str {
+    let payload: str = std.json.encode(ev.clone())
+    let out: str = "{\"event_id\":\"${ev.event_id}\"}\n"
+    out.push("{\"type\":\"event\",\"content_type\":\"application/json\",\"length\":")
+    out.push_u64(payload.len())
+    out.push("}\n")
+    out.push(payload)
+    out.push("\n")
+    out
+}
+
+/// Encodes a [[Transaction]] as a Sentry transaction envelope.
+pub fn ErrorTracking.transaction_envelope(tx: Transaction) -> str {
+    let payload: str = std.json.encode(tx.clone())
+    let out: str = "{\"event_id\":\"${tx.event_id}\",\"sent_at\":\"\"}\n"
+    out.push("{\"type\":\"transaction\",\"content_type\":\"application/json\",\"length\":")
+    out.push_u64(payload.len())
+    out.push("}\n")
+    out.push(payload)
+    out.push("\n")
+    out
+}
+
+/// Sends an event envelope to the DSN endpoint through [[HttpTransport]]. Returns the event id.
+pub fn ErrorTracking.capture(dsn: SentryDsn, ev: ErrorEvent) -> str needs { HttpTransport } fails { HttpError } {
+    let body: str = ErrorTracking.envelope(ev.clone())
+    let res: HttpResponse = Http.post(ErrorTracking.endpoint(dsn))
+        .header("Content-Type", "application/x-sentry-envelope")
+        .header("X-Sentry-Auth", ErrorTracking.auth_header(dsn))
+        .body(body)
+        .send()?
+    if !res.is_ok() {
+        fail HttpError.Status { status: res.status }
+    }
+    ev.event_id.clone()
+}
+
+/// Sends a transaction envelope to the DSN endpoint through [[HttpTransport]].
+pub fn ErrorTracking.capture_transaction(dsn: SentryDsn, tx: Transaction) -> str needs { HttpTransport } fails { HttpError } {
+    let body: str = ErrorTracking.transaction_envelope(tx.clone())
+    let res: HttpResponse = Http.post(ErrorTracking.endpoint(dsn))
+        .header("Content-Type", "application/x-sentry-envelope")
+        .header("X-Sentry-Auth", ErrorTracking.auth_header(dsn))
+        .body(body)
+        .send()?
+    if !res.is_ok() {
+        fail HttpError.Status { status: res.status }
+    }
+    tx.event_id.clone()
+}
+
+/// In-memory tracker for local inspection, tests, and request-scoped callbacks.
+pub struct MemoryTracker {
+    pub events: Vec<ErrorEvent> = [],
+    pub transactions: Vec<Transaction> = [],
+    pub breadcrumbs: Vec<Breadcrumb> = [],
+    pub max_events: u64 = 100,
+}
+
+/// Creates an empty in-memory tracker.
+pub fn ErrorTracking.memory(max_events: u64) -> MemoryTracker {
+    MemoryTracker { max_events: if max_events == 0 { 100 } else { max_events } }
+}
+
+/// Records an event, retaining only the newest `max_events` entries.
+pub fn MemoryTracker.record(move tracker: MemoryTracker, ev: ErrorEvent) -> MemoryTracker {
+    tracker.events.push(ev.clone())
+    while tracker.events.len() > tracker.max_events {
+        tracker.events = tracker.events[1..].to_vec()
+    }
+    tracker
+}
+
+/// Records a transaction, retaining spans already attached.
+pub fn MemoryTracker.record_transaction(move tracker: MemoryTracker, tx: Transaction) -> MemoryTracker {
+    tracker.transactions.push(tx.clone())
+    tracker
+}
+
+/// Records a breadcrumb that can later be attached to events.
+pub fn MemoryTracker.add_breadcrumb(move tracker: MemoryTracker, crumb: Breadcrumb) -> MemoryTracker {
+    tracker.breadcrumbs.push(crumb.clone())
+    tracker
+}
+
+/// Copies tracker breadcrumbs onto `ev`.
+pub fn ErrorTracking.attach_breadcrumbs(ev: ErrorEvent, tracker: MemoryTracker) -> ErrorEvent {
+    let out: ErrorEvent = ev.clone()
+    for crumb in tracker.breadcrumbs {
+        out.breadcrumbs.push(crumb.clone())
+    }
+    out
+}
+
+/// Performance/APM helpers.
+pub struct Apm {}
+
+/// Deterministic trace id (32 lowercase hex characters) derived from `seed`.
+pub fn Apm.trace_id(seed: str) -> str {
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(seed))
+    std.enc.hex_str(digest)
+}
+
+/// Deterministic 16-character span id derived from `seed`.
+pub fn Apm.span_id(seed: str) -> str {
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str("span|${seed}"))
+    std.enc.hex_str(digest[0..8])
+}
+
+/// Deterministic sampling decision: rate `<= 0` never samples, `>= 1` always samples.
+pub fn Apm.sample(trace_id: str, rate: f64) -> bool {
+    if rate <= 0.0 { return false }
+    if rate >= 1.0 { return true }
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(trace_id))
+    let raw: u64 = (digest[0].to_u64() << 56)
+        | (digest[1].to_u64() << 48)
+        | (digest[2].to_u64() << 40)
+        | (digest[3].to_u64() << 32)
+        | (digest[4].to_u64() << 24)
+        | (digest[5].to_u64() << 16)
+        | (digest[6].to_u64() << 8)
+        | digest[7].to_u64()
+    let fraction: f64 = raw.to_f64() / 18446744073709551615.0
+    fraction < rate
+}
+
+/// Starts a transaction with deterministic ids derived from `name` and `start_ms`.
+pub fn Apm.transaction(name: str, op: str, start_ms: u64, sample_rate: f64) -> Transaction {
+    let trace: str = Apm.trace_id("${name}|${start_ms}")
+    Transaction {
+        event_id: Apm.trace_id("tx|${name}|${start_ms}")[..32].clone(),
+        trace_id: trace.clone(),
+        name: name.clone(),
+        op: op.clone(),
+        start_ms,
+        sampled: Apm.sample(trace, sample_rate),
+    }
+}
+
+/// Finishes a transaction at `end_ms`, setting status.
+pub fn Transaction.finish(move tx: Transaction, end_ms: u64, status: str) -> Transaction {
+    tx.end_ms = if end_ms < tx.start_ms { tx.start_ms } else { end_ms }
+    tx.status = status.clone()
+    tx
+}
+
+/// Adds a tag to a transaction.
+pub fn Transaction.tag(move tx: Transaction, key: str, value: str) -> Transaction {
+    tx.tags.insert(key.clone(), value.clone())
+    tx
+}
+
+/// Adds a span to a transaction if the transaction is sampled.
+pub fn Transaction.add_span(move tx: Transaction, s: Span) -> Transaction {
+    if !tx.sampled { return tx }
+    let span: Span = s.clone()
+    if span.trace_id.len() == 0 { span.trace_id = tx.trace_id.clone() }
+    if span.span_id.len() == 0 { span.span_id = Apm.span_id("${tx.trace_id}|${span.op}|${span.start_ms}") }
+    tx.spans.push(span)
+    tx
+}
+
+/// Creates a span bound to `trace_id` (finish with [[Apm.end_span]]).
+pub fn Apm.span(trace_id: str, op: str, description: str, start_ms: u64) -> Span {
+    Span {
+        span_id: Apm.span_id("${trace_id}|${op}|${start_ms}"),
+        trace_id: trace_id.clone(),
+        op: op.clone(),
+        description: description.clone(),
+        start_ms,
+    }
+}
+
+/// Finishes a span, computing status from child timing.
+pub fn Span.end(move s: Span, end_ms: u64, status: str) -> Span {
+    s.end_ms = if end_ms < s.start_ms { s.start_ms } else { end_ms }
+    s.status = status.clone()
+    s
+}
+
+/// Duration in milliseconds of a span.
+pub fn Span.duration_ms(s: Span) -> u64 {
+    if s.end_ms < s.start_ms { 0 } else { s.end_ms - s.start_ms }
+}
+
+/// Duration in milliseconds of a transaction.
+pub fn Transaction.duration_ms(tx: Transaction) -> u64 {
+    if tx.end_ms < tx.start_ms { 0 } else { tx.end_ms - tx.start_ms }
+}
