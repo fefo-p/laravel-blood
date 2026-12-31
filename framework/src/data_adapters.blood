@@ -1,0 +1,528 @@
+/// Document database and message-broker adapters: in-memory document store, AWS DynamoDB HTTP
+/// client signed with existing SigV4 helpers, in-memory message broker with ack/retry/dead-letter
+/// semantics, and an HTTP webhook broker layer over [[HttpTransport]].
+namespace laravel
+
+/// A document with a string key and string fields.
+@derive(std.Json, Eq, Show)
+pub struct Document {
+    pub id: str,
+    pub data: Map<str, str> = Map.new<str, str>(),
+}
+
+/// Creates a document with key `id`.
+pub fn Document.new(id: str) -> Document {
+    Document { id: id.clone() }
+}
+
+/// Sets/replaces a document field.
+pub fn Document.with(move d: Document, field: str, value: str) -> Document {
+    d.data.insert(field.clone(), value.clone())
+    d
+}
+
+/// Reads a document field.
+pub fn Document.field(d: Document, field: str) -> Option<str> {
+    d.data.lookup_str(field)
+}
+
+/// One page of document results.
+@derive(Eq, Show)
+pub struct DocumentPage {
+    pub items: Vec<Document> = [],
+    pub next_cursor: str = "",
+}
+
+/// In-memory document store.
+@derive(Eq, Show)
+pub struct DocumentStore {
+    pub name: str,
+    pub documents: Vec<Document> = [],
+}
+
+/// Document store builders and in-memory operations.
+pub struct DocDb {}
+
+/// Creates an in-memory document store.
+pub fn DocDb.memory(name: str) -> DocumentStore {
+    DocumentStore { name: name.clone() }
+}
+
+/// Upserts a document by id.
+pub fn DocumentStore.put(move store: DocumentStore, doc: Document) -> DocumentStore {
+    let replaced: bool = false
+    for i in 0..store.documents.len() {
+        if store.documents[i].id == doc.id {
+            store.documents[i] = doc.clone()
+            replaced = true
+            break
+        }
+    }
+    if !replaced { store.documents.push(doc.clone()) }
+    store
+}
+
+/// Gets a document by id.
+pub fn DocumentStore.get(store: DocumentStore, id: str) -> Option<Document> {
+    for doc in store.documents {
+        if doc.id == id { return .Some(doc.clone()) }
+    }
+    .None
+}
+
+/// Deletes a document by id.
+pub fn DocumentStore.delete(move store: DocumentStore, id: str) -> DocumentStore {
+    let kept: Vec<Document> = []
+    for doc in store.documents {
+        if doc.id != id { kept.push(doc.clone()) }
+    }
+    store.documents = kept
+    store
+}
+
+/// Number of stored documents.
+pub fn DocumentStore.len(store: DocumentStore) -> u64 {
+    store.documents.len()
+}
+
+/// Queries documents by field equality with cursor pagination.
+pub fn DocumentStore.query(store: DocumentStore, field: str, value: str, limit: u64, cursor: str) -> DocumentPage {
+    let matched: Vec<Document> = []
+    for doc in store.documents {
+        let actual: str = if field == "id" { doc.id.clone() } else { doc.data.lookup_str(field.clone()) ?? "" }
+        if actual == value { matched.push(doc.clone()) }
+    }
+    let start: u64 = parse_cursor(cursor)
+    page_slice(matched, start, limit)
+}
+
+/// Scans all documents with cursor pagination.
+pub fn DocumentStore.scan(store: DocumentStore, limit: u64, cursor: str) -> DocumentPage {
+    page_slice(store.documents.clone(), parse_cursor(cursor), limit)
+}
+
+priv fn parse_cursor(cursor: str) -> u64 {
+    if cursor.trim().len() == 0 { return 0 }
+    try { std.num.parse_u64(cursor.trim().clone())? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+}
+
+priv fn page_slice(items: Vec<Document>, start: u64, limit: u64) -> DocumentPage {
+    let total: u64 = items.len()
+    let begin: u64 = if start < total { start } else { total }
+    let take: u64 = if limit == 0 { total - begin } else if limit > total - begin { total - begin } else { limit }
+    let out: Vec<Document> = items[begin..begin + take].to_vec()
+    let next: str = if begin + take < total { "${begin + take}" } else { "".clone() }
+    DocumentPage { items: out, next_cursor: next }
+}
+
+/// AWS DynamoDB adapter configuration.
+@derive(Eq, Show)
+pub struct DynamoConfig {
+    pub aws_region: str,
+    pub table: str,
+    pub endpoint: str,
+    pub key_field: str = "id",
+    pub credentials: AwsCredentials,
+}
+
+/// AWS DynamoDB HTTP/SigV4 adapter.
+pub struct Dynamo {}
+
+/// Creates DynamoDB config using the standard regional endpoint.
+pub fn Dynamo.config(aws_region: str, table: str, credentials: AwsCredentials) -> DynamoConfig {
+    DynamoConfig {
+        aws_region: aws_region.clone(),
+        table: table.clone(),
+        endpoint: "https://dynamodb.${aws_region.clone()}.amazonaws.com".clone(),
+        key_field: "id".clone(),
+        credentials: credentials.clone(),
+    }
+}
+
+/// Overrides the DynamoDB endpoint (for local DynamoDB/LocalStack).
+pub fn DynamoConfig.endpoint(move c: DynamoConfig, endpoint: str) -> DynamoConfig {
+    c.endpoint = endpoint.clone()
+    c
+}
+
+/// Overrides the partition/key field name.
+pub fn DynamoConfig.key_field(move c: DynamoConfig, field: str) -> DynamoConfig {
+    c.key_field = field.clone()
+    c
+}
+
+/// Gets one document by key.
+pub fn Dynamo.get(cfg: DynamoConfig, id: str, now_epoch_secs: i64) -> Option<Document> needs { HttpTransport } fails { HttpError } {
+    let body: str = "{\"TableName\":${std.json.encode(cfg.table.clone())},\"Key\":{${std.json.encode(cfg.key_field.clone())}:{\"S\":${std.json.encode(id.clone())}}},\"ConsistentRead\":true}"
+    let raw: str = dynamo_call(cfg.clone(), "DynamoDB_20120810.GetItem", body, now_epoch_secs)?
+    try { parse_dynamo_item(raw.clone(), cfg.key_field.clone())? } catch { std.json.Bad { .. } => .None }
+}
+
+/// Puts/replaces a document.
+pub fn Dynamo.put(cfg: DynamoConfig, doc: Document, now_epoch_secs: i64) -> () needs { HttpTransport } fails { HttpError } {
+    let item: str = dynamo_item_json(doc.clone(), cfg.key_field.clone())
+    let body: str = "{\"TableName\":${std.json.encode(cfg.table.clone())},\"Item\":${item}}"
+    let _raw: str = dynamo_call(cfg.clone(), "DynamoDB_20120810.PutItem", body, now_epoch_secs)?
+}
+
+/// Deletes a document by key.
+pub fn Dynamo.delete(cfg: DynamoConfig, id: str, now_epoch_secs: i64) -> () needs { HttpTransport } fails { HttpError } {
+    let body: str = "{\"TableName\":${std.json.encode(cfg.table.clone())},\"Key\":{${std.json.encode(cfg.key_field.clone())}:{\"S\":${std.json.encode(id.clone())}}}}"
+    let _raw: str = dynamo_call(cfg.clone(), "DynamoDB_20120810.DeleteItem", body, now_epoch_secs)?
+}
+
+/// Queries items matching a partition/key equality condition with cursor pagination.
+pub fn Dynamo.query(cfg: DynamoConfig, key_value: str, limit: u64, cursor: str, now_epoch_secs: i64) -> DocumentPage needs { HttpTransport } fails { HttpError } {
+    let body: str = "{\"TableName\":${std.json.encode(cfg.table.clone())},\"KeyConditionExpression\":\"#k = :v\",\"ExpressionAttributeNames\":{\"#k\":${std.json.encode(cfg.key_field.clone())}},\"ExpressionAttributeValues\":{\":v\":{\"S\":${std.json.encode(key_value.clone())}}}"
+    let out: str = append_limit_cursor(body, limit, cursor)
+    let raw: str = dynamo_call(cfg.clone(), "DynamoDB_20120810.Query", out, now_epoch_secs)?
+    parse_dynamo_page(raw, cfg.key_field.clone())
+}
+
+/// Scans a table with cursor pagination.
+pub fn Dynamo.scan(cfg: DynamoConfig, limit: u64, cursor: str, now_epoch_secs: i64) -> DocumentPage needs { HttpTransport } fails { HttpError } {
+    let body: str = "{\"TableName\":${std.json.encode(cfg.table.clone())}"
+    let out: str = append_limit_cursor(body, limit, cursor)
+    let raw: str = dynamo_call(cfg.clone(), "DynamoDB_20120810.Scan", out, now_epoch_secs)?
+    parse_dynamo_page(raw, cfg.key_field.clone())
+}
+
+priv fn append_limit_cursor(prefix: str, limit: u64, cursor: str) -> str {
+    let out: str = prefix.clone()
+    if limit > 0 { out.push(",\"Limit\":${limit}") }
+    if cursor.trim().len() > 0 { out.push(",\"ExclusiveStartKey\":${cursor.clone()}") }
+    out.push("}")
+    out
+}
+
+priv fn dynamo_call(cfg: DynamoConfig, target: str, body: str, now_epoch_secs: i64) -> str needs { HttpTransport } fails { HttpError } {
+    let payload: Vec<u8> = std.bytes.of_str(body.clone())
+    let signed: AwsSigned = aws_sign_v4(
+        "POST",
+        cfg.endpoint.clone(),
+        "dynamodb",
+        cfg.aws_region.clone(),
+        payload,
+        [("content-type".clone(), "application/x-amz-json-1.0".clone()), ("x-amz-target".clone(), target.clone())],
+        cfg.credentials.clone(),
+        now_epoch_secs,
+    )
+    let req: HttpRequest = Http.post(cfg.endpoint.clone())
+        .header("Content-Type", "application/x-amz-json-1.0")
+        .header("X-Amz-Target", target.clone())
+        .body(body.clone())
+    let mut_req: HttpRequest = req
+    for pair in signed.headers { mut_req = mut_req.header(pair.0.clone(), pair.1.clone()) }
+    let res: HttpResponse = mut_req.send()?
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+    res.body
+}
+
+priv fn dynamo_item_json(doc: Document, key_field: str) -> str {
+    let out: str = "{"
+    out.push("${std.json.encode(key_field.clone())}:{\"S\":${std.json.encode(doc.id.clone())}}")
+    for key in doc.data.keys_view() {
+        let k: str = key.clone()
+        if k == key_field { continue }
+        out.push(",")
+        out.push("${std.json.encode(k)}:{\"S\":${std.json.encode(doc.data.get(key.clone()) ?? "")}}")
+    }
+    out.push("}")
+    out
+}
+
+priv fn parse_dynamo_item(raw: str, key_field: str) -> Option<Document> fails { std.json.Bad } {
+    let cur: std.json.Cursor = std.json.Cursor.new(std.bytes.of_str(raw.clone()))
+    let item_opt: Option<std.json.Cursor> = cur.get_field("Item")?
+    match item_opt {
+        .Some(item) => {
+            let data: Map<str, str> = Map.new<str, str>()
+            let obj: std.json.Cursor = item
+            let more: bool = true
+            while more {
+                match obj.next_field()? {
+                    .Some(field) => {
+                        let key: str = std.text.from_utf8(field.key_raw.to_vec()) ?? ""
+                        let value: str = dynamo_attr_text(field.value)?
+                        data.insert(key.clone(), value)
+                    },
+                    .None => more = false,
+                }
+            }
+            let id: str = data.lookup_str(key_field.clone()) ?? ""
+            data.remove(key_field.clone())
+            .Some(Document { id, data })
+        },
+        .None => .None,
+    }
+}
+
+priv fn dynamo_attr_text(attr: std.json.Cursor) -> str fails { std.json.Bad } {
+    let more: bool = true
+    let cur: std.json.Cursor = attr
+    while more {
+        match cur.next_field()? {
+            .Some(field) => {
+                let kind: str = std.text.from_utf8(field.key_raw.to_vec()) ?? ""
+                if kind == "S" { return field.value.as_str()? }
+                if kind == "N" { return field.value.as_str()? }
+                if kind == "BOOL" { return if field.value.as_bool()? { "true".clone() } else { "false".clone() } }
+                if kind == "NULL" { return "".clone() }
+                return std.text.from_utf8(field.value.raw()?.to_vec()) ?? ""
+            },
+            .None => more = false,
+        }
+    }
+    "".clone()
+}
+
+priv fn parse_dynamo_page(raw: str, key_field: str) -> DocumentPage {
+    try { parse_dynamo_page_inner(raw.clone(), key_field.clone())? } catch { std.json.Bad { .. } => DocumentPage {} }
+}
+
+priv fn parse_dynamo_page_inner(raw: str, key_field: str) -> DocumentPage fails { std.json.Bad } {
+    let items: Vec<Document> = []
+    let arr_opt: Option<std.json.Cursor> = std.json.Cursor.new(std.bytes.of_str(raw.clone())).get_field("Items")?
+    match arr_opt {
+        .Some(arr) => {
+            let more: bool = true
+            let cur: std.json.Cursor = arr
+            while more {
+                match cur.next_elem()? {
+                    .Some(item) => {
+                        let doc_opt: Option<Document> = parse_dynamo_item("{\"Item\":${std.text.from_utf8(item.raw()?.to_vec()) ?? "{}"}}", key_field.clone())?
+                        match doc_opt { .Some(d) => items.push(d), .None => () }
+                    },
+                    .None => more = false,
+                }
+            }
+        },
+        .None => (),
+    }
+    let cursor: str = ""
+    let lek_opt: Option<std.json.Cursor> = std.json.Cursor.new(std.bytes.of_str(raw.clone())).get_field("LastEvaluatedKey")?
+    match lek_opt {
+        .Some(lek) => {
+            if lek.kind()? is .Object {
+                cursor = std.text.from_utf8(lek.raw()?.to_vec()) ?? ""
+            }
+        },
+        .None => (),
+    }
+    DocumentPage { items, next_cursor: cursor }
+}
+
+/// A message in the broker abstraction.
+@derive(std.Json, Eq, Show)
+pub struct BrokerMessage {
+    pub id: str = "",
+    pub topic: str,
+    pub payload: str,
+    pub headers: Map<str, str> = Map.new<str, str>(),
+    pub attempt: u64 = 0,
+    pub dead_letter: bool = false,
+    pub metadata: Map<str, str> = Map.new<str, str>(),
+}
+
+/// In-memory broker with subscriptions, inflight delivery, ack/nack, retries, and dead letters.
+@derive(Eq, Show)
+pub struct MemoryBroker {
+    pub name: str,
+    pub pending: Vec<BrokerMessage> = [],
+    pub inflight: Vec<BrokerMessage> = [],
+    pub acked: Vec<str> = [],
+    pub dead_letters: Vec<BrokerMessage> = [],
+    pub subscriptions: Map<str, Vec<str>> = Map.new<str, Vec<str>>(),
+    pub max_attempts: u64 = 3,
+}
+
+/// Message broker builders and in-memory/webhook operations.
+pub struct Broker {}
+
+/// Creates an empty in-memory broker.
+pub fn Broker.memory(name: str) -> MemoryBroker {
+    MemoryBroker { name: name.clone() }
+}
+
+/// Sets max delivery attempts before requeued messages go to the dead-letter queue.
+pub fn MemoryBroker.max_attempts(move b: MemoryBroker, attempts: u64) -> MemoryBroker {
+    b.max_attempts = if attempts == 0 { 1 } else { attempts }
+    b
+}
+
+/// Builds a broker message.
+pub fn Broker.message(topic: str, payload: str) -> BrokerMessage {
+    BrokerMessage { topic: topic.clone(), payload: payload.clone() }
+}
+
+/// Adds a header to a message.
+pub fn BrokerMessage.header(move m: BrokerMessage, name: str, value: str) -> BrokerMessage {
+    m.headers.insert(name.clone(), value.clone())
+    m
+}
+
+/// Adds metadata to a message.
+pub fn BrokerMessage.meta(move m: BrokerMessage, name: str, value: str) -> BrokerMessage {
+    m.metadata.insert(name.clone(), value.clone())
+    m
+}
+
+/// Publishes a message (assigning a deterministic id when empty).
+pub fn MemoryBroker.publish(move b: MemoryBroker, message: BrokerMessage) -> MemoryBroker {
+    let msg: BrokerMessage = message.clone()
+    if msg.id.len() == 0 {
+        let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str("${msg.topic}|${msg.payload}|${b.pending.len()}"))
+        msg.id = "msg-${std.enc.hex_str(digest[0..8])}"
+    }
+    b.pending.push(msg.clone())
+    b
+}
+
+/// Publishes many messages.
+pub fn MemoryBroker.publish_many(move b: MemoryBroker, messages: Vec<BrokerMessage>) -> MemoryBroker {
+    for m in messages { b = b.publish(m.clone()) }
+    b
+}
+
+/// Subscribes `consumer` to `topic` (`"*"` matches all topics).
+pub fn MemoryBroker.subscribe(move b: MemoryBroker, topic: str, consumer: str) -> MemoryBroker {
+    let existing: Vec<str> = b.subscriptions.lookup_str(topic.clone()) ?? []
+    let mut_exists: bool = false
+    for c in existing { if c == consumer { mut_exists = true } }
+    if !mut_exists {
+        let next: Vec<str> = existing.clone()
+        next.push(consumer.clone())
+        b.subscriptions.insert(topic.clone(), next)
+    }
+    b
+}
+
+/// Delivers up to `limit` pending messages to `consumer`, moving them inflight and incrementing
+/// attempt counts. With no subscriptions defined, every consumer receives all messages.
+pub fn MemoryBroker.deliver(move b: MemoryBroker, consumer: str, limit: u64) -> (MemoryBroker, Vec<BrokerMessage>) {
+    let delivered: Vec<BrokerMessage> = []
+    let remaining: Vec<BrokerMessage> = []
+    let cap: u64 = if limit == 0 { b.pending.len() } else { limit }
+    for msg in b.pending {
+        if delivered.len() < cap && broker_allows(b.clone(), msg.clone(), consumer.clone()) {
+            let mut_next: BrokerMessage = msg.clone()
+            mut_next.attempt = msg.attempt + 1
+            b.inflight.push(mut_next.clone())
+            delivered.push(mut_next)
+        } else {
+            remaining.push(msg.clone())
+        }
+    }
+    b.pending = remaining
+    (b, delivered)
+}
+
+priv fn broker_allows(b: MemoryBroker, msg: BrokerMessage, consumer: str) -> bool {
+    if consumer.len() == 0 || b.subscriptions.len() == 0 { return true }
+    for topic in b.subscriptions.keys_view() {
+        let subscribers: Vec<str> = b.subscriptions.get(topic.clone()) ?? []
+        let topic_match: bool = topic == "*" || topic == msg.topic
+        if !topic_match { continue }
+        for c in subscribers {
+            if c == consumer { return true }
+        }
+    }
+    false
+}
+
+/// Acknowledges an inflight message.
+pub fn MemoryBroker.ack(move b: MemoryBroker, id: str) -> MemoryBroker {
+    let kept: Vec<BrokerMessage> = []
+    for msg in b.inflight {
+        if msg.id == id {
+            b.acked.push(msg.id.clone())
+        } else {
+            kept.push(msg.clone())
+        }
+    }
+    b.inflight = kept
+    b
+}
+
+/// Negatively acknowledges an inflight message: requeues when `requeue` is true and attempts
+/// remain, otherwise moves it to the dead-letter queue.
+pub fn MemoryBroker.nack(move b: MemoryBroker, id: str, requeue: bool) -> MemoryBroker {
+    let kept: Vec<BrokerMessage> = []
+    for msg in b.inflight {
+        if msg.id == id {
+            if requeue && msg.attempt < b.max_attempts {
+                b.pending.push(msg.clone())
+            } else {
+                let dead: BrokerMessage = msg.clone()
+                dead.dead_letter = true
+                dead.metadata.insert("dead_letter_reason".clone(), if requeue { "max_attempts".clone() } else { "rejected".clone() })
+                b.dead_letters.push(dead)
+            }
+        } else {
+            kept.push(msg.clone())
+        }
+    }
+    b.inflight = kept
+    b
+}
+
+/// Moves an inflight message directly to the dead-letter queue with a reason.
+pub fn MemoryBroker.dead_letter(move b: MemoryBroker, id: str, reason: str) -> MemoryBroker {
+    let kept: Vec<BrokerMessage> = []
+    for msg in b.inflight {
+        if msg.id == id {
+            let dead: BrokerMessage = msg.clone()
+            dead.dead_letter = true
+            dead.metadata.insert("dead_letter_reason".clone(), reason.clone())
+            b.dead_letters.push(dead)
+        } else {
+            kept.push(msg.clone())
+        }
+    }
+    b.inflight = kept
+    b
+}
+
+/// Delivery response shape for HTTP webhook brokers.
+@derive(std.Json, Eq, Show)
+pub struct BrokerDelivery {
+    pub messages: Vec<BrokerMessage> = [],
+}
+
+priv fn webhook_base(url: str) -> str {
+    let u: str = url.trim().clone()
+    if u.ends_with("/") { u[..u.len() - 1].clone() } else { u }
+}
+
+priv fn webhook_post(url: str, api_key: str, body: str) -> str needs { HttpTransport } fails { HttpError } {
+    let mut_req: HttpRequest = Http.post(url.clone()).header("Content-Type", "application/json").body(body.clone())
+    if api_key.len() > 0 { mut_req = mut_req.bearer(api_key.clone()) }
+    let res: HttpResponse = mut_req.send()?
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+    res.body
+}
+
+/// Publishes a message to an external HTTP webhook broker.
+pub fn Broker.http_publish(base_url: str, api_key: str, message: BrokerMessage) -> str needs { HttpTransport } fails { HttpError } {
+    webhook_post("${webhook_base(base_url.clone())}/messages", api_key, std.json.encode(message))?
+}
+
+/// Pulls pending messages from an HTTP webhook broker.
+pub fn Broker.http_deliver(base_url: str, api_key: str, consumer: str, limit: u64) -> Vec<BrokerMessage> needs { HttpTransport } fails { HttpError, std.json.Bad } {
+    let body: str = "{\"consumer\":${std.json.encode(consumer.clone())},\"limit\":${limit}}"
+    let raw: str = webhook_post("${webhook_base(base_url.clone())}/deliver", api_key, body)?
+    let delivery: BrokerDelivery = std.json.decode<BrokerDelivery>(raw)?
+    delivery.messages
+}
+
+/// Acknowledges a message through an HTTP webhook broker.
+pub fn Broker.http_ack(base_url: str, api_key: str, id: str) -> () needs { HttpTransport } fails { HttpError } {
+    let body: str = "{\"id\":${std.json.encode(id.clone())}}"
+    let _raw: str = webhook_post("${webhook_base(base_url.clone())}/ack", api_key, body)?
+}
+
+/// Negatively acknowledges a message through an HTTP webhook broker.
+pub fn Broker.http_nack(base_url: str, api_key: str, id: str, requeue: bool) -> () needs { HttpTransport } fails { HttpError } {
+    let body: str = "{\"id\":${std.json.encode(id.clone())},\"requeue\":${requeue}}"
+    let _raw: str = webhook_post("${webhook_base(base_url.clone())}/nack", api_key, body)?
+}

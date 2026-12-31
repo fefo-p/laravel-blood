@@ -1,0 +1,201 @@
+namespace laravel
+
+test "in-memory document store supports put, get, delete, query, and scan pagination" {
+    let store: DocumentStore = DocDb.memory("users")
+        .put(Document.new("1").with("name", "Ada").with("team", "core"))
+        .put(Document.new("2").with("name", "Grace").with("team", "core"))
+        .put(Document.new("3").with("name", "Linus").with("team", "platform"))
+    assert store.name == "users" && DocumentStore.len(store) == 3
+    let ada: Document = DocumentStore.get(store.clone(), "1") ?? Document.new("")
+    assert ada.id == "1" && Document.field(ada.clone(), "name") == .Some("Ada")
+    assert Document.field(ada, "missing") is .None
+    assert DocumentStore.get(store.clone(), "9") is .None
+
+    let core: DocumentPage = store.query("team", "core", 10, "")
+    assert core.items.len() == 2 && core.next_cursor == ""
+    let first_core: DocumentPage = store.query("team", "core", 1, "")
+    assert first_core.items.len() == 1 && first_core.next_cursor == "1"
+    let second_core: DocumentPage = store.query("team", "core", 1, first_core.next_cursor.clone())
+    assert second_core.items.len() == 1 && second_core.next_cursor == "" && second_core.items[0].id != first_core.items[0].id
+    assert store.query("id", "2", 5, "").items.len() == 1 && store.query("id", "2", 5, "").items[0].id == "2"
+    assert store.query("team", "missing", 5, "").items.len() == 0
+
+    let scan1: DocumentPage = store.scan(2, "")
+    assert scan1.items.len() == 2 && scan1.next_cursor == "2"
+    let scan2: DocumentPage = store.scan(2, scan1.next_cursor.clone())
+    assert scan2.items.len() == 1 && scan2.next_cursor == ""
+    assert store.scan(0, "").items.len() == 3
+    assert store.scan(5, "bad-cursor").next_cursor == ""
+
+    let updated: DocumentStore = store.clone().put(Document.new("2").with("name", "Grace Hopper"))
+    assert DocumentStore.len(updated) == 3 && Document.field(DocumentStore.get(updated.clone(), "2") ?? Document.new(""), "name") == .Some("Grace Hopper")
+    let removed: DocumentStore = updated.delete("1")
+    assert DocumentStore.len(removed) == 2 && DocumentStore.get(removed, "1") is .None
+    assert Document.new("x").with("a", "b").data.lookup_str("a") == .Some("b")
+}
+
+test "DynamoDB adapter signs requests with SigV4 and parses items, pages, and errors" {
+    provide { HttpTransport.Fake } {
+        HttpTransport.fake([
+            Http.response(200, "{\"Item\":{\"id\":{\"S\":\"1\"},\"name\":{\"S\":\"Ada\"},\"age\":{\"N\":\"36\"},\"active\":{\"BOOL\":true},\"note\":{\"NULL\":true}}}"),
+            Http.response(200, "{}"),
+            Http.response(200, "{}"),
+            Http.response(200, "{}"),
+            Http.response(200, "{\"Items\":[{\"id\":{\"S\":\"1\"},\"name\":{\"S\":\"Ada\"}},{\"id\":{\"S\":\"2\"},\"name\":{\"S\":\"Grace\"}}],\"LastEvaluatedKey\":{\"id\":{\"S\":\"2\"}}}"),
+            Http.response(200, "{\"Items\":[{\"id\":{\"S\":\"3\"},\"name\":{\"S\":\"Linus\"}}]}"),
+            Http.response(500, "boom"),
+        ])
+        let creds: AwsCredentials = AwsCredentials.new("AKID", "SECRET").with_session_token("TOKEN")
+        let cfg: DynamoConfig = Dynamo.config("us-east-1", "Orders", creds).endpoint("http://localhost:8000").key_field("id")
+        assert Dynamo.config("eu-west-1", "T", AwsCredentials.new("A", "S")).endpoint == "https://dynamodb.eu-west-1.amazonaws.com"
+        assert cfg.table == "Orders" && cfg.aws_region == "us-east-1" && cfg.key_field == "id"
+
+        let found: Option<Document> = Dynamo.get(cfg.clone(), "1", 1_700_000_000)?
+        let doc: Document = found ?? Document.new("")
+        assert doc.id == "1" && Document.field(doc.clone(), "name") == .Some("Ada")
+        assert Document.field(doc.clone(), "age") == .Some("36")
+        assert Document.field(doc.clone(), "active") == .Some("true")
+        assert Document.field(doc, "note") == .Some("") && !doc.data.contains("id")
+        assert Dynamo.get(cfg.clone(), "missing", 1_700_000_000)? is .None
+
+        Dynamo.put(cfg.clone(), Document.new("1").with("name", "Ada"), 1_700_000_000)?
+        Dynamo.delete(cfg.clone(), "1", 1_700_000_000)?
+
+        let queried: DocumentPage = Dynamo.query(cfg.clone(), "tenant-1", 10, "", 1_700_000_000)?
+        assert queried.items.len() == 2 && queried.items[0].id == "1" && queried.items[1].id == "2"
+        assert queried.next_cursor.len() > 0 && queried.next_cursor.contains("\"id\"")
+        let scanned: DocumentPage = Dynamo.scan(cfg.clone(), 5, queried.next_cursor.clone(), 1_700_000_000)?
+        assert scanned.items.len() == 1 && scanned.items[0].id == "3" && scanned.next_cursor == ""
+
+        let failed: Result<DocumentPage, HttpError> = try { .Ok(Dynamo.scan(cfg.clone(), 1, "", 1_700_000_000)?) } catch {
+            HttpError.Status { status } => .Err(HttpError.Status { status }),
+            _ => .Err(HttpError.Status { status: 0 }),
+        }
+        assert failed is .Err(HttpError.Status { status: 500 })
+
+        let reqs: Vec<HttpRequest> = HttpTransport.recorded()
+        assert reqs.len() == 7
+        assert reqs[0].method is .Post && reqs[0].url == "http://localhost:8000"
+        assert reqs[0].header_value("Content-Type") == .Some("application/x-amz-json-1.0")
+        assert reqs[0].header_value("X-Amz-Target") == .Some("DynamoDB_20120810.GetItem")
+        let auth: str = reqs[0].header_value("Authorization") ?? ""
+        assert auth.starts_with("AWS4-HMAC-SHA256 Credential=AKID/")
+        assert reqs[0].header_value("X-Amz-Date") is .Some(_)
+        assert reqs[0].header_value("X-Amz-Security-Token") == .Some("TOKEN")
+        assert (reqs[0].body ?? "").contains("\"TableName\":\"Orders\"")
+        assert (reqs[0].body ?? "").contains("\"Key\":{\"id\":{\"S\":\"1\"}}")
+        assert reqs[1].header_value("X-Amz-Target") == .Some("DynamoDB_20120810.GetItem")
+        assert reqs[2].header_value("X-Amz-Target") == .Some("DynamoDB_20120810.PutItem")
+        assert (reqs[2].body ?? "").contains("\"Item\":{")
+        assert (reqs[2].body ?? "").contains("\"id\":{\"S\":\"1\"}")
+        assert (reqs[2].body ?? "").contains("\"name\":{\"S\":\"Ada\"}")
+        assert reqs[3].header_value("X-Amz-Target") == .Some("DynamoDB_20120810.DeleteItem")
+        assert reqs[4].header_value("X-Amz-Target") == .Some("DynamoDB_20120810.Query")
+        let qbody: str = reqs[4].body ?? ""
+        assert qbody.contains("\"KeyConditionExpression\":\"#k = :v\"")
+        assert qbody.contains("\"ExpressionAttributeNames\":{\"#k\":\"id\"}")
+        assert qbody.contains("\"ExpressionAttributeValues\":{\":v\":{\"S\":\"tenant-1\"}}")
+        assert qbody.contains("\"Limit\":10")
+        assert reqs[5].header_value("X-Amz-Target") == .Some("DynamoDB_20120810.Scan")
+        let sbody: str = reqs[5].body ?? ""
+        assert sbody.contains("\"ExclusiveStartKey\":{\"id\":{\"S\":\"2\"}}")
+        assert sbody.contains("\"Limit\":5")
+
+        let missing_fields: DynamoConfig = cfg.clone().key_field("pk")
+        HttpTransport.fake([Http.response(200, "{\"Item\":{\"pk\":{\"S\":\"9\"},\"title\":{\"S\":\"Nine\"}}}")])
+        let custom: Document = Dynamo.get(missing_fields, "9", 1_700_000_000)? ?? Document.new("")
+        assert custom.id == "9" && Document.field(custom, "title") == .Some("Nine")
+    }
+}
+
+test "in-memory broker supports subscriptions, ack/nack retries, and dead letters" {
+    let msg1: BrokerMessage = Broker.message("orders", "created").header("request-id", "r1").meta("source", "http")
+    let msg2: BrokerMessage = Broker.message("emails", "welcome")
+    let msg3: BrokerMessage = Broker.message("misc", "ignored")
+    let b: MemoryBroker = Broker.memory("events")
+        .max_attempts(2)
+        .subscribe("orders", "worker")
+        .subscribe("orders", "other")
+        .subscribe("emails", "mailer")
+        .publish(msg1.clone())
+        .publish_many([msg2.clone(), msg3.clone()])
+    assert b.pending.len() == 3 && b.max_attempts == 2
+    assert b.pending[0].id.starts_with("msg-") && (b.pending[0].headers.get("request-id") ?? "") == "r1"
+    assert (b.pending[0].metadata.get("source") ?? "") == "http"
+
+    let (b1, delivered): (MemoryBroker, Vec<BrokerMessage>) = b.clone().deliver("worker", 10)
+    assert delivered.len() == 1 && delivered[0].topic == "orders" && delivered[0].attempt == 1
+    assert b1.pending.len() == 2 && b1.inflight.len() == 1
+    let (b2, mail): (MemoryBroker, Vec<BrokerMessage>) = b1.clone().deliver("mailer", 10)
+    assert mail.len() == 1 && mail[0].topic == "emails" && b2.pending.len() == 1
+    let (b3, none): (MemoryBroker, Vec<BrokerMessage>) = b2.clone().deliver("nobody", 10)
+    assert none.len() == 0 && b3.pending.len() == 1
+    let (b4, all): (MemoryBroker, Vec<BrokerMessage>) = b3.clone().deliver("", 10)
+    assert all.len() == 1 && all[0].topic == "misc" && b4.pending.len() == 0
+    let acked: MemoryBroker = b4.clone().ack(all[0].id.clone()).ack("unknown")
+    assert acked.inflight.len() == 2 && acked.acked.len() == 1 && acked.acked[0] == all[0].id
+
+    let retry_msg: BrokerMessage = Broker.message("orders", "retry").header("x", "y")
+    let (r1, d1): (MemoryBroker, Vec<BrokerMessage>) = Broker.memory("retry").max_attempts(2).publish(retry_msg.clone()).deliver("", 1)
+    assert d1.len() == 1 && d1[0].attempt == 1
+    let r2: MemoryBroker = r1.nack(d1[0].id.clone(), true)
+    assert r2.pending.len() == 1 && r2.inflight.len() == 0 && r2.dead_letters.len() == 0
+    let (r3, d2): (MemoryBroker, Vec<BrokerMessage>) = r2.deliver("", 1)
+    assert d2.len() == 1 && d2[0].attempt == 2
+    let r4: MemoryBroker = r3.nack(d2[0].id.clone(), true)
+    assert r4.pending.len() == 0 && r4.inflight.len() == 0 && r4.dead_letters.len() == 1
+    let dead: BrokerMessage = r4.dead_letters[0].clone()
+    assert dead.dead_letter && (dead.metadata.get("dead_letter_reason") ?? "") == "max_attempts"
+    assert (dead.headers.get("x") ?? "") == "y"
+
+    let (s1, sd): (MemoryBroker, Vec<BrokerMessage>) = Broker.memory("reject").publish(Broker.message("t", "p")).deliver("", 1)
+    let rejected: MemoryBroker = s1.nack(sd[0].id.clone(), false)
+    assert rejected.dead_letters.len() == 1 && (rejected.dead_letters[0].metadata.get("dead_letter_reason") ?? "") == "rejected"
+    let (x1, xd): (MemoryBroker, Vec<BrokerMessage>) = Broker.memory("manual").publish(Broker.message("t", "p")).deliver("", 1)
+    let dead2: MemoryBroker = x1.dead_letter(xd[0].id.clone(), "poison")
+    assert dead2.dead_letters.len() == 1 && (dead2.dead_letters[0].metadata.get("dead_letter_reason") ?? "") == "poison"
+    assert dead2.inflight.len() == 0
+
+    let wildcard: MemoryBroker = Broker.memory("wild").subscribe("*", "audit").publish(Broker.message("anything", "x"))
+    let (_, wz): (MemoryBroker, Vec<BrokerMessage>) = wildcard.deliver("audit", 1)
+    assert wz.len() == 1 && wz[0].topic == "anything"
+}
+
+test "HTTP webhook broker publishes, delivers, acknowledges, and rejects messages" {
+    provide { HttpTransport.Fake } {
+        HttpTransport.fake([
+            Http.response(200, "{\"task\":\"ok\"}"),
+            Http.response(200, "{\"messages\":[{\"id\":\"m1\",\"topic\":\"orders\",\"payload\":\"hi\",\"headers\":{\"x\":\"1\"},\"attempt\":1,\"dead_letter\":false,\"metadata\":{\"k\":\"v\"}}]}"),
+            Http.response(200, "{}"),
+            Http.response(200, "{}"),
+        ])
+        let msg: BrokerMessage = Broker.message("orders", "hi").header("x", "1").meta("k", "v")
+        let published: str = Broker.http_publish("http://broker.test/", "secret", msg.clone())?
+        assert published.contains("\"task\":\"ok\"")
+        let delivered: Vec<BrokerMessage> = Broker.http_deliver("http://broker.test/", "secret", "worker", 5)?
+        assert delivered.len() == 1 && delivered[0].id == "m1" && delivered[0].topic == "orders"
+        assert (delivered[0].headers.get("x") ?? "") == "1" && (delivered[0].metadata.get("k") ?? "") == "v"
+        Broker.http_ack("http://broker.test/", "secret", "m1")?
+        Broker.http_nack("http://broker.test/", "secret", "m1", false)?
+
+        let reqs: Vec<HttpRequest> = HttpTransport.recorded()
+        assert reqs.len() == 4
+        assert reqs[0].method is .Post && reqs[0].url == "http://broker.test/messages"
+        assert reqs[0].bearer == .Some("secret")
+        assert (reqs[0].body ?? "").contains("\"topic\":\"orders\"")
+        assert reqs[0].header_value("Content-Type") == .Some("application/json")
+        assert reqs[1].url == "http://broker.test/deliver"
+        assert (reqs[1].body ?? "") == "{\"consumer\":\"worker\",\"limit\":5}"
+        assert reqs[2].url == "http://broker.test/ack" && (reqs[2].body ?? "") == "{\"id\":\"m1\"}"
+        assert reqs[3].url == "http://broker.test/nack" && (reqs[3].body ?? "").contains("\"requeue\":false")
+
+        HttpTransport.fake([Http.response(200, "bad-json")])
+        let bad: Result<Vec<BrokerMessage>, HttpError> = try {
+            .Ok(Broker.http_deliver("http://broker.test", "", "w", 1)?)
+        } catch {
+            HttpError.Status { status } => .Err(HttpError.Status { status }),
+            _ => .Err(HttpError.Status { status: 0 }),
+        }
+        assert bad is .Err(_)
+    }
+}
