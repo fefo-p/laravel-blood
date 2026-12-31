@@ -31,6 +31,12 @@
     "laravel.DebugPanel",
     "laravel.MetricSummary",
     "laravel.Notifications",
-    "laravel.RouteBinding"
+    "laravel.RouteBinding",
+    "laravel.OAuth",
+    "laravel.Oidc",
+    "laravel.Base32",
+    "laravel.Totp",
+    "laravel.RecoveryCodes",
+    "laravel.WebAuthn"
   ]
 }

@@ -1,0 +1,471 @@
+/// Two-factor authentication and WebAuthn/passkey primitives: RFC 6238 TOTP, recovery codes,
+/// WebAuthn registration/authentication options, and client/authenticator data parsing.
+/// Cryptographic signature verification of WebAuthn assertions remains the caller's audited
+/// verifier's responsibility; this module validates the challenge/origin/rpIdHash/flags binding.
+namespace laravel
+
+/// Hash algorithm for TOTP (RFC 6238).
+@derive(Copy, Eq, Show)
+pub enum TotpAlgorithm {
+    Sha1,
+    Sha256,
+    Sha512,
+}
+
+/// TOTP settings.
+@derive(Eq, Show)
+pub struct TotpConfig {
+    pub digits: u32 = 6,
+    pub period_secs: u64 = 30,
+    pub algorithm: TotpAlgorithm = .Sha1,
+    pub skew_steps: u64 = 1,
+    pub issuer: str = "",
+    pub account: str = "",
+}
+
+/// Creates a standard 6-digit/30-second SHA-1 TOTP configuration.
+pub fn TotpConfig.new(issuer: str, account: str) -> TotpConfig {
+    TotpConfig { issuer: issuer.clone(), account: account.clone() }
+}
+
+/// Selects SHA-256 for TOTP.
+pub fn TotpConfig.with_sha256(move c: TotpConfig) -> TotpConfig {
+    c.algorithm = .Sha256
+    c
+}
+
+/// Selects SHA-512 for TOTP.
+pub fn TotpConfig.with_sha512(move c: TotpConfig) -> TotpConfig {
+    c.algorithm = .Sha512
+    c
+}
+
+/// Sets the digit count (clamped later to 6..=8) and period in seconds.
+pub fn TotpConfig.with_digits_period(move c: TotpConfig, digits: u32, period_secs: u64) -> TotpConfig {
+    c.digits = digits
+    c.period_secs = if period_secs == 0 { 30 } else { period_secs }
+    c
+}
+
+/// Sets the allowed +/- time-step skew for verification.
+pub fn TotpConfig.with_skew(move c: TotpConfig, steps: u64) -> TotpConfig {
+    c.skew_steps = steps
+    c
+}
+
+/// RFC 4648 base32 helper layer for TOTP secrets.
+pub struct Base32 {}
+
+/// Uppercases and strips spaces/hyphens/padding from a base32 secret.
+pub fn Base32.normalize(secret: str) -> str {
+    let out: str = ""
+    for i in 0..secret.len() {
+        let ch: u8 = secret.byte(i)
+        if ch == ' ' || ch == '-' || ch == '=' || ch == '\t' || ch == '\n' || ch == '\r' { continue }
+        if ch >= 'a' && ch <= 'z' {
+            out.push(std.text.from_utf8([ch - 32]) ?? "")
+        } else {
+            out.push(std.text.from_utf8([ch]) ?? "")
+        }
+    }
+    out
+}
+
+/// Encodes raw bytes as unpadded standard base32.
+pub fn Base32.encode(data: [u8]) -> str {
+    std.enc.base32_str(data, .StandardNoPad)
+}
+
+/// Decodes a base32 secret (case-insensitive, separators/padding ignored). Returns an empty
+/// vector for malformed input.
+pub fn Base32.decode(secret: str) -> Vec<u8> {
+    let norm: str = Base32.normalize(secret)
+    if norm.len() == 0 { return Vec.new<u8>() }
+    let decoded: Option<Vec<u8>> = try {
+        .Some(std.enc.base32_decode_vec(std.bytes.of_str(norm), .StandardNoPad)?)
+    } catch { std.Malformed { .. } => .None }
+    decoded ?? Vec.new<u8>()
+}
+
+/// RFC 6238 TOTP implementation.
+pub struct Totp {}
+
+/// Generates a base32 TOTP secret from caller-provided entropy.
+pub fn Totp.secret(entropy: [u8]) -> str {
+    if entropy.len() == 0 { return "" }
+    Base32.encode(entropy)
+}
+
+/// Generates a 6-digit (or configured) HOTP value for `counter`.
+pub fn Totp.hotp(secret: str, counter: u64, cfg: TotpConfig) -> str {
+    let key: Vec<u8> = Base32.decode(secret)
+    if key.len() == 0 { return "" }
+    let msg: std.bytes.Bytes = std.bytes.Bytes.new()
+    msg.push_u64_be(counter)
+    let digest: Vec<u8> = match cfg.algorithm {
+        .Sha1 => {
+            let mac: [u8; 20] = std.crypto.hmac_sha1(key.view_of(), msg.view_of())
+            mac.to_vec()
+        },
+        .Sha256 => {
+            let mac: [u8; 32] = std.crypto.hmac_sha256(key.view_of(), msg.view_of())
+            mac.to_vec()
+        },
+        .Sha512 => {
+            let mac: [u8; 64] = std.crypto.hmac_sha512(key.view_of(), msg.view_of())
+            mac.to_vec()
+        },
+    }
+    let offset: u64 = digest[digest.len() - 1].to_u64() & 0x0f
+    let binary: u32 = ((digest[offset].to_u32() & 0x7f) << 24)
+        | (digest[offset + 1].to_u32() << 16)
+        | (digest[offset + 2].to_u32() << 8)
+        | digest[offset + 3].to_u32()
+    let digits: u32 = if cfg.digits < 6 { 6 } else if cfg.digits > 8 { 8 } else { cfg.digits }
+    let modulus: u32 = match digits {
+        6 => 1_000_000,
+        7 => 10_000_000,
+        _ => 100_000_000,
+    }
+    let value: u32 = binary % modulus
+    let text: str = ""
+    text.push_u64(value.to_u64())
+    while text.len() < digits.to_u64() {
+        text = "0$text"
+    }
+    text
+}
+
+/// Current TOTP value at `epoch_secs`.
+pub fn Totp.code_at(secret: str, epoch_secs: i64, cfg: TotpConfig) -> str {
+    let period: u64 = if cfg.period_secs == 0 { 30 } else { cfg.period_secs }
+    let secs: u64 = if epoch_secs < 0 { 0 } else { epoch_secs.to_u64() }
+    Totp.hotp(secret, secs / period, cfg)
+}
+
+/// Verifies `code` at `epoch_secs`, accepting up to `cfg.skew_steps` adjacent periods.
+pub fn Totp.verify(secret: str, code: str, epoch_secs: i64, cfg: TotpConfig) -> bool {
+    let candidate: str = code.trim().clone()
+    if candidate.len() == 0 { return false }
+    let period: u64 = if cfg.period_secs == 0 { 30 } else { cfg.period_secs }
+    let secs: u64 = if epoch_secs < 0 { 0 } else { epoch_secs.to_u64() }
+    let step: u64 = secs / period
+    let skew: u64 = cfg.skew_steps
+    let low: u64 = if step > skew { step - skew } else { 0 }
+    let high: u64 = step + skew
+    let matched: bool = false
+    let c: u64 = low
+    while c <= high {
+        let expected: str = Totp.hotp(secret, c, cfg)
+        if expected.len() > 0 && constant_time_eq(candidate, expected) {
+            matched = true
+            break
+        }
+        c += 1
+    }
+    matched
+}
+
+/// Builds an `otpauth://totp/...` provisioning URI for QR codes.
+pub fn Totp.provisioning_uri(secret: str, cfg: TotpConfig) -> str {
+    let issuer: str = cfg.issuer.trim().clone()
+    let account: str = cfg.account.trim().clone()
+    let label: str = if issuer.len() > 0 && account.len() > 0 {
+        "${percent_component(issuer)}:${percent_component(account)}"
+    } else {
+        percent_component(if account.len() > 0 { account } else { issuer })
+    }
+    let algorithm: str = match cfg.algorithm {
+        .Sha1 => "SHA1",
+        .Sha256 => "SHA256",
+        .Sha512 => "SHA512",
+    }
+    let period: u64 = if cfg.period_secs == 0 { 30 } else { cfg.period_secs }
+    let digits: u32 = if cfg.digits < 6 { 6 } else if cfg.digits > 8 { 8 } else { cfg.digits }
+    let out: str = "otpauth://totp/$label?secret="
+    out.push(Base32.normalize(secret))
+    out.push("&issuer=")
+    out.push(percent_component(issuer))
+    out.push("&algorithm=$algorithm&digits=")
+    out.push_u64(digits.to_u64())
+    out.push("&period=")
+    out.push_u64(period)
+    out
+}
+
+priv fn percent_component(raw: str) -> str {
+    let out: str = ""
+    std.enc.push_percent(mut out, raw, .Component)
+    out
+}
+
+/// Recovery-code helpers (single-use high-entropy codes hashed at rest).
+pub struct RecoveryCodes {}
+
+/// Normalizes a user-entered recovery code (uppercase, strips spaces and hyphens).
+pub fn RecoveryCodes.normalize(code: str) -> str {
+    let out: str = ""
+    for i in 0..code.len() {
+        let ch: u8 = code.byte(i)
+        if ch == ' ' || ch == '-' || ch == '\t' { continue }
+        if ch >= 'a' && ch <= 'z' {
+            out.push(std.text.from_utf8([ch - 32]) ?? "")
+        } else if (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') {
+            out.push(std.text.from_utf8([ch]) ?? "")
+        }
+    }
+    out
+}
+
+/// Derives `count` deterministic recovery codes from `entropy`; format `XXXX-XXXX-XXXX`.
+pub fn RecoveryCodes.generate(entropy: str, count: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let n: u64 = if count > 100 { 100 } else { count }
+    let i: u64 = 0
+    while i < n {
+        let seed: str = "$entropy|$i"
+        let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(seed))
+        let alphabet: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        let code: str = ""
+        for j in 0..12 {
+            if j == 4 || j == 8 { code.push("-") }
+            let idx: u64 = digest[j].to_u64() % 32
+            code.push(alphabet[idx..idx + 1].clone())
+        }
+        out.push(code)
+        i += 1
+    }
+    out
+}
+
+/// Constant-time hash of a normalized recovery code for storage/verification.
+pub fn RecoveryCodes.hash(code: str) -> str {
+    let norm: str = RecoveryCodes.normalize(code)
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(norm))
+    std.enc.hex_str(digest)
+}
+
+/// Constant-time comparison of a presented recovery code against its stored hash.
+pub fn RecoveryCodes.verify(code: str, stored_hash: str) -> bool {
+    let norm: str = RecoveryCodes.normalize(code)
+    if norm.len() == 0 { return false }
+    constant_time_eq(RecoveryCodes.hash(norm), stored_hash)
+}
+
+/// WebAuthn relying-party configuration.
+@derive(Eq, Show)
+pub struct WebAuthnConfig {
+    pub relying_party_id: str = "localhost",
+    pub relying_party_name: str = "Laravel Bloodline",
+    pub origin: str = "http://localhost",
+    pub timeout_ms: u64 = 60_000,
+}
+
+/// Parsed WebAuthn client data JSON.
+@derive(Eq, Show)
+pub struct WebAuthnClientData {
+    pub r#type: str,
+    pub challenge: str,
+    pub origin: str,
+    pub cross_origin: bool = false,
+}
+
+/// Parsed WebAuthn authenticator data header.
+@derive(Eq, Show)
+pub struct WebAuthnAuthenticatorData {
+    pub rp_id_hash: Vec<u8>,
+    pub flags: u8,
+    pub sign_count: u32,
+    pub aaguid: Option<Vec<u8>> = .None,
+    pub credential_id: Option<Vec<u8>> = .None,
+}
+
+/// Result of verifying the non-signature portions of a WebAuthn response.
+@derive(Eq, Show)
+pub struct WebAuthnVerification {
+    pub ok: bool,
+    pub error: str = "",
+    pub user_present: bool = false,
+    pub user_verified: bool = false,
+    pub sign_count: u32 = 0,
+}
+
+/// WebAuthn/passkey option builders and parsers.
+pub struct WebAuthn {}
+
+/// Deterministic challenge derived from `seed` (base64url, 32 bytes).
+pub fn WebAuthn.challenge(seed: str) -> str {
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(seed))
+    std.enc.base64_str(digest, .UrlNoPad)
+}
+
+/// Builds the JSON `PublicKeyCredentialCreationOptions` for passkey/security-key registration.
+pub fn WebAuthn.registration_options(
+    cfg: WebAuthnConfig,
+    user_id: str,
+    user_name: str,
+    display_name: str,
+    challenge: str,
+    exclude_credential_ids: Vec<str>,
+) -> str {
+    let out: str = "{\"challenge\":"
+    out.push(std.json.encode(challenge))
+    out.push(",\"rp\":{\"id\":")
+    out.push(std.json.encode(cfg.relying_party_id))
+    out.push(",\"name\":")
+    out.push(std.json.encode(cfg.relying_party_name))
+    out.push("},\"user\":{\"id\":")
+    out.push(std.json.encode(std.enc.base64_str(std.bytes.of_str(user_id), .UrlNoPad)))
+    out.push(",\"name\":")
+    out.push(std.json.encode(user_name))
+    out.push(",\"displayName\":")
+    out.push(std.json.encode(display_name))
+    out.push("},\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":-7},{\"type\":\"public-key\",\"alg\":-257}],\"timeout\":")
+    out.push_u64(cfg.timeout_ms)
+    out.push(",\"attestation\":\"none\",\"authenticatorSelection\":{\"residentKey\":\"preferred\",\"userVerification\":\"preferred\"},\"excludeCredentials\":[")
+    for i in 0..exclude_credential_ids.len() {
+        if i > 0 { out.push(",") }
+        out.push("{\"type\":\"public-key\",\"id\":")
+        out.push(std.json.encode(exclude_credential_ids[i]))
+        out.push("}")
+    }
+    out.push("]}")
+    out
+}
+
+/// Builds the JSON `PublicKeyCredentialRequestOptions` for passkey/security-key login.
+pub fn WebAuthn.authentication_options(cfg: WebAuthnConfig, challenge: str, credential_ids: Vec<str>) -> str {
+    let out: str = "{\"challenge\":"
+    out.push(std.json.encode(challenge))
+    out.push(",\"rpId\":")
+    out.push(std.json.encode(cfg.relying_party_id))
+    out.push(",\"timeout\":")
+    out.push_u64(cfg.timeout_ms)
+    out.push(",\"userVerification\":\"preferred\",\"allowCredentials\":[")
+    for i in 0..credential_ids.len() {
+        if i > 0 { out.push(",") }
+        out.push("{\"type\":\"public-key\",\"id\":")
+        out.push(std.json.encode(credential_ids[i]))
+        out.push("}")
+    }
+    out.push("]}")
+    out
+}
+
+/// Decodes a client data JSON blob and extracts `type`, `challenge`, and `origin`.
+pub fn WebAuthn.parse_client_data(raw: [u8]) -> Option<WebAuthnClientData> {
+    let text: Option<str> = try { .Some(std.bytes.to_str(raw)?) } catch { std.Malformed { .. } => .None }
+    let .Some(json) = text else { return .None }
+    .Some(WebAuthn.parse_client_data_json(json))
+}
+
+/// Parses client data from JSON text.
+pub fn WebAuthn.parse_client_data_json(json: str) -> WebAuthnClientData {
+    WebAuthnClientData {
+        r#type: json_string(json, "type") ?? "",
+        challenge: json_string(json, "challenge") ?? "",
+        origin: json_string(json, "origin") ?? "",
+        cross_origin: json.contains("\"crossOrigin\":true") || json.contains("\"crossOrigin\": true"),
+    }
+}
+
+/// Parses authenticator data bytes: rpIdHash, flags, signCount, and optional attested credential
+/// data (AAGUID, credential id, COSE public key bytes).
+pub fn WebAuthn.parse_authenticator_data(raw: [u8]) -> Option<WebAuthnAuthenticatorData> {
+    if raw.len() < 37 { return .None }
+    let rp_hash: Vec<u8> = raw[0..32].to_vec()
+    let flags: u8 = raw[32]
+    let sign_count: u32 = (raw[33].to_u32() << 24) | (raw[34].to_u32() << 16) | (raw[35].to_u32() << 8) | raw[36].to_u32()
+    if (flags & 0x40) != 0 && raw.len() >= 55 {
+        let aaguid: Vec<u8> = raw[37..53].to_vec()
+        let id_len: u64 = (raw[53].to_u64() << 8) | raw[54].to_u64()
+        let id_start: u64 = 55
+        let id_end: u64 = if id_start + id_len <= raw.len() { id_start + id_len } else { raw.len() }
+        return .Some(WebAuthnAuthenticatorData {
+            rp_id_hash: rp_hash,
+            flags,
+            sign_count,
+            aaguid: .Some(aaguid),
+            credential_id: .Some(raw[id_start..id_end].to_vec()),
+        })
+    }
+    .Some(WebAuthnAuthenticatorData { rp_id_hash: rp_hash, flags, sign_count })
+}
+
+/// Verifies that client data and authenticator data bind to the expected challenge/origin/rpId
+/// and carry the required user-presence/user-verification flags.
+pub fn WebAuthn.verify_binding(
+    cfg: WebAuthnConfig,
+    expected_challenge: str,
+    expected_type: str,
+    client_data_json: str,
+    authenticator_data: [u8],
+    require_user_verification: bool,
+) -> WebAuthnVerification {
+    let cd: WebAuthnClientData = WebAuthn.parse_client_data_json(client_data_json)
+    if cd.r#type != expected_type {
+        return WebAuthnVerification { ok: false, error: "client data type mismatch" }
+    }
+    if !constant_time_eq(cd.challenge, expected_challenge) {
+        return WebAuthnVerification { ok: false, error: "challenge mismatch" }
+    }
+    if !origin_allowed(cfg.origin, cd.origin) {
+        return WebAuthnVerification { ok: false, error: "origin mismatch" }
+    }
+    let .Some(auth) = WebAuthn.parse_authenticator_data(authenticator_data) else {
+        return WebAuthnVerification { ok: false, error: "authenticator data too short" }
+    }
+    let expected_hash: [u8; 32] = std.crypto.sha256(std.bytes.of_str(cfg.relying_party_id))
+    if !std.crypto.ct_eq(auth.rp_id_hash.view_of(), expected_hash) {
+        return WebAuthnVerification { ok: false, error: "rpIdHash mismatch", sign_count: auth.sign_count }
+    }
+    let user_present: bool = (auth.flags & 0x01) != 0
+    let user_verified: bool = (auth.flags & 0x04) != 0
+    if !user_present {
+        return WebAuthnVerification { ok: false, error: "user presence required", user_present, user_verified, sign_count: auth.sign_count }
+    }
+    if require_user_verification && !user_verified {
+        return WebAuthnVerification { ok: false, error: "user verification required", user_present, user_verified, sign_count: auth.sign_count }
+    }
+    WebAuthnVerification { ok: true, error: "", user_present, user_verified, sign_count: auth.sign_count }
+}
+
+priv fn origin_allowed(expected: str, actual: str) -> bool {
+    let e: str = expected.trim().clone()
+    let a: str = actual.trim().clone()
+    if e == a { return true }
+    if !e.contains("://") { return false }
+    let scheme_end: u64 = e.find("://") ?? 0
+    let eu: str = std.text.ascii_lower_str(e)
+    let au: str = std.text.ascii_lower_str(a)
+    if eu == au { return true }
+    let ehost: str = eu[scheme_end + 3..].clone()
+    let ahost: str = if au.contains("://") {
+        let p: u64 = au.find("://") ?? 0
+        au[p + 3..].clone()
+    } else {
+        au.clone()
+    }
+    let es: u64 = ehost.find(":") ?? ehost.len()
+    let as: u64 = ahost.find(":") ?? ahost.len()
+    ehost[..es] == ahost[..as] && (ehost[es..] == ahost[as..])
+}
+
+priv fn json_string(json: str, key: str) -> Option<str> {
+    let needle: str = "\"$key\""
+    let start: u64 = json.find(needle) ?? json.len()
+    if start >= json.len() { return .None }
+    let after: u64 = start + needle.len()
+    let rest: str = json[after..].clone()
+    let colon: u64 = rest.find(":") ?? rest.len()
+    if colon >= rest.len() { return .None }
+    let tail: str = rest[colon + 1..].trim().clone()
+    if !tail.starts_with("\"") { return .None }
+    let q: u64 = tail[1..].find("\"") ?? tail.len()
+    if q >= tail.len() {
+        return .None
+    }
+    let candidate: str = tail[1..1 + q].clone()
+    let decoded: Option<str> = try { .Some(std.json.decode<str>("\"$candidate\"")?) } catch { std.json.Bad { .. } => .None }
+    decoded
+}

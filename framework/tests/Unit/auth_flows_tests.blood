@@ -1,0 +1,178 @@
+namespace laravel
+
+test "OAuth PKCE matches RFC 7636 and builds authorization URLs" {
+    let verifier: str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    let pair: PkcePair = OAuth.pkce("seed")
+    assert pair.method == "S256"
+    assert pair.verifier.len() == 43
+    let digest: [u8; 32] = std.crypto.sha256(std.bytes.of_str(verifier))
+    assert OAuth.base64url(digest) == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    let manual: PkcePair = PkcePair { verifier, challenge: OAuth.base64url(digest), method: "S256" }
+    assert manual.challenge == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
+    let provider: OAuthProvider = OAuthProvider.github("client-1", "secret-1", "https://app.test/auth/callback")
+    let state: str = OAuth.random_token("state-seed", 16)
+    assert state.len() == 22
+    let url: str = OAuth.authorization_url(provider, state.clone(), .Some(manual), [("prompt", "consent")])
+    assert url.starts_with("https://github.com/login/oauth/authorize?")
+    assert url.contains("response_type=code")
+    assert url.contains("client_id=client-1")
+    assert url.contains("state=$state")
+    assert url.contains("code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+    assert url.contains("code_challenge_method=S256")
+    assert url.contains("prompt=consent")
+    assert url.contains("scope=read%3Auser+user%3Aemail")
+    assert OAuth.verify_state(state.clone(), state)
+    assert !OAuth.verify_state(state, "wrong")
+    assert !OAuth.verify_state("", "")
+
+    let callback: Request = Request.get("/auth/callback?code=abc&state=s1")
+    let parsed: OAuthCallback = OAuth.callback(callback)
+    assert parsed.code == "abc" && parsed.state == "s1" && parsed.error == ""
+}
+
+test "OAuth token exchange, refresh, userinfo, and OIDC helpers use HttpTransport" {
+    provide { HttpTransport.Fake } {
+        let provider: OAuthProvider = OAuthProvider.google("cid", "csecret", "https://app.test/cb")
+            .with_secret("csecret")
+        let pair: PkcePair = OAuth.pkce("pkce-seed")
+        HttpTransport.fake([
+            Http.response_json<OAuthToken>(200, OAuthToken {
+                access_token: "at-1",
+                token_type: "Bearer",
+                expires_in: 3600,
+                refresh_token: "rt-1",
+                id_token: "aaa.eyJzdWIiOiIxMjMiLCJlbWFpbCI6ImFkYUB0ZXN0In0.ccc",
+                scope: "openid email",
+            }),
+            Http.response_json<OAuthToken>(200, OAuthToken { access_token: "at-2", refresh_token: "rt-2" }),
+            Http.response(200, "{\"sub\":\"user-1\",\"email\":\"ada@test\",\"email_verified\":true,\"name\":\"Ada\",\"preferred_username\":\"ada\",\"picture\":\"https://img/ada\"}"),
+        ])
+        let token: OAuthToken = OAuth.exchange_code(provider, "code-1", .Some(pair.clone()))?
+        assert token.access_token == "at-1" && token.refresh_token == "rt-1"
+        let refreshed: OAuthToken = OAuth.refresh(provider, token.refresh_token.clone())?
+        assert refreshed.access_token == "at-2"
+        let user: OAuthUser = OAuth.fetch_userinfo(provider, token.clone())?
+        assert user.subject == "user-1" && user.email == "ada@test" && user.name == "Ada"
+        assert user.username == "ada" && user.email_verified && user.avatar_url == "https://img/ada"
+        let requests: Vec<HttpRequest> = HttpTransport.recorded()
+        assert requests.len() == 3
+        assert requests[0].method is .Post
+        assert requests[0].url == provider.token_endpoint
+        let body: str = requests[0].body ?? ""
+        assert body.contains("grant_type=authorization_code")
+        assert body.contains("code=code-1")
+        assert body.contains("code_verifier=${pair.verifier}")
+        assert (requests[1].body ?? "").contains("grant_type=refresh_token")
+        assert requests[2].bearer == .Some("at-1")
+
+        assert Oidc.discovery_url("https://accounts.test/") == "https://accounts.test/.well-known/openid-configuration"
+        assert Oidc.discovery_url("https://accounts.test") == "https://accounts.test/.well-known/openid-configuration"
+        let discovery: str = "{\"issuer\":\"https://accounts.test\",\"authorization_endpoint\":\"https://accounts.test/auth\",\"token_endpoint\":\"https://accounts.test/token\",\"userinfo_endpoint\":\"https://accounts.test/me\",\"jwks_uri\":\"https://accounts.test/jwks\"}"
+        let oidc: OAuthProvider = Oidc.provider("https://accounts.test", discovery, "cid", "sec", "https://app/cb")
+        assert oidc.authorization_endpoint == "https://accounts.test/auth"
+        assert oidc.token_endpoint == "https://accounts.test/token"
+        assert oidc.userinfo_endpoint == "https://accounts.test/me"
+        let claims: Option<str> = Oidc.id_token_claims(token.id_token.clone())
+        assert claims == .Some("{\"sub\":\"123\",\"email\":\"ada@test\"}")
+        assert Oidc.id_token_claims("not-a-jwt") is .None
+    }
+}
+
+test "TOTP matches RFC 6238 vectors and verifies skew" {
+    let secret: str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+    let cfg8: TotpConfig = TotpConfig { digits: 8, period_secs: 30, algorithm: .Sha1, skew_steps: 1, issuer: "Acme", account: "ada@test" }
+    assert Totp.code_at(secret, 59, cfg8) == "94287082"
+    assert Totp.code_at(secret, 1_111_111_109, cfg8) == "07081804"
+    assert Totp.code_at(secret, 1_234_567_890, cfg8) == "89005924"
+    assert Totp.verify(secret, "94287082", 59, cfg8)
+    assert Totp.verify(secret, "94287082", 89, cfg8)
+    assert !Totp.verify(secret, "94287082", 149, cfg8)
+    assert !Totp.verify(secret, "00000000", 59, cfg8)
+
+    let cfg6: TotpConfig = TotpConfig.new("Acme", "ada@test")
+    assert Totp.code_at(secret, 59, cfg6) == "287082"
+    assert Totp.code_at("", 59, cfg6) == ""
+    assert Totp.code_at("not base32!!", 59, cfg6) == ""
+    let uri: str = Totp.provisioning_uri(secret, cfg6)
+    assert uri.starts_with("otpauth://totp/Acme:ada%40test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+    assert uri.contains("&issuer=Acme&algorithm=SHA1&digits=6&period=30")
+
+    let sha256: TotpConfig = cfg6.clone().with_sha256()
+    assert Totp.code_at(secret, 59, sha256) != "287082"
+    assert Totp.verify(secret, Totp.code_at(secret, 59, sha256), 59, sha256)
+    let sha512: TotpConfig = cfg6.with_sha512().with_digits_period(8, 60)
+    assert Totp.verify(secret, Totp.code_at(secret, 120, sha512), 120, sha512)
+    assert Base32.decode("gezd gnbv-gy3t qojq gezd gnbv gy3t qojq") == Base32.decode(secret)
+    assert OAuth.base64url(std.crypto.sha256(std.bytes.of_str("x"))).len() == 43
+}
+
+test "recovery codes are deterministic, normalized, and constant-time verifiable" {
+    let codes: Vec<str> = RecoveryCodes.generate("entropy-1", 10)
+    assert codes.len() == 10
+    assert codes[0] == RecoveryCodes.generate("entropy-1", 10)[0]
+    assert codes[0] != codes[1]
+    assert codes[0].len() == 14 && codes[0].byte(4) == '-' && codes[0].byte(9) == '-'
+    let normalized: str = RecoveryCodes.normalize(" abcd-efgh jklm ")
+    assert normalized == "ABCDEFGHJKLM"
+    let hash: str = RecoveryCodes.hash(codes[0])
+    assert hash.len() == 64
+    assert RecoveryCodes.verify(codes[0], hash)
+    assert RecoveryCodes.verify(codes[0].replace("-", ""), hash)
+    assert !RecoveryCodes.verify(codes[1].clone(), RecoveryCodes.hash(codes[0]))
+    assert !RecoveryCodes.verify("", hash)
+}
+
+test "WebAuthn options, authenticator data parsing, and challenge/origin binding" {
+    let cfg: WebAuthnConfig = WebAuthnConfig { relying_party_id: "localhost", relying_party_name: "Test App", origin: "https://app.test" }
+    let challenge: str = WebAuthn.challenge("challenge-seed")
+    assert challenge.len() == 43
+    let reg: str = WebAuthn.registration_options(cfg, "user-1", "ada@test", "Ada Lovelace", challenge, ["cred-1"])
+    assert reg.contains("\"challenge\":\"$challenge\"")
+    assert reg.contains("\"id\":\"localhost\"")
+    assert reg.contains("\"name\":\"ada@test\"")
+    assert reg.contains("\"displayName\":\"Ada Lovelace\"")
+    assert reg.contains("cred-1")
+    let auth: str = WebAuthn.authentication_options(cfg, challenge, ["cred-1"])
+    assert auth.contains("\"challenge\":\"$challenge\"")
+    assert auth.contains("\"rpId\":\"localhost\"")
+
+    let hash: [u8; 32] = std.crypto.sha256(std.bytes.of_str("localhost"))
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw.push_bytes(hash)
+    raw.push_byte(0x05u8)
+    raw.push_u32_be(7u32)
+    let auth_bytes: Vec<u8> = raw.view_of().to_vec()
+    let parsed: Option<WebAuthnAuthenticatorData> = WebAuthn.parse_authenticator_data(auth_bytes.view_of())
+    assert parsed is .Some(_)
+    let data: WebAuthnAuthenticatorData = parsed ?? WebAuthnAuthenticatorData { rp_id_hash: Vec.new<u8>(), flags: 0, sign_count: 0 }
+    assert data.flags == 5 && data.sign_count == 7 && data.credential_id is .None
+    assert WebAuthn.parse_authenticator_data(raw.view_of()[0..10]) is .None
+
+    let client: str = "{\"type\":\"webauthn.get\",\"challenge\":\"$challenge\",\"origin\":\"https://app.test\"}"
+    let ok: WebAuthnVerification = WebAuthn.verify_binding(cfg, challenge, "webauthn.get", client, auth_bytes.view_of(), true)
+    assert ok.ok && ok.user_present && ok.user_verified && ok.sign_count == 7 && ok.error == ""
+    let bad_challenge: WebAuthnVerification = WebAuthn.verify_binding(cfg, "other", "webauthn.get", client, auth_bytes.view_of(), true)
+    assert !bad_challenge.ok && bad_challenge.error == "challenge mismatch"
+    let wrong_origin: str = "{\"type\":\"webauthn.get\",\"challenge\":\"$challenge\",\"origin\":\"https://evil.test\"}"
+    let bad_origin: WebAuthnVerification = WebAuthn.verify_binding(cfg, challenge, "webauthn.get", wrong_origin, auth_bytes.view_of(), true)
+    assert !bad_origin.ok && bad_origin.error == "origin mismatch"
+    let wrong_type: str = "{\"type\":\"webauthn.create\",\"challenge\":\"$challenge\",\"origin\":\"https://app.test\"}"
+    assert !WebAuthn.verify_binding(cfg, challenge, "webauthn.get", wrong_type, auth_bytes.view_of(), true).ok
+    let no_uv_raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    no_uv_raw.push_bytes(hash)
+    no_uv_raw.push_byte(0x01u8)
+    no_uv_raw.push_u32_be(8u32)
+    let no_uv: WebAuthnVerification = WebAuthn.verify_binding(cfg, challenge, "webauthn.get", client, no_uv_raw.view_of(), true)
+    assert !no_uv.ok && no_uv.error == "user verification required"
+    let no_up_raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    no_up_raw.push_bytes(hash)
+    no_up_raw.push_byte(0x00u8)
+    no_up_raw.push_u32_be(0u32)
+    assert WebAuthn.verify_binding(cfg, challenge, "webauthn.get", client, no_up_raw.view_of(), false).error == "user presence required"
+
+    let parsed_client: WebAuthnClientData = WebAuthn.parse_client_data_json("{\"type\":\"webauthn.get\",\"challenge\":\"$challenge\",\"origin\":\"https://app.test\",\"crossOrigin\":true}")
+    assert parsed_client.r#type == "webauthn.get" && parsed_client.challenge == challenge && parsed_client.cross_origin
+    assert WebAuthn.parse_client_data(std.bytes.of_str(client).view_of()) is .Some(_)
+    assert WebAuthn.parse_client_data([0xffu8, 0xfe]) is .None
+}

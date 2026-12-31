@@ -1,0 +1,394 @@
+/// OAuth 2.0 authorization-code + PKCE and OpenID Connect helpers built on the framework's
+/// [HttpTransport] service. Flow state/nonce/PKCE values are caller-supplied or derived from
+/// randomness so callbacks can be verified without hidden global state.
+namespace laravel
+
+/// OAuth/OIDC provider endpoints and client settings.
+@derive(Eq, Show)
+pub struct OAuthProvider {
+    pub name: str = "oauth",
+    pub authorization_endpoint: str,
+    pub token_endpoint: str,
+    pub userinfo_endpoint: str = "",
+    pub client_id: str,
+    pub client_secret: str = "",
+    pub redirect_uri: str,
+    pub scopes: Vec<str> = ["openid", "email", "profile"],
+}
+
+/// Creates an OAuth provider configuration.
+pub fn OAuthProvider.new(
+    name: str,
+    authorization_endpoint: str,
+    token_endpoint: str,
+    client_id: str,
+    redirect_uri: str,
+) -> OAuthProvider {
+    OAuthProvider {
+        name: name.clone(),
+        authorization_endpoint: authorization_endpoint.clone(),
+        token_endpoint: token_endpoint.clone(),
+        userinfo_endpoint: "",
+        client_id: client_id.clone(),
+        client_secret: "",
+        redirect_uri: redirect_uri.clone(),
+        scopes: ["openid", "email", "profile"],
+    }
+}
+
+/// Sets the client secret used for confidential token exchange.
+pub fn OAuthProvider.with_secret(move p: OAuthProvider, secret: str) -> OAuthProvider {
+    p.client_secret = secret.clone()
+    p
+}
+
+/// Sets the userinfo endpoint.
+pub fn OAuthProvider.with_userinfo(move p: OAuthProvider, url: str) -> OAuthProvider {
+    p.userinfo_endpoint = url.clone()
+    p
+}
+
+/// Replaces the requested scopes.
+pub fn OAuthProvider.with_scopes(move p: OAuthProvider, scopes: Vec<str>) -> OAuthProvider {
+    p.scopes = scopes.clone()
+    p
+}
+
+/// GitHub OAuth endpoints.
+pub fn OAuthProvider.github(client_id: str, client_secret: str, redirect_uri: str) -> OAuthProvider {
+    OAuthProvider {
+        name: "github",
+        authorization_endpoint: "https://github.com/login/oauth/authorize",
+        token_endpoint: "https://github.com/login/oauth/access_token",
+        userinfo_endpoint: "https://api.github.com/user",
+        client_id: client_id.clone(),
+        client_secret: client_secret.clone(),
+        redirect_uri: redirect_uri.clone(),
+        scopes: ["read:user", "user:email"],
+    }
+}
+
+/// Google OAuth/OIDC endpoints.
+pub fn OAuthProvider.google(client_id: str, client_secret: str, redirect_uri: str) -> OAuthProvider {
+    OAuthProvider {
+        name: "google",
+        authorization_endpoint: "https://accounts.google.com/o/oauth2/v2/auth",
+        token_endpoint: "https://oauth2.googleapis.com/token",
+        userinfo_endpoint: "https://openidconnect.googleapis.com/v1/userinfo",
+        client_id: client_id.clone(),
+        client_secret: client_secret.clone(),
+        redirect_uri: redirect_uri.clone(),
+        scopes: ["openid", "email", "profile"],
+    }
+}
+
+/// Result of an authorization-code token exchange.
+@derive(std.Json, Eq, Show)
+pub struct OAuthToken {
+    pub access_token: str = "",
+    pub token_type: str = "Bearer",
+    pub expires_in: u64 = 3600,
+    pub refresh_token: str = "",
+    pub id_token: str = "",
+    pub scope: str = "",
+}
+
+/// Normalized user profile returned by a userinfo endpoint.
+@derive(Eq, Show)
+pub struct OAuthUser {
+    pub subject: str,
+    pub email: str = "",
+    pub name: str = "",
+    pub username: str = "",
+    pub avatar_url: str = "",
+    pub email_verified: bool = false,
+}
+
+/// Parsed OAuth callback query parameters.
+@derive(Eq, Show)
+pub struct OAuthCallback {
+    pub code: str = "",
+    pub state: str = "",
+    pub error: str = "",
+    pub error_description: str = "",
+}
+
+/// PKCE verifier/challenge pair (RFC 7636 S256).
+@derive(Eq, Show)
+pub struct PkcePair {
+    pub verifier: str,
+    pub challenge: str,
+    pub method: str = "S256",
+}
+
+/// OAuth flow helpers.
+pub struct OAuth {}
+
+/// Base64url-encodes bytes without padding.
+pub fn OAuth.base64url(data: [u8]) -> str {
+    std.enc.base64_str(data, .UrlNoPad)
+}
+
+/// Derives a deterministic PKCE pair from `seed` (use at least 32 random bytes in production).
+pub fn OAuth.pkce(seed: str) -> PkcePair {
+    let verifier: str = OAuth.base64url(std.hash.blake3(std.bytes.of_str(seed)))
+    let digest: [u8; 32] = std.crypto.sha256(std.bytes.of_str(verifier))
+    PkcePair { verifier, challenge: OAuth.base64url(digest), method: "S256" }
+}
+
+/// Derives a random-flow token (state or nonce) from `seed` as base64url.
+pub fn OAuth.random_token(seed: str, bytes_len: u64) -> str {
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(seed))
+    let n: u64 = if bytes_len == 0 { 16 } else if bytes_len > 32 { 32 } else { bytes_len }
+    OAuth.base64url(digest[..n])
+}
+
+/// Builds the provider authorization URL with `response_type=code`, `state`, and optional PKCE.
+pub fn OAuth.authorization_url(
+    provider: OAuthProvider,
+    state: str,
+    pkce: Option<PkcePair>,
+    extra_params: Vec<(str, str)>,
+) -> str {
+    let out: str = provider.authorization_endpoint.clone()
+    out.push(if out.contains("?") { "&" } else { "?" })
+    let first: bool = true
+    push_query(mut out, mut first, "response_type", "code")
+    push_query(mut out, mut first, "client_id", provider.client_id)
+    push_query(mut out, mut first, "redirect_uri", provider.redirect_uri)
+    if provider.scopes.len() > 0 {
+        push_query(mut out, mut first, "scope", std.text.join(provider.scopes, " "))
+    }
+    if state.len() > 0 {
+        push_query(mut out, mut first, "state", state)
+    }
+    match pkce {
+        .Some(pair) => {
+            push_query(mut out, mut first, "code_challenge", pair.challenge)
+            push_query(mut out, mut first, "code_challenge_method", pair.method)
+        },
+        .None => (),
+    }
+    for (key, value) in extra_params {
+        if key.len() > 0 {
+            push_query(mut out, mut first, key, value)
+        }
+    }
+    out
+}
+
+priv fn push_query(mut out: str, mut first: bool, key: str, value: str) {
+    if first {
+        first = false
+    } else {
+        out.push("&")
+    }
+    std.url.encode_form(mut out, key)
+    out.push("=")
+    std.url.encode_form(mut out, value)
+}
+
+/// Parses `code`, `state`, and OAuth error fields from the callback request query.
+pub fn OAuth.callback(req: Request) -> OAuthCallback {
+    OAuthCallback {
+        code: req.query("code") ?? "",
+        state: req.query("state") ?? "",
+        error: req.query("error") ?? "",
+        error_description: req.query("error_description") ?? "",
+    }
+}
+
+/// Constant-time comparison of the expected and received OAuth state.
+pub fn OAuth.verify_state(expected: str, received: str) -> bool {
+    expected.len() > 0 && constant_time_eq(expected, received)
+}
+
+/// Exchanges an authorization code for tokens through `HttpTransport`.
+pub fn OAuth.exchange_code(
+    provider: OAuthProvider,
+    code: str,
+    pkce: Option<PkcePair>,
+) -> OAuthToken needs { HttpTransport } fails { HttpError, std.json.Bad } {
+    let form: str = ""
+    let first: bool = true
+    push_query(mut form, mut first, "grant_type", "authorization_code")
+    push_query(mut form, mut first, "code", code)
+    push_query(mut form, mut first, "client_id", provider.client_id)
+    push_query(mut form, mut first, "redirect_uri", provider.redirect_uri)
+    if provider.client_secret.len() > 0 {
+        push_query(mut form, mut first, "client_secret", provider.client_secret)
+    }
+    match pkce {
+        .Some(pair) => push_query(mut form, mut first, "code_verifier", pair.verifier),
+        .None => (),
+    }
+    let res: HttpResponse = Http.post(provider.token_endpoint)
+        .header("Accept", "application/json")
+        .form(form)
+        .send()?
+    if !res.is_ok() {
+        fail HttpError.Status { status: res.status }
+    }
+    res.json<OAuthToken>()?
+}
+
+/// Refreshes an access token using a refresh token.
+pub fn OAuth.refresh(
+    provider: OAuthProvider,
+    refresh_token: str,
+) -> OAuthToken needs { HttpTransport } fails { HttpError, std.json.Bad } {
+    let form: str = ""
+    let first: bool = true
+    push_query(mut form, mut first, "grant_type", "refresh_token")
+    push_query(mut form, mut first, "refresh_token", refresh_token)
+    push_query(mut form, mut first, "client_id", provider.client_id)
+    if provider.client_secret.len() > 0 {
+        push_query(mut form, mut first, "client_secret", provider.client_secret)
+    }
+    let res: HttpResponse = Http.post(provider.token_endpoint)
+        .header("Accept", "application/json")
+        .form(form)
+        .send()?
+    if !res.is_ok() {
+        fail HttpError.Status { status: res.status }
+    }
+    res.json<OAuthToken>()?
+}
+
+/// Fetches the provider userinfo endpoint and normalizes common OIDC/GitHub fields.
+pub fn OAuth.fetch_userinfo(provider: OAuthProvider, token: OAuthToken) -> OAuthUser needs { HttpTransport } fails { HttpError } {
+    if provider.userinfo_endpoint.len() == 0 {
+        fail HttpError.BadHeader { message: "userinfo endpoint not configured" }
+    }
+    let res: HttpResponse = Http.get(provider.userinfo_endpoint)
+        .header("Accept", "application/json")
+        .bearer(token.access_token)
+        .send()?
+    if !res.is_ok() {
+        fail HttpError.Status { status: res.status }
+    }
+    OAuth.parse_userinfo(res.body)
+}
+
+/// Parses common OIDC/GitHub userinfo JSON into an [[OAuthUser]] (never fails; missing fields
+/// become empty strings/false).
+pub fn OAuth.parse_userinfo(body: str) -> OAuthUser {
+    let subject: str = json_text_field(body, "sub") ?? json_text_field(body, "id") ?? ""
+    let name: str = json_text_field(body, "name") ?? ""
+    let username: str = json_text_field(body, "login") ?? json_text_field(body, "preferred_username") ?? ""
+    let email: str = json_text_field(body, "email") ?? ""
+    let avatar_url: str = json_text_field(body, "picture") ?? json_text_field(body, "avatar_url") ?? ""
+    let verified: bool = body.contains("\"email_verified\":true") || body.contains("\"email_verified\": true")
+    OAuthUser { subject, email, name, username, avatar_url, email_verified: verified }
+}
+
+/// Best-effort top-level string/number field extraction used for provider-specific userinfo JSON.
+priv fn json_text_field(body: str, key: str) -> Option<str> {
+    let needle: str = "\"$key\""
+    let start: u64 = body.find(needle) ?? body.len()
+    if start >= body.len() { return .None }
+    let after: u64 = start + needle.len()
+    let colon: u64 = try { body[after..].find(":")? } catch { std.NotFound { .. } => return .None }
+    let pos: u64 = after + colon + 1
+    while pos < body.len() && is_ws(body.byte(pos)) { pos += 1 }
+    if pos >= body.len() { return .None }
+    let b: u8 = body.byte(pos)
+    if b == '"' {
+        pos += 1
+        let out: str = ""
+        while pos < body.len() {
+            let ch: u8 = body.byte(pos)
+            if ch == '\\' && pos + 1 < body.len() {
+                pos += 1
+                let esc: u8 = body.byte(pos)
+                if esc == 'n' { out.push("\n") } else if esc == 'r' { out.push("\r") } else if esc == 't' { out.push("\t") } else if esc == '"' || esc == '\\' || esc == '/' { out.push(std.text.from_utf8([esc]) ?? "") }
+                pos += 1
+                continue
+            }
+            if ch == '"' { return .Some(out) }
+            out.push(std.text.from_utf8([ch]) ?? "")
+            pos += 1
+        }
+        return .Some(out)
+    }
+    let out: str = ""
+    while pos < body.len() {
+        let ch: u8 = body.byte(pos)
+        if ch == ',' || ch == '}' || is_ws(ch) { break }
+        out.push(std.text.from_utf8([ch]) ?? "")
+        pos += 1
+    }
+    if out.len() > 0 { .Some(out) } else { .None }
+}
+
+priv fn is_ws(b: u8) -> bool {
+    b == ' ' || b == '\n' || b == '\r' || b == '\t'
+}
+
+/// OpenID Connect discovery document subset.
+@derive(std.Json, Eq, Show)
+pub struct OidcConfiguration {
+    pub issuer: str = "",
+    pub authorization_endpoint: str = "",
+    pub token_endpoint: str = "",
+    pub userinfo_endpoint: str = "",
+    pub jwks_uri: str = "",
+}
+
+/// OpenID Connect helpers.
+pub struct Oidc {}
+
+/// Builds a discovery URL from an issuer, tolerating a trailing slash.
+pub fn Oidc.discovery_url(issuer: str) -> str {
+    let base: str = issuer.trim().clone()
+    if base.ends_with("/") {
+        return "${base}.well-known/openid-configuration"
+    }
+    "$base/.well-known/openid-configuration"
+}
+
+/// Fetches `/.well-known/openid-configuration` and returns the endpoint metadata.
+pub fn Oidc.discover(issuer: str) -> str needs { HttpTransport } fails { HttpError } {
+    let res: HttpResponse = Http.get(Oidc.discovery_url(issuer))
+        .header("Accept", "application/json")
+        .send()?
+    if !res.is_ok() {
+        fail HttpError.Status { status: res.status }
+    }
+    res.body
+}
+
+/// Builds an [[OAuthProvider]] from discovery JSON, client credentials, and redirect URI.
+pub fn Oidc.provider(
+    issuer: str,
+    discovery_json: str,
+    client_id: str,
+    client_secret: str,
+    redirect_uri: str,
+) -> OAuthProvider {
+    let authorization: str = json_text_field(discovery_json, "authorization_endpoint") ?? ""
+    let token: str = json_text_field(discovery_json, "token_endpoint") ?? ""
+    let userinfo: str = json_text_field(discovery_json, "userinfo_endpoint") ?? ""
+    OAuthProvider {
+        name: issuer.clone(),
+        authorization_endpoint: authorization,
+        token_endpoint: token,
+        userinfo_endpoint: userinfo,
+        client_id: client_id.clone(),
+        client_secret: client_secret.clone(),
+        redirect_uri: redirect_uri.clone(),
+        scopes: ["openid", "email", "profile"],
+    }
+}
+
+/// Decodes the payload claims of a JWT-shaped id_token without verifying its signature. Use the
+/// provider's `jwks_uri` plus an audited JWT verifier when cryptographic verification is required.
+pub fn Oidc.id_token_claims(id_token: str) -> Option<str> {
+    let parts: Vec<str> = id_token.split(".")
+    if parts.len() != 3 { return .None }
+    let decoded: Option<Vec<u8>> = try {
+        .Some(std.enc.base64_decode_vec_with(std.bytes.of_str(parts[1]), .UrlNoPad, .Strict)?)
+    } catch { std.Malformed { .. } => .None }
+    let .Some(bytes) = decoded else { return .None }
+    try { .Some(std.bytes.to_str(bytes.view_of())?) } catch { std.Malformed { .. } => .None }
+}
