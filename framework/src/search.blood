@@ -1,0 +1,584 @@
+/// External search engine integration: index/query/hit models, an in-memory engine for tests,
+/// a Meilisearch-compatible HTTP driver over [[HttpTransport]], and index-sync planning helpers.
+namespace laravel
+
+/// A searchable document with a primary key and string fields.
+@derive(std.Json, Eq, Show)
+pub struct SearchDocument {
+    pub id: str,
+    pub fields: Map<str, str> = Map.new<str, str>(),
+}
+
+/// Creates a document with `id`.
+pub fn SearchDocument.new(id: str) -> SearchDocument {
+    SearchDocument { id: id.clone() }
+}
+
+/// Sets/replaces one field on the document.
+pub fn SearchDocument.with(move d: SearchDocument, field: str, value: str) -> SearchDocument {
+    d.fields.insert(field.clone(), value.clone())
+    d
+}
+
+/// Reads a field value if present.
+pub fn SearchDocument.field(d: SearchDocument, field: str) -> Option<str> {
+    d.fields.lookup_str(field)
+}
+
+/// Search query options.
+@derive(Eq, Show)
+pub struct SearchQuery {
+    pub q: str = "",
+    pub filter: str = "",
+    pub sort: Vec<str> = [],
+    pub facets: Vec<str> = [],
+    pub attributes_to_retrieve: Vec<str> = [],
+    pub limit: u64 = 20,
+    pub offset: u64 = 0,
+    pub highlight: bool = false,
+}
+
+/// Creates an empty query (first 20 hits).
+pub fn SearchQuery.new(q: str) -> SearchQuery {
+    SearchQuery { q: q.clone() }
+}
+
+/// Sets filter expression (for example `tenant = acme AND status = published`).
+pub fn SearchQuery.filter(move q: SearchQuery, filter: str) -> SearchQuery {
+    q.filter = filter.clone()
+    q
+}
+
+/// Sets sort expressions (`field:asc` or `field:desc`).
+pub fn SearchQuery.sort(move q: SearchQuery, sort: Vec<str>) -> SearchQuery {
+    q.sort = sort.clone()
+    q
+}
+
+/// Requests facet counts for the listed fields.
+pub fn SearchQuery.facets(move q: SearchQuery, fields: Vec<str>) -> SearchQuery {
+    q.facets = fields.clone()
+    q
+}
+
+/// Restricts returned document fields (empty means all fields).
+pub fn SearchQuery.attributes(move q: SearchQuery, fields: Vec<str>) -> SearchQuery {
+    q.attributes_to_retrieve = fields.clone()
+    q
+}
+
+/// Sets pagination limit and offset.
+pub fn SearchQuery.page(move q: SearchQuery, limit: u64, offset: u64) -> SearchQuery {
+    q.limit = limit
+    q.offset = offset
+    q
+}
+
+/// Enables highlighting in supporting engines.
+pub fn SearchQuery.highlight(move q: SearchQuery, enabled: bool) -> SearchQuery {
+    q.highlight = enabled
+    q
+}
+
+/// One matching document.
+@derive(Eq, Show)
+pub struct SearchHit {
+    pub id: str,
+    pub fields: Map<str, str> = Map.new<str, str>(),
+    pub score: u64 = 1,
+}
+
+/// Facet value with occurrence count.
+@derive(std.Json, Eq, Show)
+pub struct FacetCount {
+    pub value: str,
+    pub count: u64,
+}
+
+/// Normalized search result.
+@derive(Eq, Show)
+pub struct SearchResult {
+    pub hits: Vec<SearchHit> = [],
+    pub total: u64 = 0,
+    pub limit: u64 = 20,
+    pub offset: u64 = 0,
+    pub query: str = "",
+    pub facets: Map<str, Vec<FacetCount>> = Map.new<str, Vec<FacetCount>>(),
+    pub took_ms: u64 = 0,
+}
+
+/// In-memory index over [[SearchDocument]] values.
+@derive(Eq, Show)
+pub struct SearchIndex {
+    pub name: str,
+    pub primary_key: str = "id",
+    pub documents: Vec<SearchDocument> = [],
+}
+
+/// Search engine helpers.
+pub struct Search {}
+
+/// Creates an in-memory index.
+pub fn Search.memory(name: str, primary_key: str) -> SearchIndex {
+    SearchIndex { name: name.clone(), primary_key: if primary_key.len() == 0 { "id".clone() } else { primary_key.clone() } }
+}
+
+/// Alias for [[Search.memory]] expressing the in-memory engine layer.
+pub fn Search.index(name: str, primary_key: str) -> SearchIndex {
+    Search.memory(name, primary_key)
+}
+
+/// Upserts a document by id.
+pub fn SearchIndex.put(move idx: SearchIndex, doc: SearchDocument) -> SearchIndex {
+    let replaced: bool = false
+    for i in 0..idx.documents.len() {
+        if idx.documents[i].id == doc.id {
+            idx.documents[i] = doc.clone()
+            replaced = true
+            break
+        }
+    }
+    if !replaced { idx.documents.push(doc.clone()) }
+    idx
+}
+
+/// Upserts many documents.
+pub fn SearchIndex.put_many(move idx: SearchIndex, docs: Vec<SearchDocument>) -> SearchIndex {
+    for doc in docs {
+        idx = idx.put(doc.clone())
+    }
+    idx
+}
+
+/// Removes a document by id, returning the index and whether a document was removed.
+pub fn SearchIndex.remove(move idx: SearchIndex, id: str) -> SearchIndex {
+    let kept: Vec<SearchDocument> = []
+    for doc in idx.documents {
+        if doc.id != id { kept.push(doc.clone()) }
+    }
+    idx.documents = kept
+    idx
+}
+
+/// Removes all documents from the index.
+pub fn SearchIndex.clear(move idx: SearchIndex) -> SearchIndex {
+    idx.documents = []
+    idx
+}
+
+/// Looks up one document by id.
+pub fn SearchIndex.get(idx: SearchIndex, id: str) -> Option<SearchDocument> {
+    for doc in idx.documents {
+        if doc.id == id { return .Some(doc.clone()) }
+    }
+    .None
+}
+
+/// Number of indexed documents.
+pub fn SearchIndex.len(idx: SearchIndex) -> u64 {
+    idx.documents.len()
+}
+
+/// Executes `query` against the in-memory index with filtering, query matching, sorting,
+/// pagination, and facet counts.
+pub fn SearchIndex.search(idx: SearchIndex, query: SearchQuery) -> SearchResult {
+    let matched: Vec<SearchHit> = []
+    for doc in idx.documents {
+        if !matches_filter(doc.clone(), query.filter.clone()) { continue }
+        if !matches_text(doc.clone(), query.q.clone()) { continue }
+        let hit: SearchHit = SearchHit { id: doc.id.clone(), fields: doc.fields.clone() }
+        matched.push(hit)
+    }
+    if query.sort.len() > 0 {
+        matched.sort_by { a, b => compare_hits(a.clone(), b.clone(), query.sort.clone()) }
+    }
+    let facets: Map<str, Vec<FacetCount>> = Map.new<str, Vec<FacetCount>>()
+    for field in query.facets {
+        let counts: Map<str, u64> = Map.new<str, u64>()
+        let values: Vec<str> = []
+        for hit in matched {
+            match hit.fields.lookup_str(field.clone()) {
+                .Some(value) => {
+                    let existing: Option<u64> = counts.lookup_str(value.clone())
+                    match existing {
+                        .Some(n) => counts.insert(value.clone(), n + 1),
+                        .None => {
+                            counts.insert(value.clone(), 1)
+                            values.push(value.clone())
+                        },
+                    }
+                },
+                .None => (),
+            }
+        }
+        let list: Vec<FacetCount> = []
+        for value in values {
+            list.push(FacetCount { value: value.clone(), count: counts.lookup_str(value.clone()) ?? 0 })
+        }
+        list.sort_by { a, b => if a.count > b.count { .Less } else if a.count < b.count { .Greater } else if a.value < b.value { .Less } else if a.value > b.value { .Greater } else { .Equal } }
+        facets.insert(field.clone(), list)
+    }
+    let total: u64 = matched.len()
+    let start: u64 = if query.offset < total { query.offset } else { total }
+    let end_limit: u64 = if query.limit > total - start { total - start } else { query.limit }
+    let sliced: Vec<SearchHit> = matched[start..start + end_limit].to_vec()
+    let page_hits: Vec<SearchHit> = []
+    for hit in sliced {
+        page_hits.push(SearchHit {
+            id: hit.id.clone(),
+            fields: filter_fields(hit.fields.clone(), query.attributes_to_retrieve.clone()),
+            score: hit.score,
+        })
+    }
+    SearchResult {
+        hits: page_hits,
+        total,
+        limit: query.limit,
+        offset: query.offset,
+        query: query.q.clone(),
+        facets,
+        took_ms: 0,
+    }
+}
+
+priv fn filter_fields(fields: Map<str, str>, wanted: Vec<str>) -> Map<str, str> {
+    if wanted.len() == 0 { return fields.clone() }
+    let out: Map<str, str> = Map.new<str, str>()
+    for key in wanted {
+        match fields.lookup_str(key.clone()) {
+            .Some(value) => out.insert(key.clone(), value.clone()),
+            .None => (),
+        }
+    }
+    out
+}
+
+priv fn matches_text(doc: SearchDocument, q: str) -> bool {
+    let needle: str = std.text.ascii_lower_str(q.trim().clone())
+    if needle.len() == 0 { return true }
+    let haystack: str = ""
+    for key in doc.fields.keys_view() {
+        haystack.push(" ")
+        haystack.push(std.text.ascii_lower_str(doc.fields.get(key.clone()) ?? ""))
+    }
+    let hay: str = haystack.clone()
+    for token in needle.split(" ") {
+        let t: str = token.trim().clone()
+        if t.len() == 0 { continue }
+        if !hay.contains(t.clone()) && !fuzzy_match(hay.clone(), t.clone()) { return false }
+    }
+    true
+}
+
+priv fn fuzzy_match(haystack: str, token: str) -> bool {
+    if token.len() < 4 { return false }
+    let words: Vec<str> = haystack.split(" ")
+    for raw in words {
+        let word: str = raw.trim().clone()
+        if word.len() > 0 && edit_distance_at_most_one(word, token.clone()) { return true }
+    }
+    false
+}
+
+priv fn edit_distance_at_most_one(a: str, b: str) -> bool {
+    let la: u64 = a.len()
+    let lb: u64 = b.len()
+    if la > lb { if la - lb > 1 { return false } } else if lb - la > 1 { return false }
+    if la == lb {
+        let diffs: u64 = 0
+        for i in 0..la {
+            if a.byte(i) != b.byte(i) { diffs += 1 }
+        }
+        return diffs <= 1
+    }
+    let short: str = if la < lb { a } else { b }
+    let long: str = if la < lb { b } else { a }
+    let i: u64 = 0
+    let j: u64 = 0
+    let skipped: bool = false
+    while i < short.len() && j < long.len() {
+        if short.byte(i) == long.byte(j) {
+            i += 1
+            j += 1
+        } else if !skipped {
+            skipped = true
+            j += 1
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+priv fn matches_filter(doc: SearchDocument, filter: str) -> bool {
+    let expr: str = filter.trim().clone()
+    if expr.len() == 0 { return true }
+    let clauses: Vec<str> = expr.split(" AND ")
+    for raw in clauses {
+        if !matches_clause(doc.clone(), raw.trim().clone()) { return false }
+    }
+    true
+}
+
+priv fn matches_clause(doc: SearchDocument, clause: str) -> bool {
+    if clause.len() == 0 { return true }
+    match find_sub(clause.clone(), " != ") {
+        .Some(pos) => {
+            let field: str = clause[..pos].trim().clone()
+            let value: str = strip_filter_quotes(clause[pos + 4..].trim().clone())
+            let actual: str = doc.fields.lookup_str(field) ?? ""
+            return actual != value
+        },
+        .None => (),
+    }
+    match find_sub(clause.clone(), " = ") {
+        .Some(pos) => {
+            let field: str = clause[..pos].trim().clone()
+            let value: str = strip_filter_quotes(clause[pos + 3..].trim().clone())
+            let actual: str = doc.fields.lookup_str(field) ?? ""
+            return actual == value
+        },
+        .None => (),
+    }
+    false
+}
+
+priv fn strip_filter_quotes(raw: str) -> str {
+    if raw.len() >= 2 {
+        let f: u8 = raw.byte(0)
+        let l: u8 = raw.byte(raw.len() - 1)
+        if (f == '"' && l == '"') || (f == '\'' && l == '\'') {
+            return raw[1..raw.len() - 1].clone()
+        }
+    }
+    raw.clone()
+}
+
+priv fn find_sub(text: str, needle: str) -> Option<u64> {
+    try { .Some(text.find(needle)?) } catch { std.NotFound { .. } => .None }
+}
+
+priv fn compare_hits(a: SearchHit, b: SearchHit, sort: Vec<str>) -> std.Ordering {
+    for spec in sort {
+        let parts: Vec<str> = spec.split(":")
+        let field: str = parts[0].trim().clone()
+        let desc: bool = parts.len() > 1 && std.text.ascii_lower_str(parts[1].trim().clone()) == "desc"
+        let av: str = a.fields.lookup_str(field.clone()) ?? ""
+        let bv: str = b.fields.lookup_str(field.clone()) ?? ""
+        let ord: std.Ordering = compare_values(av, bv)
+        if ord is .Less { return if desc { .Greater } else { .Less } }
+        if ord is .Greater { return if desc { .Less } else { .Greater } }
+    }
+    if a.id < b.id { .Less } else if a.id > b.id { .Greater } else { .Equal }
+}
+
+priv fn compare_values(a: str, b: str) -> std.Ordering {
+    let an: Option<u64> = try { .Some(std.num.parse_u64(a.trim().clone())?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+    let bn: Option<u64> = try { .Some(std.num.parse_u64(b.trim().clone())?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+    match (an, bn) {
+        (.Some(x), .Some(y)) => if x < y { .Less } else if x > y { .Greater } else { .Equal },
+        _ => {
+            let al: str = std.text.ascii_lower_str(a)
+            let bl: str = std.text.ascii_lower_str(b)
+            if al < bl { .Less } else if al > bl { .Greater } else { .Equal }
+        },
+    }
+}
+
+/// Meilisearch-compatible HTTP driver.
+pub struct Meilisearch {}
+
+priv fn trim_base(url: str) -> str {
+    let u: str = url.trim().clone()
+    if u.ends_with("/") { u } else { "${u}/" }
+}
+
+priv fn auth_header(api_key: str) -> Option<str> {
+    if api_key.len() == 0 { .None } else { .Some(api_key.clone()) }
+}
+
+priv fn meili_send(method: Method, url: str, api_key: str, body: str) -> str needs { HttpTransport } fails { HttpError } {
+    let mut_req: HttpRequest = Http.request(method, url.clone())
+    if api_key.len() > 0 { mut_req = mut_req.bearer(api_key.clone()) }
+    if body.len() > 0 { mut_req = mut_req.header("Content-Type", "application/json").body(body.clone()) }
+    let res: HttpResponse = mut_req.send()?
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+    res.body
+}
+
+/// Creates (or updates) an index with optional primary key.
+pub fn Meilisearch.create_index(base_url: str, api_key: str, index: str, primary_key: str) -> str needs { HttpTransport } fails { HttpError } {
+    let body: str = "{\"uid\":${std.json.encode(index.clone())},\"primaryKey\":${std.json.encode(primary_key.clone())}}"
+    meili_send(.Post, "${trim_base(base_url)}indexes", api_key, body)?
+}
+
+/// Adds/replaces documents in the index (bulk). Each document is encoded with its primary key
+/// field set to its id.
+pub fn Meilisearch.add_documents(base_url: str, api_key: str, index: str, primary_key: str, docs: Vec<SearchDocument>) -> str needs { HttpTransport } fails { HttpError } {
+    let payload: str = "["
+    for i in 0..docs.len() {
+        if i > 0 { payload.push(",") }
+        let doc: SearchDocument = docs[i].clone()
+        let obj: Map<str, str> = doc.fields.clone()
+        obj.insert(primary_key.clone(), doc.id.clone())
+        payload.push(std.json.encode(obj))
+    }
+    payload.push("]")
+    meili_send(.Post, "${trim_base(base_url)}indexes/${index}/documents", api_key, payload)?
+}
+
+/// Deletes one document by id.
+pub fn Meilisearch.delete_document(base_url: str, api_key: str, index: str, id: str) -> str needs { HttpTransport } fails { HttpError } {
+    meili_send(.Delete, "${trim_base(base_url)}indexes/${index}/documents/${id}", api_key, "")?
+}
+
+/// Deletes all documents in an index.
+pub fn Meilisearch.delete_all(base_url: str, api_key: str, index: str) -> str needs { HttpTransport } fails { HttpError } {
+    meili_send(.Delete, "${trim_base(base_url)}indexes/${index}/documents", api_key, "")?
+}
+
+/// Encodes a [[SearchQuery]] as a Meilisearch search request body.
+pub fn Meilisearch.query_json(query: SearchQuery) -> str {
+    let out: str = "{\"q\":${std.json.encode(query.q.clone())}"
+    out.push(",\"limit\":${query.limit},\"offset\":${query.offset}")
+    if query.filter.len() > 0 { out.push(",\"filter\":${std.json.encode(query.filter.clone())}") }
+    if query.sort.len() > 0 { out.push(",\"sort\":${std.json.encode(query.sort.clone())}") }
+    if query.facets.len() > 0 { out.push(",\"facets\":${std.json.encode(query.facets.clone())}") }
+    if query.attributes_to_retrieve.len() > 0 { out.push(",\"attributesToRetrieve\":${std.json.encode(query.attributes_to_retrieve.clone())}") }
+    if query.highlight { out.push(",\"attributesToHighlight\":[\"*\"]") }
+    out.push("}")
+    out
+}
+
+/// Searches an index through the Meilisearch HTTP API and normalizes hits/totals.
+pub fn Meilisearch.search(base_url: str, api_key: str, index: str, query: SearchQuery) -> SearchResult needs { HttpTransport } fails { HttpError, std.json.Bad } {
+    let body: str = Meilisearch.query_json(query.clone())
+    let raw: str = meili_send(.Post, "${trim_base(base_url)}indexes/${index}/search", api_key, body)?
+    parse_meili_result(raw, query)?
+}
+
+/// Searches an index where the primary key field is supplied separately, mapping it to hit ids.
+pub fn Meilisearch.search_with_key(base_url: str, api_key: str, index: str, primary_key: str, query: SearchQuery) -> SearchResult needs { HttpTransport } fails { HttpError, std.json.Bad } {
+    let raw: str = meili_send(.Post, "${trim_base(base_url)}indexes/${index}/search", api_key, Meilisearch.query_json(query.clone()))?
+    let result: SearchResult = parse_meili_result(raw, query)?
+    let hits: Vec<SearchHit> = []
+    for hit in result.hits {
+        let id: str = hit.fields.lookup_str(primary_key.clone()) ?? hit.id.clone()
+        hits.push(SearchHit { id, fields: hit.fields.clone(), score: hit.score })
+    }
+    SearchResult { hits, total: result.total, limit: result.limit, offset: result.offset, query: result.query, facets: result.facets, took_ms: result.took_ms }
+}
+
+priv fn parse_meili_result(raw: str, query: SearchQuery) -> SearchResult fails { std.json.Bad } {
+    let hits: Vec<SearchHit> = []
+    let arr: std.json.Cursor = std.json.Cursor.new(std.bytes.of_str(raw.clone())).field("hits")?
+    let more: bool = true
+    while more {
+        match arr.next_elem()? {
+            .Some(elem) => {
+                let fields: Map<str, str> = Map.new<str, str>()
+                let obj: std.json.Cursor = elem
+                let has_field: bool = true
+                while has_field {
+                    match obj.next_field()? {
+                        .Some(field) => {
+                            let key: str = std.text.from_utf8(field.key_raw.to_vec()) ?? ""
+                            let value: str = cursor_text(field.value)?
+                            fields.insert(key.clone(), value)
+                        },
+                        .None => has_field = false,
+                    }
+                }
+                let id: str = fields.lookup_str("id") ?? ""
+                hits.push(SearchHit { id, fields, score: 1 })
+            },
+            .None => more = false,
+        }
+    }
+    let total_a: Option<u64> = json_num(raw.clone(), "totalHits")
+    let total_b: Option<u64> = json_num(raw.clone(), "estimatedTotalHits")
+    let total: u64 = total_a ?? total_b ?? hits.len()
+    let limit: u64 = json_num(raw.clone(), "limit") ?? query.limit
+    let offset: u64 = json_num(raw.clone(), "offset") ?? query.offset
+    let took: u64 = json_num(raw.clone(), "processingTimeMs") ?? 0
+    SearchResult { hits, total, limit, offset, query: query.q.clone(), took_ms: took }
+}
+
+priv fn cursor_text(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    match c.kind()? {
+        .Str => c.as_str()?,
+        .Bool => if c.as_bool()? { "true".clone() } else { "false".clone() },
+        .Number => {
+            let raw: [u8] = c.raw()?
+            std.text.from_utf8(raw.to_vec()) ?? ""
+        },
+        .Null => "".clone(),
+        _ => "".clone(),
+    }
+}
+
+priv fn json_num(raw: str, key: str) -> Option<u64> {
+    let found_opt: Option<std.json.Cursor> = try { .Some(std.json.Cursor.new(std.bytes.of_str(raw.clone())).field(key)?) } catch { std.json.Bad { .. } => .None }
+    match found_opt {
+        .Some(found) => try {
+            if found.kind()? is .Number { .Some(found.as_u64()?) } else { .None }
+        } catch { std.json.Bad { .. } => .None },
+        .None => .None,
+    }
+}
+
+/// Sync plan comparing desired documents with an index.
+@derive(Eq, Show)
+pub struct SearchSyncPlan {
+    pub upsert: Vec<SearchDocument> = [],
+    pub delete: Vec<str> = [],
+}
+
+/// Repository/index synchronization helpers.
+pub struct SearchSync {}
+
+/// Computes the upserts/removals needed to make `idx` match `desired`.
+pub fn SearchSync.plan(idx: SearchIndex, desired: Vec<SearchDocument>) -> SearchSyncPlan {
+    let upsert: Vec<SearchDocument> = []
+    let desired_ids: Vec<str> = []
+    for doc in desired.clone() {
+        desired_ids.push(doc.id.clone())
+        let existing: Option<SearchDocument> = idx.get(doc.id.clone())
+        match existing {
+            .Some(old) => if old != doc.clone() { upsert.push(doc.clone()) },
+            .None => upsert.push(doc.clone()),
+        }
+    }
+    let delete: Vec<str> = []
+    for doc in idx.documents {
+        if !contains_id(desired_ids.clone(), doc.id.clone()) { delete.push(doc.id.clone()) }
+    }
+    SearchSyncPlan { upsert, delete }
+}
+
+/// Applies a sync plan to an in-memory index.
+pub fn SearchIndex.apply(move idx: SearchIndex, plan: SearchSyncPlan) -> SearchIndex {
+    for doc in plan.upsert { idx = idx.put(doc.clone()) }
+    for id in plan.delete { idx = idx.remove(id.clone()) }
+    idx
+}
+
+/// Queued reindex job descriptor (JSON-friendly for queue payloads).
+@derive(std.Json, Eq, Show)
+pub struct ReindexJob {
+    pub index: str,
+    pub operation: str,
+    pub document_id: str = "",
+}
+
+/// Builds a queued reindex job descriptor (`index`, `delete`, or `clear`).
+pub fn SearchSync.job(index: str, operation: str, document_id: str) -> ReindexJob {
+    ReindexJob { index: index.clone(), operation: operation.clone(), document_id: document_id.clone() }
+}
+
+priv fn contains_id(ids: Vec<str>, id: str) -> bool {
+    for item in ids {
+        if item == id { return true }
+    }
+    false
+}

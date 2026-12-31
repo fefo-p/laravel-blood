@@ -1,0 +1,154 @@
+namespace laravel
+
+test "in-memory search supports upsert, typo matching, filters, sorting, pagination, and facets" {
+    let d1: SearchDocument = SearchDocument.new("1").with("name", "Mechanical Keyboard").with("category", "electronics").with("price", "120").with("in_stock", "true")
+    let d2: SearchDocument = SearchDocument.new("2").with("name", "Wireless Mouse").with("category", "electronics").with("price", "30").with("in_stock", "true")
+    let d3: SearchDocument = SearchDocument.new("3").with("name", "Desk Lamp").with("category", "home").with("price", "45").with("in_stock", "false")
+    let d4: SearchDocument = SearchDocument.new("4").with("name", "USB Hub").with("category", "electronics").with("price", "30").with("in_stock", "false")
+    let idx: SearchIndex = Search.memory("products", "id").put(d1.clone()).put_many([d2.clone(), d3.clone(), d4.clone()])
+    assert idx.name == "products" && SearchIndex.len(idx) == 4
+    assert SearchIndex.get(idx, "2") is .Some(_)
+    assert SearchIndex.get(idx, "99") is .None
+
+    let all: SearchResult = idx.search(SearchQuery.new(""))
+    assert all.total == 4 && all.hits.len() == 4 && all.limit == 20 && all.offset == 0
+    assert all.hits[0].id == "1" && (all.hits[0].fields.get("name") ?? "") == "Mechanical Keyboard"
+
+    let typo: SearchResult = idx.search(SearchQuery.new("keybord"))
+    assert typo.total == 1 && typo.hits[0].id == "1"
+    let fuzzy_short: SearchResult = idx.search(SearchQuery.new("usb"))
+    assert fuzzy_short.total == 1 && fuzzy_short.hits[0].id == "4"
+    let none: SearchResult = idx.search(SearchQuery.new("printer"))
+    assert none.total == 0 && none.hits.len() == 0
+
+    let filtered: SearchResult = idx.search(SearchQuery.new("").filter("category = electronics AND in_stock = true"))
+    assert filtered.total == 2 && filtered.hits.len() == 2
+    let quoted: SearchResult = idx.search(SearchQuery.new("").filter("name = \"Desk Lamp\""))
+    assert quoted.total == 1 && quoted.hits[0].id == "3"
+    let excluded: SearchResult = idx.search(SearchQuery.new("").filter("in_stock != true"))
+    assert excluded.total == 2
+    let impossible: SearchResult = idx.search(SearchQuery.new("").filter("category = nope"))
+    assert impossible.total == 0
+    let bad_clause: SearchResult = idx.search(SearchQuery.new("").filter("category electronics"))
+    assert bad_clause.total == 0
+
+    let sorted: SearchResult = idx.search(SearchQuery.new("").filter("in_stock = true").sort(["price:desc"]))
+    assert sorted.hits[0].id == "1" && sorted.hits[1].id == "2"
+    let asc: SearchResult = idx.search(SearchQuery.new("").filter("category = electronics").sort(["price:asc", "name:asc"]))
+    assert asc.hits[0].id == "4" && asc.hits[1].id == "2" && asc.hits[2].id == "1"
+    let alpha: SearchResult = idx.search(SearchQuery.new("").sort(["name:asc"]))
+    assert alpha.hits[0].id == "3" && alpha.hits[3].id == "2"
+
+    let paged: SearchResult = idx.search(SearchQuery.new("").sort(["price:asc"]).page(2, 1))
+    assert paged.total == 4 && paged.hits.len() == 2 && paged.offset == 1
+    let beyond: SearchResult = idx.search(SearchQuery.new("").page(10, 50))
+    assert beyond.total == 4 && beyond.hits.len() == 0
+
+    let faceted: SearchResult = idx.search(SearchQuery.new("").facets(["category", "in_stock"]))
+    let cats: Vec<FacetCount> = faceted.facets.get("category") ?? []
+    assert cats.len() == 2 && cats[0].value == "electronics" && cats[0].count == 3 && cats[1].value == "home" && cats[1].count == 1
+    let stock: Vec<FacetCount> = faceted.facets.get("in_stock") ?? []
+    assert stock[0].value == "false" && stock[0].count == 2 && stock[1].value == "true"
+    let subset: SearchResult = idx.search(SearchQuery.new("").attributes(["name"]).sort(["price:asc"]))
+    assert subset.hits[0].fields.len() == 1 && (subset.hits[0].fields.get("name") ?? "") == "Wireless Mouse"
+
+    let updated: SearchIndex = idx.clone().put(d2.clone().with("price", "35")).remove("3")
+    assert SearchIndex.len(updated) == 3
+    let replaced: SearchDocument = SearchIndex.get(updated.clone(), "2") ?? d2
+    assert (replaced.fields.get("price") ?? "") == "35"
+    let cleared: SearchIndex = updated.clone().clear()
+    assert SearchIndex.len(cleared) == 0 && SearchIndex.len(updated) == 3
+    assert Search.index("alias", "") == SearchIndex { name: "alias", primary_key: "id", documents: [] }
+}
+
+test "search sync plans upserts/deletes and reindex job descriptors" {
+    let existing: SearchIndex = Search.memory("products", "id")
+        .put(SearchDocument.new("1").with("name", "Old"))
+        .put(SearchDocument.new("2").with("name", "Keep"))
+    let desired: Vec<SearchDocument> = [
+        SearchDocument.new("2").with("name", "Keep"),
+        SearchDocument.new("1").with("name", "New"),
+        SearchDocument.new("3").with("name", "Added"),
+    ]
+    let plan: SearchSyncPlan = SearchSync.plan(existing.clone(), desired)
+    assert plan.upsert.len() == 2 && plan.upsert[0].id == "1" && plan.upsert[1].id == "3"
+    assert plan.delete.len() == 0
+    let synced: SearchIndex = existing.clone().apply(plan)
+    let found: SearchDocument = SearchIndex.get(synced.clone(), "1") ?? desired[0].clone()
+    assert SearchIndex.len(synced) == 3 && found.fields.lookup_str("name") == .Some("New")
+    let removal_plan: SearchSyncPlan = SearchSync.plan(synced.clone(), [desired[0].clone()])
+    assert removal_plan.delete == ["1", "3"] && removal_plan.upsert.len() == 0
+    let pruned: SearchIndex = synced.apply(removal_plan)
+    assert SearchIndex.len(pruned) == 1
+    let no_change: SearchSyncPlan = SearchSync.plan(pruned.clone(), [desired[0].clone()])
+    assert no_change.upsert.len() == 0 && no_change.delete.len() == 0
+    let job: ReindexJob = SearchSync.job("products", "delete", "3")
+    assert std.json.encode(job).contains("\"operation\":\"delete\"")
+    assert SearchSync.job("products", "clear", "").document_id == ""
+}
+
+test "Meilisearch driver sends authenticated HTTP requests and parses hits" {
+    provide { HttpTransport.Fake } {
+        HttpTransport.fake([
+            Http.response(202, "{\"taskUid\":1,\"status\":\"enqueued\"}"),
+            Http.response(202, "{\"taskUid\":2}"),
+            Http.response(202, "{\"taskUid\":3}"),
+            Http.response(202, "{\"taskUid\":4}"),
+            Http.response(200, "{\"hits\":[{\"id\":\"1\",\"name\":\"Keyboard\",\"price\":120,\"active\":true},{\"id\":\"2\",\"name\":\"Mouse\",\"price\":30,\"active\":false}],\"totalHits\":2,\"estimatedTotalHits\":5,\"limit\":10,\"offset\":1,\"processingTimeMs\":3}"),
+            Http.response(200, "{\"hits\":[{\"sku\":\"A-1\",\"name\":\"Keyboard\"}],\"estimatedTotalHits\":1}"),
+            Http.response(500, "oops"),
+        ])
+        let created: str = Meilisearch.create_index("http://search.local:7700/", "masterKey", "products", "sku")?
+        assert created.contains("\"taskUid\":1")
+        let docs: Vec<SearchDocument> = [
+            SearchDocument.new("A-1").with("name", "Keyboard").with("price", "120"),
+            SearchDocument.new("B-2").with("name", "Mouse"),
+        ]
+        assert Meilisearch.add_documents("http://search.local:7700", "masterKey", "products", "sku", docs)?.contains("\"taskUid\":2")
+        assert Meilisearch.delete_document("http://search.local:7700", "masterKey", "products", "B-2")?.contains("\"taskUid\":3")
+        assert Meilisearch.delete_all("http://search.local:7700", "masterKey", "products")?.contains("\"taskUid\":4")
+
+        let q: SearchQuery = SearchQuery.new("key").filter("active = true").sort(["price:desc"]).facets(["brand"]).attributes(["name", "price"]).page(10, 1).highlight(true)
+        let result: SearchResult = Meilisearch.search("http://search.local:7700", "masterKey", "products", q.clone())?
+        assert result.total == 2 && result.limit == 10 && result.offset == 1 && result.took_ms == 3
+        assert result.hits.len() == 2 && result.hits[0].id == "1"
+        assert (result.hits[0].fields.get("price") ?? "") == "120"
+        assert (result.hits[0].fields.get("active") ?? "") == "true"
+        assert (result.hits[1].fields.get("active") ?? "") == "false"
+
+        let keyed: SearchResult = Meilisearch.search_with_key("http://search.local:7700", "masterKey", "products", "sku", SearchQuery.new("key"))?
+        assert keyed.hits.len() == 1 && keyed.hits[0].id == "A-1" && (keyed.hits[0].fields.get("name") ?? "") == "Keyboard"
+        assert keyed.total == 1
+
+        let failed: Result<SearchResult, HttpError> = try { .Ok(Meilisearch.search("http://search.local:7700", "masterKey", "products", q)?) } catch {
+            HttpError.Status { status } => .Err(HttpError.Status { status }),
+            _ => .Err(HttpError.Status { status: 0 }),
+        }
+        assert failed is .Err(HttpError.Status { status: 500 })
+
+        let reqs: Vec<HttpRequest> = HttpTransport.recorded()
+        assert reqs.len() == 7
+        assert reqs[0].method is .Post && reqs[0].url == "http://search.local:7700/indexes"
+        assert reqs[0].bearer == .Some("masterKey")
+        assert (reqs[0].body ?? "").contains("\"uid\":\"products\"")
+        assert (reqs[0].body ?? "").contains("\"primaryKey\":\"sku\"")
+        assert reqs[1].url == "http://search.local:7700/indexes/products/documents"
+        assert (reqs[1].body ?? "").starts_with("[{\"name\":\"Keyboard\"")
+        assert (reqs[1].body ?? "").contains("\"sku\":\"A-1\"")
+        assert reqs[2].method is .Delete && reqs[2].url == "http://search.local:7700/indexes/products/documents/B-2"
+        assert reqs[3].method is .Delete && reqs[3].url == "http://search.local:7700/indexes/products/documents"
+        assert reqs[4].method is .Post && reqs[4].url == "http://search.local:7700/indexes/products/search"
+        let form: str = reqs[4].body ?? ""
+        assert form.contains("\"q\":\"key\"")
+        assert form.contains("\"filter\":\"active = true\"")
+        assert form.contains("\"sort\":[\"price:desc\"]")
+        assert form.contains("\"facets\":[\"brand\"]")
+        assert form.contains("\"attributesToRetrieve\":[\"name\",\"price\"]")
+        assert form.contains("\"limit\":10,\"offset\":1")
+        assert form.contains("\"attributesToHighlight\":[\"*\"]")
+        assert reqs[5].url == "http://search.local:7700/indexes/products/search"
+
+        let json_q: str = Meilisearch.query_json(SearchQuery.new(""))
+        assert json_q == "{\"q\":\"\",\"limit\":20,\"offset\":0}"
+    }
+}
