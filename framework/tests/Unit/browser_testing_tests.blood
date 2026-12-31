@@ -1,0 +1,191 @@
+namespace laravel
+
+test "static HTML inspection extracts links, forms, text, and selectors" {
+    let html: str = "<!doctype html><html><head><title>Sign in &amp; start</title></head><body><a href=\"/about?x=1&amp;y=2\" rel=\"help\">About <strong>us</strong></a><a href='/contact' class=\"nav primary\" target=\"_blank\">Contact</a><form action=\"/login\" method=\"post\"><input name=\"email\" type=\"email\" value=\"ada@test\" placeholder=\"you@test\" required><input name=\"remember\" type=\"checkbox\"><textarea name=\"note\"></textarea><select name=\"role\" required></select></form><div id=\"main\" class=\"content\"><p data-role=\"lead\">Hello &lt;world&gt;</p></div></body></html>"
+    assert BrowserHtml.title(html) == "Sign in & start"
+    assert BrowserHtml.title("<p>none</p>") == ""
+    assert BrowserHtml.text("<p>Hello <strong>world</strong> &amp; friends</p>") == "Hello world & friends"
+    assert BrowserHtml.decode("&quot;a&quot; &#39;b&#39;") == "\"a\" 'b'"
+
+    let links: Vec<HtmlLink> = BrowserHtml.links(html)
+    assert links.len() == 2
+    assert links[0].href == "/about?x=1&amp;y=2" && links[0].text == "About us" && links[0].rel == "help"
+    assert links[1].href == "/contact" && links[1].text == "Contact" && links[1].target == "_blank"
+
+    let forms: Vec<HtmlForm> = BrowserHtml.forms(html)
+    assert forms.len() == 1
+    assert forms[0].action == "/login" && forms[0].method == "POST"
+    assert forms[0].inputs.len() == 4
+    assert forms[0].inputs[0].name == "email" && forms[0].inputs[0].kind == "email"
+    assert forms[0].inputs[0].value == "ada@test" && forms[0].inputs[0].placeholder == "you@test"
+    assert forms[0].inputs[0].required && !forms[0].inputs[1].required
+    assert forms[0].inputs[1].kind == "checkbox"
+    assert forms[0].inputs[2].kind == "textarea" && forms[0].inputs[3].kind == "select" && forms[0].inputs[3].required
+
+    assert BrowserHtml.tags(html, "a").len() == 2
+    assert BrowserHtml.tags(html, "form").len() == 1
+    assert BrowserHtml.all_tags(html).len() >= 10
+    assert BrowserHtml.attr("<input disabled class='x y'>", "class") == .Some("x y")
+    assert BrowserHtml.has_attr("<input disabled>", "disabled")
+    assert BrowserHtml.attr("<input name=a>", "name") == .Some("a")
+    assert BrowserHtml.attr("<input data-name=\"other\" name=\"real\">", "name") == .Some("real")
+    assert BrowserHtml.attr("<input data-name=\"other\">", "name") is .None
+
+    assert BrowserHtml.matches(html, "#main")
+    assert BrowserHtml.matches(html, ".content")
+    assert BrowserHtml.matches(html, "form input[name=email]")
+    assert BrowserHtml.matches(html, "div.content#main[data-role=lead]") == false
+    assert BrowserHtml.matches(html, "[data-role=lead]")
+    assert BrowserHtml.matches(html, "p[data-role=lead]")
+    assert BrowserHtml.matches(html, "[data-role=other]") == false
+    assert BrowserHtml.matches(html, "table") == false
+    assert BrowserHtml.matches(html, "") == false
+    assert BrowserHtml.see(html, "Hello <world>")
+    assert !BrowserHtml.see(html, "Goodbye")
+}
+
+test "in-memory browser session tracks navigation, forms, console, network, and cookies" {
+    let page1: str = "<title>Home</title><a href=\"/about\">About us</a><a href=\"https://external.test/docs\">Docs</a><form action=\"/search\" method=\"get\"><input name=\"q\" value=\"blood\"></form>"
+    let page2: str = "<title>About</title><h1 id=\"heading\">About <em>Blood</em></h1>"
+    let pages: Map<str, str> = Map.new<str, str>()
+    pages.insert("http://app.test/about", page2)
+    let b: Browser = Browser.open("http://app.test", "/", page1)
+    assert b.url == "http://app.test/" && b.title == "Home"
+    assert b.see_selector("#heading") == false
+    assert b.see_text("About us")
+    let links: Vec<HtmlLink> = b.links()
+    assert links.len() == 2 && links[0].href == "http://app.test/about"
+    assert links[1].href == "https://external.test/docs"
+    assert b.resolve("/login") == "http://app.test/login"
+    assert b.resolve("docs/x") == "http://app.test/docs/x"
+    assert Browser.find_link(b, "docs") is .Some(_)
+    assert Browser.find_link(b, "missing") is .None
+    assert b.input_value(0, "q") == .Some("blood")
+    assert b.input_value(0, "nope") is .None
+    assert b.input_value(4, "q") is .None
+    assert Browser.form_action(b, 0) == .Some("http://app.test/search")
+    assert Browser.form_action(b, 3) is .None
+
+    let mut_browser: Browser = b.clone().click("About", pages)
+    assert mut_browser.url == "http://app.test/about"
+    assert mut_browser.title == "About"
+    assert mut_browser.see_selector("h1#heading")
+    assert mut_browser.see_text("About Blood")
+    assert mut_browser.history == ["http://app.test/", "http://app.test/about"]
+    assert mut_browser.network.len() == 1 && mut_browser.network[0].url == "http://app.test/about"
+
+    let updated: Browser = mut_browser.reload("<title>About v2</title>")
+    assert updated.title == "About v2" && updated.history.len() == 2
+    let missing_click: Browser = updated.click("Nowhere", pages)
+    assert missing_click.errors.len() == 1 && missing_click.errors[0].contains("Nowhere")
+    let external: Browser = b.clone().click("Docs", pages)
+    assert external.url == "https://external.test/docs" && external.html == ""
+
+    let tracked: Browser = b.record_console("info", "hello")
+        .record_console("error", "boom")
+        .record_network("POST", "http://app.test/api", 201, "xhr")
+        .set_cookie("session", "abc")
+        .screenshot("artifacts/home.png")
+    assert tracked.console.len() == 2 && tracked.console[1] == "[error] boom"
+    assert tracked.errors.len() == 1 && tracked.errors[0] == "[error] boom"
+    assert tracked.network.len() == 1 && tracked.network[0].method == "POST" && tracked.network[0].status == 201
+    assert (tracked.cookies.get("session") ?? "") == "abc"
+    assert tracked.screenshots == ["artifacts/home.png"]
+    assert tracked.last_screenshot() == "artifacts/home.png"
+    let with_second: Browser = tracked.clone().screenshot("artifacts/2.png")
+    assert with_second.screenshots.len() == 2 && with_second.last_screenshot() == "artifacts/2.png"
+}
+
+test "Playwright spec generator emits navigable assertions, captures, and screenshots" {
+    let cfg: PlaywrightConfig = Playwright.config("http://app.test")
+    assert cfg.headless && cfg.viewport_width == 1280 && cfg.timeout_ms == 5000
+    let steps: Vec<BrowserStep> = [
+        Playwright.visit("/login"),
+        Playwright.fill("input[name=email]", "ada@test"),
+        Playwright.fill("input[name=password]", "s3cret\"quote"),
+        Playwright.click("button[type=submit]"),
+        Playwright.expect_url("/dashboard"),
+        Playwright.expect_text("Welcome, Ada"),
+        Playwright.expect_visible("#orders"),
+        Playwright.select("select[name=role]", "admin"),
+        Playwright.check("input[name=remember]"),
+        Playwright.press("Enter"),
+        Playwright.wait_ms(250),
+        Playwright.screenshot("artifacts/dashboard.png"),
+    ]
+    let script: str = Playwright.test_file("login flow", steps, cfg)
+    assert script.starts_with("const { test, expect } = require('@playwright/test');")
+    assert script.contains("test.use({ headless: true, viewport: { width: 1280, height: 720 }, baseURL: \"http://app.test\" });")
+    assert script.contains("test(\"login flow\", async ({ page }) => {")
+    assert script.contains("page.on('console'")
+    assert script.contains("page.on('response'")
+    assert script.contains("await page.goto(new URL(\"/login\", \"http://app.test/\").href, { waitUntil: 'networkidle' });")
+    assert script.contains("await page.locator(\"input[name=email]\").fill(\"ada@test\");")
+    assert script.contains(".fill(\"s3cret\\\"quote\");")
+    assert script.contains("await page.locator(\"button[type=submit]\").click();")
+    assert script.contains("await expect(page).toHaveURL(\"/dashboard\");")
+    assert script.contains("await expect(page.getByText(\"Welcome, Ada\")).toBeVisible();")
+    assert script.contains("await expect(page.locator(\"#orders\")).toBeVisible();")
+    assert script.contains("await page.locator(\"select[name=role]\").selectOption(\"admin\");")
+    assert script.contains("await page.locator(\"input[name=remember]\").check();")
+    assert script.contains("await page.keyboard.press(\"Enter\");")
+    assert script.contains("await page.waitForTimeout(250);")
+    assert script.contains("await page.screenshot({ path: \"artifacts/dashboard.png\", fullPage: true });")
+    let unknown: str = Playwright.test_file("x", [BrowserStep { action: "dance" }], cfg.clone())
+    assert unknown.contains("// unknown browser step: dance")
+    let single: str = Playwright.step(Playwright.click("#go"), cfg)
+    assert single == "await page.locator(\"#go\").click();"
+}
+
+test "WebDriver adapter drives a session through HttpTransport" {
+    provide { HttpTransport.Fake } {
+        HttpTransport.fake([
+            Http.response(200, "{\"value\":{\"sessionId\":\"sess-1\",\"capabilities\":{}}}"),
+            Http.response(200, "{}"),
+            Http.response(200, "{\"value\":{\"element-6066-11e4-a52e-4f735466cecf\":\"el-1\"}}"),
+            Http.response(200, "{}"),
+            Http.response(200, "{}"),
+            Http.response(200, "{\"value\":\"http://app.test/dashboard\"}"),
+            Http.response(200, "{\"value\":\"BASE64PNG\"}"),
+            Http.response(200, "{}"),
+            Http.response(500, "boom"),
+        ])
+        let session: WebDriverSession = WebDriver.create("http://127.0.0.1:4444/wd/hub", "chrome")?
+        assert session.session_id == "sess-1" && session.base_url == "http://127.0.0.1:4444/wd/hub/"
+        WebDriver.navigate(session.clone(), "http://app.test/login")?
+        let element: str = WebDriver.find(session.clone(), "input[name=email]")?
+        assert element == "el-1"
+        WebDriver.click(session.clone(), element.clone())?
+        WebDriver.type_text(session.clone(), element.clone(), "ada@test")?
+        assert WebDriver.current_url(session.clone())? == "http://app.test/dashboard"
+        assert WebDriver.screenshot(session.clone())? == "BASE64PNG"
+        WebDriver.delete(session.clone())?
+        let failed: Result<(), HttpError> = try { .Ok(WebDriver.navigate(session.clone(), "/fail")?) } catch {
+            HttpError.Status { status } => .Err(HttpError.Status { status }),
+            _ => .Err(HttpError.Status { status: 0 }),
+        }
+        assert failed is .Err(HttpError.Status { status: 500 })
+
+        let requests: Vec<HttpRequest> = HttpTransport.recorded()
+        assert requests.len() == 9
+        assert requests[0].method is .Post && requests[0].url == "http://127.0.0.1:4444/wd/hub/session"
+        assert (requests[0].body ?? "").contains("\"browserName\":\"chrome\"")
+        assert requests[1].url == "http://127.0.0.1:4444/wd/hub/session/sess-1/url"
+        assert (requests[1].body ?? "").contains("\"url\":\"http://app.test/login\"")
+        assert requests[2].url == "http://127.0.0.1:4444/wd/hub/session/sess-1/element"
+        assert (requests[2].body ?? "").contains("\"using\":\"css selector\"")
+        assert requests[3].url == "http://127.0.0.1:4444/wd/hub/session/sess-1/element/el-1/click"
+        assert requests[4].url == "http://127.0.0.1:4444/wd/hub/session/sess-1/element/el-1/value"
+        assert (requests[4].body ?? "").contains("\"text\":\"ada@test\"")
+        assert (requests[4].body ?? "").contains("\"value\":[\"a\",\"d\",\"a\",\"@\",\"t\",\"e\",\"s\",\"t\"]")
+        assert requests[5].method is .Get && requests[6].url == "http://127.0.0.1:4444/wd/hub/session/sess-1/screenshot"
+        assert requests[7].method is .Delete
+
+        HttpTransport.fake([Http.response(200, "{}"), Http.response(200, "{\"value\":null}")])
+        let missing: Result<WebDriverSession, HttpError> = try { .Ok(WebDriver.create("http://wd.test", "firefox")?) } catch {
+            HttpError.BadHeader { message } => .Err(HttpError.BadHeader { message }),
+            _ => .Err(HttpError.BadHeader { message: "other".clone() }),
+        }
+        assert missing is .Err(HttpError.BadHeader { message: "WebDriver session id missing" })
+    }
+}

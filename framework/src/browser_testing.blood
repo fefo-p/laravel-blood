@@ -1,0 +1,797 @@
+/// Browser end-to-end testing helpers: zero-process HTML inspection, an in-memory browser
+/// session, Playwright test generation, and a W3C WebDriver HTTP adapter over [[HttpTransport]].
+namespace laravel
+
+/// Extracted anchor from static HTML.
+@derive(Eq, Show)
+pub struct HtmlLink {
+    pub href: str,
+    pub text: str,
+    pub rel: str = "",
+    pub target: str = "",
+}
+
+/// Extracted form input from static HTML.
+@derive(Eq, Show)
+pub struct HtmlInput {
+    pub name: str,
+    pub kind: str = "text",
+    pub value: str = "",
+    pub placeholder: str = "",
+    pub required: bool = false,
+}
+
+/// Extracted form from static HTML.
+@derive(Eq, Show)
+pub struct HtmlForm {
+    pub action: str,
+    pub method: str = "GET",
+    pub inputs: Vec<HtmlInput> = [],
+}
+
+/// Static HTML inspection helpers used by tests and server-side smoke checks.
+pub struct BrowserHtml {}
+
+/// Lowers ASCII letters.
+priv fn html_lower(text: str) -> str {
+    std.text.ascii_lower_str(text)
+}
+
+priv fn find_from_opt(text: str, needle: str, start: u64) -> Option<u64> {
+    try { .Some(std.text.find_from(text, needle, start)?) } catch { std.NotFound { .. } => .None }
+}
+
+/// Extracts an attribute value from a raw start tag (case-insensitive name).
+pub fn BrowserHtml.attr(tag: str, name: str) -> Option<str> {
+    let low: str = html_lower(tag)
+    let needle: str = " ${html_lower(name)}"
+    let start: u64 = 0
+    while start < low.len() {
+        let hit: u64 = match find_from_opt(low, needle, start) {
+            .Some(i) => i,
+            .None => break,
+        }
+        let after: u64 = hit + needle.len()
+        if after >= low.len() { break }
+        let b: u8 = low.byte(after)
+        if b != '=' && b != ' ' && b != '\t' && b != '\n' && b != '\r' && b != '>' && b != '/' {
+            start = after
+            continue
+        }
+        let eq: u64 = match find_from_opt(low, "=", after) {
+            .Some(i) => i,
+            .None => return .None,
+        }
+        let pos: u64 = eq + 1
+        while pos < low.len() && is_html_space(low.byte(pos)) { pos += 1 }
+        if pos >= tag.len() { return .None }
+        let q: u8 = tag.byte(pos)
+        if q == '"' || q == '\'' {
+            let value_start: u64 = pos + 1
+            let end: u64 = value_start
+            while end < tag.len() && tag.byte(end) != q { end += 1 }
+            return .Some(tag[value_start..end].clone())
+        }
+        let value_start: u64 = pos
+        let end: u64 = value_start
+        while end < tag.len() && !is_html_space(tag.byte(end)) && tag.byte(end) != '>' {
+            end += 1
+        }
+        return .Some(tag[value_start..end].clone())
+    }
+    .None
+}
+
+/// Whether start tag `tag` has attribute `name` (boolean attributes included).
+pub fn BrowserHtml.has_attr(tag: str, name: str) -> bool {
+    let low: str = html_lower(tag)
+    let needle: str = " ${html_lower(name)}"
+    let start: u64 = 0
+    while start < low.len() {
+        let hit: u64 = match find_from_opt(low, needle, start) {
+            .Some(i) => i,
+            .None => return false,
+        }
+        let after: u64 = hit + needle.len()
+        if after < low.len() {
+            let b: u8 = low.byte(after)
+            if b == '=' || b == '>' || b == '/' || is_html_space(b) { return true }
+        }
+        start = after
+    }
+    false
+}
+
+priv fn is_html_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+priv fn tag_boundary(low: str, at: u64) -> bool {
+    if at >= low.len() { return false }
+    let b: u8 = low.byte(at)
+    is_html_space(b) || b == '>' || b == '/'
+}
+
+/// All start tags named `name` lowercased for matching, preserving original text.
+pub fn BrowserHtml.tags(html: str, name: str) -> Vec<str> {
+    let low: str = html_lower(html)
+    let needle: str = "<${html_lower(name)}"
+    let out: Vec<str> = []
+    let pos: u64 = 0
+    while pos < html.len() {
+        let hit: u64 = match find_from_opt(low, needle, pos) {
+            .Some(i) => i,
+            .None => break,
+        }
+        let after: u64 = hit + needle.len()
+        if !tag_boundary(low, after) {
+            pos = after
+            continue
+        }
+        let end: u64 = match find_from_opt(low, ">", hit) {
+            .Some(i) => i,
+            .None => low.len() - 1,
+        }
+        out.push(html[hit..end + 1].clone())
+        pos = end + 1
+    }
+    out
+}
+
+/// All start tags in the document regardless of name.
+pub fn BrowserHtml.all_tags(html: str) -> Vec<str> {
+    let low: str = html_lower(html)
+    let out: Vec<str> = []
+    let pos: u64 = 0
+    while pos < html.len() {
+        let hit: u64 = match find_from_opt(low, "<", pos) {
+            .Some(i) => i,
+            .None => break,
+        }
+        if hit + 1 >= html.len() { break }
+        let next: u8 = low.byte(hit + 1)
+        if !((next >= 'a' && next <= 'z')) {
+            pos = hit + 1
+            continue
+        }
+        let end: u64 = match find_from_opt(low, ">", hit) {
+            .Some(i) => i,
+            .None => low.len() - 1,
+        }
+        out.push(html[hit..end + 1].clone())
+        pos = end + 1
+    }
+    out
+}
+
+/// Extracts the document title (`""` when absent).
+pub fn BrowserHtml.title(html: str) -> str {
+    let low: str = html_lower(html)
+    let open: u64 = find_from_opt(low, "<title", 0) ?? low.len()
+    if open >= low.len() { return "" }
+    let gt: u64 = find_from_opt(low, ">", open) ?? return ""
+    let close: u64 = find_from_opt(low, "</title", gt) ?? return html[gt + 1..].clone().trim().clone()
+    if close <= gt + 1 { return "" }
+    decode_entities(html[gt + 1..close].clone()).trim().clone()
+}
+
+/// Plain text rendering of an HTML fragment with entities decoded.
+pub fn BrowserHtml.text(html: str) -> str {
+    let low: str = html_lower(html)
+    let out: str = ""
+    let pos: u64 = 0
+    while pos < html.len() {
+        let lt: u64 = match find_from_opt(low, "<", pos) {
+            .Some(i) => i,
+            .None => {
+                out.push(html[pos..].clone())
+                break
+            },
+        }
+        if lt > pos { out.push(html[pos..lt].clone()) }
+        let gt: u64 = match find_from_opt(low, ">", lt) {
+            .Some(i) => i,
+            .None => break,
+        }
+        pos = gt + 1
+    }
+    decode_entities(out).trim().clone()
+}
+
+/// Decodes common HTML entities.
+pub fn BrowserHtml.decode(text: str) -> str {
+    decode_entities(text)
+}
+
+priv fn decode_entities(raw: str) -> str {
+    let s: str = raw.replace("&nbsp;", " ")
+    s = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&amp;", "&")
+    s
+}
+
+/// Extracts all anchors with href, visible text, rel, and target.
+pub fn BrowserHtml.links(html: str) -> Vec<HtmlLink> {
+    let low: str = html_lower(html)
+    let out: Vec<HtmlLink> = []
+    let pos: u64 = 0
+    while pos < html.len() {
+        let hit: u64 = match find_from_opt(low, "<a", pos) {
+            .Some(i) => i,
+            .None => break,
+        }
+        let after: u64 = hit + 2
+        if !tag_boundary(low, after) {
+            pos = after
+            continue
+        }
+        let end: u64 = match find_from_opt(low, ">", hit) {
+            .Some(i) => i,
+            .None => break,
+        }
+        let tag: str = html[hit..end + 1].clone()
+        if BrowserHtml.attr(tag, "href") is .Some(_) {
+            let href: str = BrowserHtml.attr(tag, "href") ?? ""
+            let rel: str = BrowserHtml.attr(tag, "rel") ?? ""
+            let target: str = BrowserHtml.attr(tag, "target") ?? ""
+            let close: u64 = find_from_opt(low, "</a", end) ?? low.len()
+            let inner: str = if close > end + 1 { html[end + 1..close].clone() } else { "" }
+            out.push(HtmlLink { href, text: BrowserHtml.text(inner), rel, target })
+            pos = if close < low.len() { close + 3 } else { low.len() }
+        } else {
+            pos = end + 1
+        }
+    }
+    out
+}
+
+/// Extracts all forms with action/method and descendant input/select/textarea controls.
+pub fn BrowserHtml.forms(html: str) -> Vec<HtmlForm> {
+    let low: str = html_lower(html)
+    let out: Vec<HtmlForm> = []
+    let pos: u64 = 0
+    while pos < html.len() {
+        let hit: u64 = match find_from_opt(low, "<form", pos) {
+            .Some(i) => i,
+            .None => break,
+        }
+        let after: u64 = hit + 5
+        if !tag_boundary(low, after) {
+            pos = after
+            continue
+        }
+        let end: u64 = match find_from_opt(low, ">", hit) {
+            .Some(i) => i,
+            .None => break,
+        }
+        let tag: str = html[hit..end + 1].clone()
+        let action: str = BrowserHtml.attr(tag, "action") ?? ""
+        let method_raw: str = BrowserHtml.attr(tag, "method") ?? "GET"
+        let method: str = std.text.ascii_upper_str(method_raw.trim().clone())
+        let close: u64 = find_from_opt(low, "</form", end) ?? low.len()
+        let inner: str = if close > end + 1 { html[end + 1..close].clone() } else { "" }
+        let inputs: Vec<HtmlInput> = []
+        for input_tag in BrowserHtml.tags(inner, "input") {
+            let name: str = BrowserHtml.attr(input_tag, "name") ?? ""
+            let kind: str = BrowserHtml.attr(input_tag, "type") ?? "text"
+            let value: str = BrowserHtml.attr(input_tag, "value") ?? ""
+            let placeholder: str = BrowserHtml.attr(input_tag, "placeholder") ?? ""
+            inputs.push(HtmlInput { name, kind: std.text.ascii_lower_str(kind.trim().clone()), value, placeholder, required: BrowserHtml.has_attr(input_tag, "required") })
+        }
+        for textarea in BrowserHtml.tags(inner, "textarea") {
+            let name: str = BrowserHtml.attr(textarea, "name") ?? ""
+            inputs.push(HtmlInput { name, kind: "textarea".clone(), required: BrowserHtml.has_attr(textarea, "required") })
+        }
+        for select in BrowserHtml.tags(inner, "select") {
+            let name: str = BrowserHtml.attr(select, "name") ?? ""
+            inputs.push(HtmlInput { name, kind: "select".clone(), required: BrowserHtml.has_attr(select, "required") })
+        }
+        out.push(HtmlForm { action, method, inputs })
+        pos = if close < low.len() { close + 6 } else { low.len() }
+    }
+    out
+}
+
+/// Whether any tag in `html` matches a compound CSS selector: tag, `#id`, `.class`,
+/// `[attr]`, `[attr=value]`, and combinations (descendant selectors match against the last
+/// compound part).
+pub fn BrowserHtml.matches(html: str, selector: str) -> bool {
+    let trimmed: str = selector.trim().clone()
+    if trimmed.len() == 0 { return false }
+    let parts: Vec<str> = trimmed.split(" ")
+    let last: str = if parts.len() > 0 { parts[parts.len() - 1].clone() } else { trimmed.clone() }
+    let selector_text: str = if last.len() > 0 { last } else { trimmed.clone() }
+    let (body, attr_name, attr_value): (str, str, str) = parse_attr_selector(selector_text)
+    for tag in BrowserHtml.all_tags(html) {
+        if tag_matches(tag, body, attr_name, attr_value) { return true }
+    }
+    false
+}
+
+priv fn parse_attr_selector(sel: str) -> (str, str, str) {
+    let open: u64 = match find_from_opt(sel, "[", 0) {
+        .Some(i) => i,
+        .None => return (sel.clone(), "".clone(), "".clone()),
+    }
+    let close: u64 = match find_from_opt(sel, "]", open) {
+        .Some(i) => i,
+        .None => sel.len(),
+    }
+    let body: str = sel[..open].clone()
+    let inside: str = sel[open + 1..close].clone()
+    let eq: u64 = match find_from_opt(inside, "=", 0) {
+        .Some(i) => i,
+        .None => return (body, inside.trim().clone(), "".clone()),
+    }
+    let name: str = inside[..eq].trim().clone()
+    let raw_value: str = inside[eq + 1..].trim().clone()
+    let value: str = strip_quotes(raw_value)
+    (body, name, value)
+}
+
+priv fn strip_quotes(raw: str) -> str {
+    if raw.len() >= 2 {
+        let first: u8 = raw.byte(0)
+        let last: u8 = raw.byte(raw.len() - 1)
+        if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+            return raw[1..raw.len() - 1].clone()
+        }
+    }
+    raw.clone()
+}
+
+priv fn tag_matches(tag: str, body: str, attr_name: str, attr_value: str) -> bool {
+    let low: str = html_lower(tag)
+    let name_end: u64 = tag_name_end(low)
+    if name_end <= 1 { return false }
+    let tag_name: str = low[1..name_end].clone()
+    if body.len() > 0 {
+        let hash: u64 = find_from_opt(body, "#", 0) ?? body.len()
+        let dot: u64 = find_from_opt(body, ".", 0) ?? body.len()
+        let tag_part: str = body[..min_u64(hash, dot)].clone()
+        if tag_part.len() > 0 && !tag_part.contains("*") && tag_part != tag_name { return false }
+        if hash < body.len() {
+            let id_end: u64 = find_from_opt(body, ".", hash + 1) ?? body.len()
+            let id_sel: str = body[hash + 1..id_end].clone()
+            let id: str = BrowserHtml.attr(tag, "id") ?? ""
+            if id != id_sel { return false }
+        }
+        if dot < body.len() {
+            let class_end: u64 = find_from_opt(body, "#", dot + 1) ?? body.len()
+            let class_sel: str = body[dot + 1..class_end].clone()
+            let classes: str = BrowserHtml.attr(tag, "class") ?? ""
+            if !class_list_contains(classes, class_sel) { return false }
+        }
+    }
+    if attr_name.len() > 0 {
+        if !BrowserHtml.has_attr(tag, attr_name) { return false }
+        if attr_value.len() > 0 {
+            let actual: str = BrowserHtml.attr(tag, attr_name) ?? ""
+            if actual != attr_value { return false }
+        }
+    }
+    true
+}
+
+priv fn tag_name_end(low: str) -> u64 {
+    let i: u64 = 0
+    while i < low.len() {
+        let b: u8 = low.byte(i)
+        if is_html_space(b) || b == '>' || b == '/' { return i }
+        i += 1
+    }
+    low.len()
+}
+
+priv fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+priv fn class_list_contains(classes: str, wanted: str) -> bool {
+    for part in classes.split(" ") {
+        if part == wanted { return true }
+    }
+    false
+}
+
+/// Whether the static HTML contains `text` (plain-text or visible content match).
+pub fn BrowserHtml.see(html: str, text: str) -> bool {
+    html.contains(text.clone()) || BrowserHtml.text(html).contains(text)
+}
+
+/// Network entry captured during a browser session.
+@derive(Eq, Show)
+pub struct NetworkEntry {
+    pub method: str,
+    pub url: str,
+    pub status: u16 = 0,
+    pub resource_type: str = "document",
+}
+
+/// In-memory browser session for deterministic tests and static HTML automation.
+pub struct Browser {
+    pub base_url: str,
+    pub url: str,
+    pub html: str,
+    pub title: str,
+    pub console: Vec<str> = [],
+    pub errors: Vec<str> = [],
+    pub network: Vec<NetworkEntry> = [],
+    pub screenshots: Vec<str> = [],
+    pub history: Vec<str> = [],
+    pub cookies: Map<str, str> = Map.new<str, str>(),
+}
+
+/// Opens a static document at `url` relative to `base_url`.
+pub fn Browser.open(base_url: str, url: str, html: str) -> Browser {
+    let base: str = ensure_slash(base_url)
+    let resolved: str = resolve_url(base, url)
+    Browser {
+        base_url: base,
+        url: resolved.clone(),
+        html: html.clone(),
+        title: BrowserHtml.title(html),
+        history: [resolved],
+    }
+}
+
+/// Replaces the current document, recording history and a document network event.
+pub fn Browser.visit(move b: Browser, url: str, html: str) -> Browser {
+    let resolved: str = resolve_url(b.base_url.clone(), url)
+    b.url = resolved.clone()
+    b.html = html.clone()
+    b.title = BrowserHtml.title(html)
+    b.history.push(resolved.clone())
+    b.network.push(NetworkEntry { method: "GET", url: resolved, status: 200, resource_type: "document" })
+    b
+}
+
+/// Reloads the current URL with updated HTML (adds no history entry).
+pub fn Browser.reload(move b: Browser, html: str) -> Browser {
+    b.html = html.clone()
+    b.title = BrowserHtml.title(html)
+    b
+}
+
+/// Resolves a relative or absolute URL against the current document URL.
+pub fn Browser.resolve(b: Browser, href: str) -> str {
+    resolve_url(b.url.clone(), href)
+}
+
+/// All links in the current document with absolute hrefs resolved.
+pub fn Browser.links(b: Browser) -> Vec<HtmlLink> {
+    let out: Vec<HtmlLink> = []
+    for link in BrowserHtml.links(b.html) {
+        let l: HtmlLink = link.clone()
+        out.push(HtmlLink { href: resolve_url(b.url.clone(), l.href.clone()), text: l.text.clone(), rel: l.rel.clone(), target: l.target.clone() })
+    }
+    out
+}
+
+/// Links whose text matches `label` (case-insensitive contains).
+pub fn Browser.find_link(b: Browser, label: str) -> Option<HtmlLink> {
+    let wanted: str = std.text.ascii_lower_str(label.trim().clone())
+    for link in Browser.links(b) {
+        let text: str = std.text.ascii_lower_str(link.text.trim().clone())
+        if text == wanted || text.contains(wanted) { return .Some(link.clone()) }
+    }
+    .None
+}
+
+/// Follows a link labelled `label` to a mapped HTML document if provided in `pages`.
+pub fn Browser.click(move b: Browser, label: str, pages: Map<str, str>) -> Browser {
+    let link: Option<HtmlLink> = Browser.find_link(b.clone(), label)
+    match link {
+        .Some(found) => {
+            let key: str = found.href.clone()
+            if pages.contains(key.clone()) {
+                b = b.visit(found.href, pages.get(key.clone()) ?? "")
+            } else {
+                b = b.visit(found.href, "")
+            }
+        },
+        .None => {
+            b.errors.push("no link labelled ${label}")
+        },
+    }
+    b
+}
+
+/// Whether the current document matches a CSS selector.
+pub fn Browser.see_selector(b: Browser, selector: str) -> bool {
+    BrowserHtml.matches(b.html, selector)
+}
+
+/// Whether visible text is present in the current document.
+pub fn Browser.see_text(b: Browser, text: str) -> bool {
+    BrowserHtml.see(b.html, text)
+}
+
+/// Returns the value of an input field on the current page by form index and field name.
+pub fn Browser.input_value(b: Browser, form_index: u64, name: str) -> Option<str> {
+    let forms: Vec<HtmlForm> = BrowserHtml.forms(b.html)
+    if form_index >= forms.len() { return .None }
+    for input in forms[form_index].inputs {
+        if input.name == name { return .Some(input.value.clone()) }
+    }
+    .None
+}
+
+/// Appends a console message; `error` type messages also land in `errors`.
+pub fn Browser.record_console(move b: Browser, level: str, message: str) -> Browser {
+    let line: str = "[${level}] ${message}"
+    b.console.push(line.clone())
+    if level == "error" || level == "assert" { b.errors.push(line) }
+    b
+}
+
+/// Records a network response observed by the session.
+pub fn Browser.record_network(move b: Browser, method: str, url: str, status: u16, resource_type: str) -> Browser {
+    b.network.push(NetworkEntry { method: method.clone(), url: url.clone(), status, resource_type: resource_type.clone() })
+    b
+}
+
+/// Records a screenshot path on the session.
+pub fn Browser.screenshot(move b: Browser, path: str) -> Browser {
+    b.screenshots.push(path.clone())
+    b
+}
+
+/// Most recently recorded screenshot path, or `""`.
+pub fn Browser.last_screenshot(b: Browser) -> str {
+    if b.screenshots.len() == 0 { return "" }
+    b.screenshots[b.screenshots.len() - 1].clone()
+}
+
+/// Sets a browser cookie value.
+pub fn Browser.set_cookie(move b: Browser, name: str, value: str) -> Browser {
+    b.cookies.insert(name.clone(), value.clone())
+    b
+}
+
+/// Builds a form submission URL (GET query string) for `form_index` from field values.
+pub fn Browser.form_action(b: Browser, form_index: u64) -> Option<str> {
+    let forms: Vec<HtmlForm> = BrowserHtml.forms(b.html)
+    if form_index >= forms.len() { return .None }
+    .Some(resolve_url(b.url.clone(), forms[form_index].action.clone()))
+}
+
+priv fn ensure_slash(base: str) -> str {
+    if base.ends_with("/") { base.clone() } else { "${base}/" }
+}
+
+priv fn resolve_url(base: str, href: str) -> str {
+    if href.len() == 0 { return base.clone() }
+    if href.starts_with("#") { return base.clone() }
+    let parsed: Option<std.url.Url> = try { .Some(std.url.resolve(base, href)?) } catch { std.Malformed { .. } => .None }
+    match parsed {
+        .Some(u) => std.url.Url.href(u),
+        .None => href.clone(),
+    }
+}
+
+/// One step in a generated Playwright test.
+@derive(Eq, Show)
+pub struct BrowserStep {
+    pub action: str,
+    pub selector: str = "",
+    pub value: str = "",
+    pub key: str = "",
+    pub ms: u64 = 0,
+}
+
+/// Playwright generation settings.
+@derive(Eq, Show)
+pub struct PlaywrightConfig {
+    pub base_url: str = "http://localhost:8000",
+    pub browser: str = "chromium",
+    pub headless: bool = true,
+    pub viewport_width: u64 = 1280,
+    pub viewport_height: u64 = 720,
+    pub timeout_ms: u64 = 5000,
+}
+
+/// Step builders and Playwright test-script generation.
+pub struct Playwright {}
+
+/// Creates a default Playwright configuration for `base_url`.
+pub fn Playwright.config(base_url: str) -> PlaywrightConfig {
+    PlaywrightConfig { base_url: base_url.clone() }
+}
+
+/// Visit URL step.
+pub fn Playwright.visit(url: str) -> BrowserStep { BrowserStep { action: "visit", value: url.clone() } }
+/// Click selector step.
+pub fn Playwright.click(selector: str) -> BrowserStep { BrowserStep { action: "click", selector: selector.clone() } }
+/// Fill an input step.
+pub fn Playwright.fill(selector: str, value: str) -> BrowserStep { BrowserStep { action: "fill", selector: selector.clone(), value: value.clone() } }
+/// Select an option step.
+pub fn Playwright.select(selector: str, value: str) -> BrowserStep { BrowserStep { action: "select", selector: selector.clone(), value: value.clone() } }
+/// Check a checkbox/radio step.
+pub fn Playwright.check(selector: str) -> BrowserStep { BrowserStep { action: "check", selector: selector.clone() } }
+/// Press a key on the page step.
+pub fn Playwright.press(key: str) -> BrowserStep { BrowserStep { action: "press", key: key.clone() } }
+/// Expect visible text step.
+pub fn Playwright.expect_text(text: str) -> BrowserStep { BrowserStep { action: "expect_text", value: text.clone() } }
+/// Expect selector visible step.
+pub fn Playwright.expect_visible(selector: str) -> BrowserStep { BrowserStep { action: "expect_visible", selector: selector.clone() } }
+/// Expect current URL step.
+pub fn Playwright.expect_url(url: str) -> BrowserStep { BrowserStep { action: "expect_url", value: url.clone() } }
+/// Wait milliseconds step.
+pub fn Playwright.wait_ms(ms: u64) -> BrowserStep { BrowserStep { action: "wait", ms } }
+/// Screenshot step.
+pub fn Playwright.screenshot(path: str) -> BrowserStep { BrowserStep { action: "screenshot", value: path.clone() } }
+
+/// Generates a complete `@playwright/test` spec. Console messages and network responses are
+/// captured into arrays available during the test body.
+pub fn Playwright.test_file(name: str, steps: Vec<BrowserStep>, cfg: PlaywrightConfig) -> str {
+    let out: str = "const { test, expect } = require('@playwright/test');\n"
+    out.push("test.use({ headless: ${cfg.headless}, viewport: { width: ${cfg.viewport_width}, height: ${cfg.viewport_height} }, baseURL: ${std.json.encode(cfg.base_url.clone())} });\n")
+    out.push("test(${std.json.encode(name.clone())}, async ({ page }) => {\n")
+    out.push("  page.setDefaultTimeout(${cfg.timeout_ms});\n")
+    out.push("  const consoleMessages = [];\n")
+    out.push("  page.on('console', msg => consoleMessages.push({ type: msg.type(), text: msg.text() }));\n")
+    out.push("  const networkResponses = [];\n")
+    out.push("  page.on('response', res => networkResponses.push({ url: res.url(), status: res.status() }));\n")
+    for step in steps {
+        out.push("  ")
+        out.push(playwright_step(step, cfg.clone()))
+        out.push("\n")
+    }
+    out.push("});\n")
+    out
+}
+
+/// Generates a Playwright script fragment for one step (without leading indentation).
+pub fn Playwright.step(step: BrowserStep, cfg: PlaywrightConfig) -> str {
+    playwright_step(step, cfg)
+}
+
+priv fn playwright_step(step: BrowserStep, cfg: PlaywrightConfig) -> str {
+    let base: str = ensure_slash(cfg.base_url.clone())
+    match step.action {
+        "visit" => "await page.goto(new URL(${std.json.encode(step.value)}, ${std.json.encode(base)}).href, { waitUntil: 'networkidle' });",
+        "click" => "await page.locator(${std.json.encode(step.selector)}).click();",
+        "fill" => "await page.locator(${std.json.encode(step.selector)}).fill(${std.json.encode(step.value)});",
+        "select" => "await page.locator(${std.json.encode(step.selector)}).selectOption(${std.json.encode(step.value)});",
+        "check" => "await page.locator(${std.json.encode(step.selector)}).check();",
+        "press" => "await page.keyboard.press(${std.json.encode(step.key)});",
+        "expect_text" => "await expect(page.getByText(${std.json.encode(step.value)})).toBeVisible();",
+        "expect_visible" => "await expect(page.locator(${std.json.encode(step.selector)})).toBeVisible();",
+        "expect_url" => "await expect(page).toHaveURL(${std.json.encode(step.value)});",
+        "wait" => "await page.waitForTimeout(${step.ms});",
+        "screenshot" => "await page.screenshot({ path: ${std.json.encode(step.value)}, fullPage: true });",
+        _ => "// unknown browser step: ${step.action}",
+    }
+}
+
+/// Parsed WebDriver session handle.
+@derive(Eq, Show)
+pub struct WebDriverSession {
+    pub base_url: str,
+    pub session_id: str,
+}
+
+/// W3C WebDriver HTTP adapter over [[HttpTransport]] (default endpoint `http://127.0.0.1:4444`).
+pub struct WebDriver {}
+
+/// Normalizes a WebDriver base URL.
+pub fn WebDriver.base(url: str) -> str {
+    let trimmed: str = url.trim().clone()
+    if trimmed.ends_with("/") { trimmed } else { "${trimmed}/" }
+}
+
+/// Creates a new WebDriver session for `browser` (for example `chrome` or `firefox`).
+pub fn WebDriver.create(base_url: str, browser: str) -> WebDriverSession needs { HttpTransport } fails { HttpError } {
+    let base: str = WebDriver.base(base_url)
+    let body: str = "{\"capabilities\":{\"alwaysMatch\":{\"browserName\":${std.json.encode(browser.clone())}}}}"
+    let res: HttpResponse = Http.post("${base}session").header("Content-Type", "application/json").body(body).send()?
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+    let sid: str = json_string_field(res.body, "sessionId")
+        ?? json_string_field(res.body, "session id")
+        ?? ""
+    if sid.len() == 0 { fail HttpError.BadHeader { message: "WebDriver session id missing" } }
+    WebDriverSession { base_url: base, session_id: sid }
+}
+
+/// Navigates the session to `url`.
+pub fn WebDriver.navigate(s: WebDriverSession, url: str) -> () needs { HttpTransport } fails { HttpError } {
+    let res: HttpResponse = Http.post("${s.base_url}session/${s.session_id}/url")
+        .header("Content-Type", "application/json")
+        .body("{\"url\":${std.json.encode(url.clone())}}")
+        .send()?
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+}
+
+/// Finds the first element matching CSS `selector`, returning its WebDriver element id.
+pub fn WebDriver.find(s: WebDriverSession, selector: str) -> str needs { HttpTransport } fails { HttpError } {
+    let body: str = "{\"using\":\"css selector\",\"value\":${std.json.encode(selector.clone())}}"
+    let res: HttpResponse = Http.post("${s.base_url}session/${s.session_id}/element")
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()?
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+    let id: str = json_string_field(res.body, "element-6066-11e4-a52e-4f735466cecf")
+        ?? json_string_field(res.body, "ELEMENT")
+        ?? ""
+    if id.len() == 0 { fail HttpError.BadHeader { message: "WebDriver element id missing" } }
+    id
+}
+
+/// Clicks an element id returned by [[WebDriver.find]].
+pub fn WebDriver.click(s: WebDriverSession, element_id: str) -> () needs { HttpTransport } fails { HttpError } {
+    let res: HttpResponse = Http.post("${s.base_url}session/${s.session_id}/element/${element_id}/click")
+        .header("Content-Type", "application/json")
+        .body("{}")
+        .send()?
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+}
+
+/// Types text into an element id returned by [[WebDriver.find]].
+pub fn WebDriver.type_text(s: WebDriverSession, element_id: str, text: str) -> () needs { HttpTransport } fails { HttpError } {
+    let chars: str = "["
+    let bytes: [u8] = text
+    let first: bool = true
+    for b in bytes {
+        if !first { chars.push(",") }
+        first = false
+        let ch: str = std.text.from_utf8([b]) ?? ""
+        chars.push(std.json.encode(ch))
+    }
+    chars.push("]")
+    let body: str = "{\"text\":${std.json.encode(text.clone())},\"value\":${chars}}"
+    let res: HttpResponse = Http.post("${s.base_url}session/${s.session_id}/element/${element_id}/value")
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()?
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+}
+
+/// Returns the current URL reported by the WebDriver session.
+pub fn WebDriver.current_url(s: WebDriverSession) -> str needs { HttpTransport } fails { HttpError } {
+    let res: HttpResponse = Http.get("${s.base_url}session/${s.session_id}/url").send()?
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+    json_string_field(res.body, "value") ?? ""
+}
+
+/// Captures a screenshot, returning the base64 payload.
+pub fn WebDriver.screenshot(s: WebDriverSession) -> str needs { HttpTransport } fails { HttpError } {
+    let res: HttpResponse = Http.get("${s.base_url}session/${s.session_id}/screenshot").send()?
+    if !res.is_ok() { fail HttpError.Status { status: res.status } }
+    json_string_field(res.body, "value") ?? ""
+}
+
+/// Deletes the session.
+pub fn WebDriver.delete(s: WebDriverSession) -> () needs { HttpTransport } fails { HttpError } {
+    let res: HttpResponse = Http.delete("${s.base_url}session/${s.session_id}").send()?
+    if !res.is_ok() && res.status != 404 { fail HttpError.Status { status: res.status } }
+}
+
+priv fn json_string_field(json: str, key: str) -> Option<str> {
+    let needle: str = "\"${key}\""
+    let start: u64 = json.find(needle) ?? json.len()
+    if start >= json.len() { return .None }
+    let after: u64 = start + needle.len()
+    let colon: u64 = std.text.find_from(json, ":", after) ?? return .None
+    let pos: u64 = colon + 1
+    while pos < json.len() {
+        let b: u8 = json.byte(pos)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' { pos += 1 } else { break }
+    }
+    if pos >= json.len() || json.byte(pos) != '"' { return .None }
+    pos += 1
+    let out: str = ""
+    while pos < json.len() {
+        let b: u8 = json.byte(pos)
+        if b == '\\' && pos + 1 < json.len() {
+            pos += 1
+            let esc: u8 = json.byte(pos)
+            if esc == 'n' { out.push("\n") } else if esc == 'r' { out.push("\r") } else if esc == 't' { out.push("\t") } else if esc == '"' || esc == '\\' || esc == '/' { out.push(std.text.from_utf8([esc]) ?? "") }
+            pos += 1
+            continue
+        }
+        if b == '"' { return .Some(out) }
+        out.push(std.text.from_utf8([b]) ?? "")
+        pos += 1
+    }
+    .None
+}
