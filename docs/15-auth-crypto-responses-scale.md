@@ -74,7 +74,7 @@ if ActionToken.verify(.PasswordReset, token, user_id, APP_KEY, now_ms) {
 
 Use `.EmailVerification` for verification links. Tokens are rejected after their expiry, for another purpose, or with a different secret.
 
-The starter auth scaffolding uses these tokens for password reset (`/password/forgot`, `/password/reset`) and email verification (`/email/verify`). Registration sends a verification link; `REQUIRE_EMAIL_VERIFICATION=true` blocks sign-in until the account is verified, and `/email/verify/resend` issues a fresh link for unverified accounts. The account page shows verified/unverified status. Password reset and verification emails are sent with `Mail.try_send`, so SMTP failures are logged and reported instead of being silently ignored.
+The starter auth scaffolding uses these tokens for password reset (`/password/forgot`, `/password/reset`) and email verification (`/email/verify`). Registration sends a verification link; `REQUIRE_EMAIL_VERIFICATION=true` blocks sign-in and treats any existing unverified session as a guest (clearing it on protected routes) until the account is verified, and `/email/verify/resend` issues a fresh link for unverified accounts. The account page shows verified/unverified status. Password reset and verification emails are sent with `Mail.try_send`, so SMTP failures are logged and reported instead of being silently ignored.
 
 ## Personal API tokens
 

@@ -20,7 +20,7 @@ fn render_auth_page(settings: laravel.AppSettings, title: str, template: str, cs
     laravel.render_shell(settings, shell)
 }
 
-fn auth_form_page(req: laravel.Request, settings: laravel.AppSettings, title: str, template: str) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+fn auth_form_page(req: laravel.Request, settings: laravel.AppSettings, title: str, template: str) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let ctx: WebContext = begin_web(req, settings)?
     let page: str = render_auth_page(settings, title, template, ctx.csrf, ctx.flash, ctx.authenticated)
     laravel.Response.html(200, page).with_cookie(ctx.cookie)
@@ -142,8 +142,8 @@ fn reset_template() -> str {
 </section>"#
 }
 
-pub fn login_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
-    if laravel.Auth.require_guest(req, now_ms(), "/account") is .Some(res) { return res }
+pub fn login_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    if require_verified_guest(req, settings, now_ms(), "/account")? is .Some(res) { return res }
     auth_form_page(req, settings, "Sign in", login_template())?
 }
 
@@ -189,8 +189,8 @@ pub fn login_submit(req: laravel.Request, settings: laravel.AppSettings) -> lara
     res
 }
 
-pub fn register_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
-    if laravel.Auth.require_guest(req, now_ms(), "/account") is .Some(res) { return res }
+pub fn register_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    if require_verified_guest(req, settings, now_ms(), "/account")? is .Some(res) { return res }
     auth_form_page(req, settings, "Create account", register_template())?
 }
 
@@ -255,7 +255,7 @@ pub fn logout_submit(req: laravel.Request, settings: laravel.AppSettings) -> lar
 
 pub fn account_page(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let now: u64 = now_ms()
-    if laravel.Auth.require_user(req, now, "/login") is .Some(res) { return res }
+    if require_verified_user(req, settings, now, "/login")? is .Some(res) { return res }
     let session: laravel.Session = start_session(req, now)?
     let user_id: u64 = laravel.Auth.id(session) ?? 0
     let .Some(user) = user_by_id(user_id.to_i64())? else {
@@ -281,7 +281,7 @@ pub fn account_page(req: laravel.Request, settings: laravel.AppSettings) -> lara
     laravel.Response.html(200, laravel.render_shell(settings, shell)).with_cookie(ctx.cookie)
 }
 
-pub fn forgot_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+pub fn forgot_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     auth_form_page(req, settings, "Reset password", forgot_template())?
 }
 
@@ -313,7 +313,7 @@ pub fn forgot_submit(req: laravel.Request, settings: laravel.AppSettings) -> lar
     flash_redirect(req, settings, "/login", "If that email exists, a reset link has been sent.")?
 }
 
-pub fn resend_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+pub fn resend_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     auth_form_page(req, settings, "Resend verification email", resend_template())?
 }
 
@@ -347,7 +347,7 @@ pub fn resend_submit(req: laravel.Request, settings: laravel.AppSettings) -> lar
     flash_redirect(req, settings, "/login", "If that account needs verification, a new link has been sent.")?
 }
 
-pub fn reset_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+pub fn reset_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let token: str = req.query("token") ?? ""
     let email: str = req.query("email") ?? ""
     let ctx: WebContext = begin_web(req, settings)?

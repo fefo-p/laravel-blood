@@ -15,7 +15,7 @@ The `laravel-blood` installer fetched this app's skeleton and vendored packages 
 
 Edit `.env` and restart `blood run` to change branding, session settings, `CORS_ALLOWED_ORIGINS` (comma-separated API origins; empty denies all), or the database driver. The placeholder `APP_KEY` is accepted only in `local`/`testing`; elsewhere boot requires at least 32 bytes of strong random key material (generate with `laravel-blood -k .` or `openssl rand -base64 32`, optionally prefixed with `base64:`).
 The default SQLite file is `database.db` (gitignored; delete `database.db*` to reset); it and its sidecars are restricted to `0600`.
-Mail defaults to `MAIL_MAILER=log` in `local`/`testing` (password reset and verification emails are rendered to `storage/logs/laravel.log`) and to SMTP elsewhere; set `MAIL_MAILER=smtp` with real SMTP settings for delivered email. Registration sends an email-verification link; set `REQUIRE_EMAIL_VERIFICATION=true` to block sign-in until verified, and use `/email/verify/resend` to issue a fresh verification link.
+Mail defaults to `MAIL_MAILER=log` in `local`/`testing` (password reset and verification emails are rendered to `storage/logs/laravel.log`) and to SMTP elsewhere; set `MAIL_MAILER=smtp` with real SMTP settings for delivered email. Registration sends an email-verification link; set `REQUIRE_EMAIL_VERIFICATION=true` to block sign-in and authenticated access (including existing unverified sessions) until verified, and use `/email/verify/resend` to issue a fresh verification link.
 
 ## Documentation
 

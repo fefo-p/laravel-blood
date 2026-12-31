@@ -532,9 +532,13 @@ fn demo_handle_notification(req: laravel.Request, settings: laravel.AppSettings,
     let action_text: str = result.string("action_text") ?? ""
     let now: u64 = now_ms()
     let session: laravel.Session = start_session(req, now)?
-    let user_id: i64 = match laravel.Auth.id(session) {
-        .Some(id) => id.to_i64(),
-        .None => 0,
+    let user_id: i64 = if session_authenticated(session, settings)? {
+        match laravel.Auth.id(session) {
+            .Some(id) => id.to_i64(),
+            .None => 0,
+        }
+    } else {
+        0
     }
     let queue: laravel.DatabaseQueue<DemoNotificationJob> = laravel.DatabaseQueue.open()?
     queue.set_max_attempts(3)

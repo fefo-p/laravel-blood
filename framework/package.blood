@@ -1,6 +1,6 @@
 Package {
     name: "laravel_bloodline"
-    version: "0.35.4"
+    version: "0.35.5"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: [.Env]
     deps: [

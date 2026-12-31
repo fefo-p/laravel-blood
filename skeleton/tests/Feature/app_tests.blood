@@ -850,6 +850,68 @@ test "email verification can be required before login and resend issues a fresh 
     }
 }
 
+test "unverified accounts cannot access authenticated areas when verification is required" {
+    let settings: AppSettings = AppSettings { app_env: "testing", require_email_verification: true }
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Live,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        let application: laravel.Application<()> = build_app_with(settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        let register_page: laravel.TestResponse = client.get(application, "/register")
+        let csrf: str = form_token(register_page.text() ?? "")
+        let registered: laravel.TestResponse = client.post_form(
+            application,
+            "/register",
+            "_token=$csrf&name=Ada&email=ada%40example.com&password=password123&password_confirmation=password123",
+        )
+        assert registered.status_is(303) && registered.location() == .Some("/login")
+        let .Some(user) = app.user_by_email("ada@example.com")? else { assert false; return }
+        assert user.email_verified_at_ms is .None
+
+        let now: u64 = app.now_ms()
+        let session: laravel.Session = laravel.Sessions.begin(laravel.Request.get("/"), now)?
+        laravel.Auth.login(mut session, user.id.to_u64())
+        let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
+        let stale: laravel.TestClient = laravel.TestClient.new()
+        stale.set_cookie(settings.session_cookie, cookie.value)
+
+        let account: laravel.TestResponse = stale.get(application, "/account")
+        assert account.status_is(302) && account.location() == .Some("/login")
+        let login_page: laravel.TestResponse = stale.get(application, "/login")
+        assert login_page.status_is(200)
+        assert login_page.see("Please verify your email address")
+        let home: laravel.TestResponse = stale.get(application, "/")
+        assert home.status_is(200)
+        assert !home.see("href=\"/account\"")
+
+        let mail_text: str = (Mail.last() ?? MailMessage.new("", "", "")).text_body ?? ""
+        let token: str = extract_query_value(mail_text, "token")
+        let verified: laravel.TestResponse = client.get(application, "/email/verify?token=$token&email=ada%40example.com")
+        assert verified.status_is(303) && verified.location() == .Some("/login")
+        let login_csrf: str = form_token(client.get(application, "/login").text() ?? "")
+        let logged_in: laravel.TestResponse = client.post_form(
+            application,
+            "/login",
+            "_token=$login_csrf&email=ada%40example.com&password=password123",
+        )
+        assert logged_in.status_is(303) && logged_in.location() == .Some("/")
+        let account_ok: laravel.TestResponse = client.get(application, "/account")
+        assert account_ok.status_is(200)
+    }
+}
+
 test "docs interactive demos show configuration and log every action" {
     let demo_settings: AppSettings = AppSettings {
         app_env: "testing",
