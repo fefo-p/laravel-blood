@@ -1,0 +1,123 @@
+namespace laravel
+
+priv fn bytes_contains(data: Vec<u8>, needle: str) -> bool {
+    let n: Vec<u8> = std.bytes.of_str(needle)
+    if n.len() == 0 { return true }
+    if data.len() < n.len() { return false }
+    for i in 0..data.len() - n.len() + 1 {
+        let ok: bool = true
+        for j in 0..n.len() {
+            if data[i + j] != n[j] {
+                ok = false
+                break
+            }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+test "PDF builder lays out headings, text, tables, pages, and valid xref output" {
+    let doc: PdfDocument = Pdf.new("Invoice (Q4) & Co", "Acme Ltd")
+        .heading("Quarterly report", 1)
+        .text("Revenue grew (net) by 15% over \\ last quarter.")
+        .table(["Item", "Qty", "Total"], [["Widget", "2", "$20"], ["Gadget", "1", "$15"]])
+        .spacer(12)
+        .page_break()
+        .heading("Appendix", 2)
+        .text("Thank you for your business.")
+    assert doc.width == 595 && doc.height == 842 && doc.margin == 50
+    let resized: PdfDocument = doc.clone().page_size(612, 792, 40).page_size(0, 0, 36)
+    assert resized.width == 612 && resized.height == 792 && resized.margin == 36
+    let a4: PdfDocument = doc.clone().page_size(0, 0, 50)
+    assert a4.width == 595 && a4.height == 842
+    assert Pdf.page_count(doc.clone()) == 2
+    assert Pdf.page_count(Pdf.new("Empty", "")) == 1
+
+    let long: PdfDocument = Pdf.new("Long", "Author")
+    for i in 0..80 { long = long.text("Paragraph number ${i} with enough words to wrap across multiple lines in the PDF layout engine and force pagination to continue.") }
+    assert Pdf.page_count(long.clone()) > 1
+
+    let rendered: str = Pdf.render(doc.clone())
+    assert rendered.starts_with("%PDF-1.4\n")
+    assert rendered.contains("/Type /Catalog /Pages 2 0 R")
+    assert rendered.contains("/Type /Pages /Kids [6 0 R 8 0 R] /Count 2")
+    assert rendered.contains("/BaseFont /Helvetica")
+    assert rendered.contains("/BaseFont /Helvetica-Bold")
+    assert rendered.contains("/Title (Invoice \\(Q4\\) & Co) /Author (Acme Ltd)")
+    assert rendered.contains("/MediaBox [0 0 595 842]")
+    assert rendered.contains("(Quarterly report) Tj")
+    assert rendered.contains("(Revenue grew \\(net\\) by 15% over \\\\ last quarter.) Tj")
+    assert rendered.contains("(Item | Qty | Total) Tj")
+    assert rendered.contains("(Widget | 2 | $20) Tj")
+    assert rendered.contains("(Thank you for your business.) Tj")
+    assert rendered.contains("xref\n0 ")
+    assert rendered.contains("0000000000 65535 f \n")
+    assert rendered.contains("trailer\n<< /Size ")
+    assert rendered.contains("/Root 1 0 R /Info 5 0 R >>")
+    assert rendered.contains("startxref\n")
+    assert rendered.contains("%%EOF\n")
+    let bytes: Vec<u8> = Pdf.bytes(doc)
+    assert bytes.len() > 500 && bytes[0] == '%' && bytes[1] == 'P'
+}
+
+test "CSV, SpreadsheetML, XLSX, and DOCX writers produce valid structured documents" {
+    let rows: Vec<Vec<str>> = [
+        ["Name", "Note", "Amount"],
+        ["Ada, Lovelace", "Said \"hello\"", "10.50"],
+        ["Line\nBreak", "Plain", "0"],
+    ]
+    let csv: str = Spreadsheet.csv(rows.clone())
+    assert csv == "Name,Note,Amount\r\n\"Ada, Lovelace\",\"Said \"\"hello\"\"\",10.50\r\n\"Line\nBreak\",Plain,0\r\n"
+    assert Spreadsheet.csv_field("simple") == "simple"
+    assert Spreadsheet.csv_field("a,b") == "\"a,b\""
+    assert Spreadsheet.csv_field("a\"b") == "\"a\"\"b\""
+
+    let xml: str = Spreadsheet.spreadsheetml("Sales & <Q4>", rows.clone())
+    assert xml.starts_with("<?xml version=\"1.0\"")
+    assert xml.contains("xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\"")
+    assert xml.contains("<Worksheet ss:Name=\"Sales &amp; &lt;Q4&gt;\">")
+    assert xml.contains("<Cell><Data ss:Type=\"String\">Ada, Lovelace</Data></Cell>")
+    assert xml.contains("Said &quot;hello&quot;")
+
+    let xlsx: Vec<u8> = Spreadsheet.xlsx("Sales & <Q4>", rows.clone())
+    assert xlsx.len() > 1000
+    assert xlsx[0] == 0x50 && xlsx[1] == 0x4b
+    assert bytes_contains(xlsx.clone(), "[Content_Types].xml")
+    assert bytes_contains(xlsx.clone(), "_rels/.rels")
+    assert bytes_contains(xlsx.clone(), "xl/workbook.xml")
+    assert bytes_contains(xlsx.clone(), "xl/worksheets/sheet1.xml")
+    assert bytes_contains(xlsx.clone(), "xl/styles.xml")
+    assert bytes_contains(xlsx.clone(), "name=\"Sales &amp; &lt;Q4&gt;\"")
+    assert bytes_contains(xlsx.clone(), "<c r=\"A2\" t=\"inlineStr\"><is><t xml:space=\"preserve\">Ada, Lovelace</t></is></c>")
+    assert bytes_contains(xlsx.clone(), "Said &quot;hello&quot;")
+    assert bytes_contains(xlsx.clone(), "Line\nBreak")
+
+    let docx: Vec<u8> = Documents.docx("Report <2026> & Co", ["First paragraph.", "Second & <last>."])
+    assert docx[0] == 0x50 && docx[1] == 0x4b
+    assert bytes_contains(docx.clone(), "word/document.xml")
+    assert bytes_contains(docx.clone(), "Report &lt;2026&gt; &amp; Co")
+    assert bytes_contains(docx.clone(), "Second &amp; &lt;last&gt;.")
+    assert bytes_contains(docx.clone(), "<w:sectPr/>")
+    assert !bytes_contains(Documents.docx("", []), "First paragraph.")
+
+    let pdf: Response = Documents.pdf("quarterly report\".pdf", Pdf.new("Q4", "Acme").text("Hello"))
+    assert pdf.status == 200
+    assert pdf.header("Content-Type") == .Some("application/pdf")
+    assert pdf.header("X-Content-Type-Options") == .Some("nosniff")
+    assert pdf.header("Content-Disposition") == .Some("attachment; filename=\"quarterly report.pdf\"")
+    assert (pdf.text_body() ?? "").starts_with("%PDF-1.4")
+
+    let csv_res: Response = Documents.csv("report.csv", rows.clone())
+    assert csv_res.header("Content-Type") == .Some("text/csv; charset=utf-8")
+    assert csv_res.header("Content-Disposition") == .Some("attachment; filename=\"report.csv\"")
+    assert (csv_res.text_body() ?? "").contains("Ada, Lovelace")
+    let xlsx_res: Response = Documents.xlsx("report.xlsx", "Data", rows.clone())
+    assert xlsx_res.header("Content-Type") == .Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    assert xlsx_res.body.len() > 1000
+    let docx_res: Response = Documents.docx_response("report.docx", "Title", ["Body"])
+    assert docx_res.header("Content-Type") == .Some("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    let text_res: Response = Documents.attachment_text("../evil.txt", "text/plain", "hello")
+    assert text_res.header("Content-Disposition") == .Some("attachment; filename=\"..evil.txt\"")
+    assert Documents.attachment_bytes("", "application/octet-stream", [1u8, 2u8]).header("Content-Disposition") == .Some("attachment; filename=\"download\"")
+}

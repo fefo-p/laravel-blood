@@ -1,0 +1,491 @@
+/// Dependency-free report and document generation: PDF layout/writer, CSV/SpreadsheetML/XLSX
+/// workbooks, minimal DOCX writer, and download/attachment responses.
+namespace laravel
+
+/// One block inside a PDF document.
+@derive(Eq, Show)
+pub struct PdfBlock {
+    pub kind: str,
+    pub text: str = "",
+    pub size: u64 = 11,
+    pub headers: Vec<str> = [],
+    pub rows: Vec<Vec<str>> = [],
+}
+
+/// Fluent PDF document builder (A4 by default, integer point coordinates).
+@derive(Eq, Show)
+pub struct PdfDocument {
+    pub title: str,
+    pub author: str = "",
+    pub width: u64 = 595,
+    pub height: u64 = 842,
+    pub margin: u64 = 50,
+    pub blocks: Vec<PdfBlock> = [],
+}
+
+/// PDF building and rendering helpers.
+pub struct Pdf {}
+
+/// Creates an A4 PDF document with title and author metadata.
+pub fn Pdf.new(title: str, author: str) -> PdfDocument {
+    PdfDocument { title: title.clone(), author: author.clone() }
+}
+
+/// Sets page dimensions and margins in points.
+pub fn PdfDocument.page_size(move doc: PdfDocument, width: u64, height: u64, margin: u64) -> PdfDocument {
+    if width > 0 { doc.width = width }
+    if height > 0 { doc.height = height }
+    doc.margin = margin
+    doc
+}
+
+/// Appends a heading; level 1 is 24pt, level 2 17pt, level 3 13pt, deeper 11pt.
+pub fn PdfDocument.heading(move doc: PdfDocument, text: str, level: u64) -> PdfDocument {
+    let size: u64 = if level <= 1 { 24 } else if level == 2 { 17 } else if level == 3 { 13 } else { 11 }
+    doc.blocks.push(PdfBlock { kind: "heading", text: text.clone(), size })
+    doc
+}
+
+/// Appends a regular body paragraph.
+pub fn PdfDocument.text(move doc: PdfDocument, text: str) -> PdfDocument {
+    doc.blocks.push(PdfBlock { kind: "text", text: text.clone(), size: 11 })
+    doc
+}
+
+/// Appends a table with a bold header row and body rows.
+pub fn PdfDocument.table(move doc: PdfDocument, headers: Vec<str>, rows: Vec<Vec<str>>) -> PdfDocument {
+    doc.blocks.push(PdfBlock { kind: "table", size: 10, headers: headers.clone(), rows: rows.clone() })
+    doc
+}
+
+/// Appends vertical whitespace in points.
+pub fn PdfDocument.spacer(move doc: PdfDocument, points: u64) -> PdfDocument {
+    doc.blocks.push(PdfBlock { kind: "spacer", size: points })
+    doc
+}
+
+/// Forces the next block onto a new page.
+pub fn PdfDocument.page_break(move doc: PdfDocument) -> PdfDocument {
+    doc.blocks.push(PdfBlock { kind: "page_break" })
+    doc
+}
+
+priv struct PdfLine {
+    priv text: str,
+    priv size: u64,
+    priv bold: bool,
+}
+
+/// Computes the number of pages after layout/pagination.
+pub fn Pdf.page_count(doc: PdfDocument) -> u64 {
+    layout_pages(doc).len()
+}
+
+/// Renders `doc` as a complete PDF 1.4 document string with a valid xref table.
+pub fn Pdf.render(doc: PdfDocument) -> str {
+    let pages: Vec<Vec<PdfLine>> = layout_pages(doc.clone())
+    let page_count: u64 = pages.len()
+    let objects: Vec<str> = []
+    objects.push("<< /Type /Catalog /Pages 2 0 R >>")
+    let kids: str = ""
+    for i in 0..page_count {
+        if i > 0 { kids.push(" ") }
+        let page_id: u64 = 6 + i * 2
+        kids.push("${page_id} 0 R")
+    }
+    objects.push("<< /Type /Pages /Kids [${kids}] /Count ${page_count} >>")
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>")
+    objects.push("<< /Title (${pdf_escape(doc.title)}) /Author (${pdf_escape(doc.author)}) /Producer (Laravel Bloodline) >>")
+    for i in 0..page_count {
+        let content_id: u64 = 7 + i * 2
+        objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${doc.width} ${doc.height}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${content_id} 0 R >>")
+        let stream: str = render_page_stream(pages[i].clone(), doc.clone())
+        objects.push("<< /Length ${stream.len()} >>\nstream\n${stream}\nendstream")
+    }
+    let out: str = "%PDF-1.4\n"
+    let offsets: Vec<u64> = []
+    for i in 0..objects.len() {
+        offsets.push(out.len())
+        out.push("${i + 1} 0 obj\n")
+        out.push(objects[i].clone())
+        out.push("\nendobj\n")
+    }
+    let xref_at: u64 = out.len()
+    out.push("xref\n0 ${objects.len() + 1}\n0000000000 65535 f \n")
+    for i in 0..offsets.len() {
+        let off: u64 = offsets[i]
+        let digits: str = "${off}"
+        let pad: u64 = if digits.len() >= 10 { 0 } else { 10 - digits.len() }
+        for j in 0..pad { out.push("0") }
+        out.push("${digits} 00000 n \n")
+    }
+    out.push("trailer\n<< /Size ${objects.len() + 1} /Root 1 0 R /Info 5 0 R >>\nstartxref\n${xref_at}\n%%EOF\n")
+    out
+}
+
+/// Byte representation of a rendered PDF document.
+pub fn Pdf.bytes(doc: PdfDocument) -> Vec<u8> {
+    std.bytes.of_str(Pdf.render(doc))
+}
+
+priv fn layout_pages(doc: PdfDocument) -> Vec<Vec<PdfLine>> {
+    let pages: Vec<Vec<PdfLine>> = []
+    let current: Vec<PdfLine> = []
+    let y: u64 = if doc.height > doc.margin { doc.height - doc.margin } else { 0 }
+    let top: u64 = if doc.height > doc.margin { doc.height - doc.margin } else { 0 }
+    let width: u64 = if doc.width > doc.margin * 2 { doc.width - doc.margin * 2 } else { 100 }
+    for block in doc.blocks {
+        if block.kind == "page_break" {
+            if current.len() > 0 {
+                pages.push(current.clone())
+                current.clear()
+                y = top
+            }
+            continue
+        }
+        if block.kind == "spacer" {
+            if current.len() > 0 && y > block.size + doc.margin { y -= block.size }
+            continue
+        }
+        let lines: Vec<PdfLine> = block_lines(block, width)
+        for line in lines {
+            let line_height: u64 = line.size + line.size / 2 + 2
+            if current.len() > 0 && y < doc.margin + line_height {
+                pages.push(current.clone())
+                current.clear()
+                y = top
+            }
+            if y >= line_height || current.len() == 0 {
+                y -= line_height
+            } else {
+                y = 0
+            }
+            current.push(line.clone())
+        }
+    }
+    if current.len() > 0 || pages.len() == 0 { pages.push(current.clone()) }
+    pages
+}
+
+priv fn block_lines(block: PdfBlock, width: u64) -> Vec<PdfLine> {
+    let out: Vec<PdfLine> = []
+    if block.kind == "heading" {
+        let max_chars: u64 = max_chars_for(width, block.size)
+        for line in wrap_text(block.text.clone(), max_chars) {
+            out.push(PdfLine { text: line.clone(), size: block.size, bold: true })
+        }
+        return out
+    }
+    if block.kind == "text" {
+        let max_chars: u64 = max_chars_for(width, block.size)
+        for line in wrap_text(block.text.clone(), max_chars) {
+            out.push(PdfLine { text: line.clone(), size: block.size, bold: false })
+        }
+        return out
+    }
+    if block.kind == "table" {
+        let max_chars: u64 = max_chars_for(width, block.size)
+        if block.headers.len() > 0 {
+            let joined: str = std.text.join(block.headers, " | ")
+            for line in wrap_text(joined, max_chars) {
+                out.push(PdfLine { text: line.clone(), size: block.size, bold: true })
+            }
+        }
+        for row in block.rows {
+            let joined: str = std.text.join(row.clone(), " | ")
+            for line in wrap_text(joined, max_chars) {
+                out.push(PdfLine { text: line.clone(), size: block.size, bold: false })
+            }
+        }
+    }
+    out
+}
+
+priv fn max_chars_for(width: u64, size: u64) -> u64 {
+    let char_width: u64 = if size > 14 { size * 6 / 10 } else { 6 }
+    let chars: u64 = width / if char_width == 0 { 1 } else { char_width }
+    if chars < 12 { 12 } else { chars }
+}
+
+priv fn wrap_text(text: str, max_chars: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for paragraph in text.split("\n") {
+        let words: Vec<str> = paragraph.split(" ")
+        let line: str = ""
+        let mut_has: bool = false
+        for raw_word in words {
+            let word: str = raw_word.clone()
+            if word.len() == 0 { continue }
+            if !mut_has {
+                line = word.clone()
+                mut_has = true
+            } else if line.len() + 1 + word.len() <= max_chars {
+                line.push(" ")
+                line.push(word)
+            } else {
+                out.push(line.clone())
+                line = word.clone()
+            }
+            while line.len() > max_chars {
+                out.push(line[..max_chars].clone())
+                line = line[max_chars..].clone()
+            }
+        }
+        if mut_has || paragraph.len() == 0 { out.push(line.clone()) }
+    }
+    out
+}
+
+priv fn render_page_stream(lines: Vec<PdfLine>, doc: PdfDocument) -> str {
+    let out: str = "BT\n"
+    let y: u64 = if doc.height > doc.margin { doc.height - doc.margin } else { 0 }
+    for line in lines {
+        let line_height: u64 = line.size + line.size / 2 + 2
+        if y >= line_height { y -= line_height } else { y = 0 }
+        let font: str = if line.bold { "/F2" } else { "/F1" }
+        out.push("${font} ${line.size} Tf\n1 0 0 1 ${doc.margin} ${y} Tm\n(${pdf_escape(line.text)}) Tj\n")
+    }
+    out.push("ET\n")
+    out
+}
+
+priv fn pdf_escape(text: str) -> str {
+    let out: str = ""
+    let bytes: [u8] = text
+    for b in bytes {
+        if b == '(' || b == ')' || b == '\\' {
+            out.push("\\")
+            out.push(std.text.from_utf8([b]) ?? "")
+        } else if b == '\n' || b == '\r' || b == '\t' {
+            out.push(" ")
+        } else if b >= 32 && b <= 126 {
+            out.push(std.text.from_utf8([b]) ?? "")
+        } else {
+            out.push("?")
+        }
+    }
+    out
+}
+
+/// CSV, SpreadsheetML, and XLSX workbook writers.
+pub struct Spreadsheet {}
+
+/// Escapes one CSV field per RFC 4180.
+pub fn Spreadsheet.csv_field(value: str) -> str {
+    if value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r") {
+        let escaped: str = value.replace("\"", "\"\"")
+        "\"${escaped}\""
+    } else {
+        value.clone()
+    }
+}
+
+/// Renders rows as RFC 4180 CSV text with CRLF line endings.
+pub fn Spreadsheet.csv(rows: Vec<Vec<str>>) -> str {
+    let out: str = ""
+    for row in rows {
+        let first: bool = true
+        for cell in row {
+            if !first { out.push(",") }
+            first = false
+            out.push(Spreadsheet.csv_field(cell))
+        }
+        out.push("\r\n")
+    }
+    out
+}
+
+/// SpreadsheetML 2003 XML workbook.
+pub fn Spreadsheet.spreadsheetml(sheet_name: str, rows: Vec<Vec<str>>) -> str {
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\" xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\"><Worksheet ss:Name=\"${xml_escape(sheet_name)}\"><Table>"
+    for row in rows {
+        out.push("<Row>")
+        for cell in row {
+            out.push("<Cell><Data ss:Type=\"String\">${xml_escape(cell)}</Data></Cell>")
+        }
+        out.push("</Row>")
+    }
+    out.push("</Table></Worksheet></Workbook>\n")
+    out
+}
+
+/// Minimal valid XLSX workbook (stored ZIP package with inline string cells).
+pub fn Spreadsheet.xlsx(sheet_name: str, rows: Vec<Vec<str>>) -> Vec<u8> {
+    let content_types: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/></Types>"
+    let rels: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
+    let workbook: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"${xml_escape(sheet_name)}\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+    let workbook_rels: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>"
+    let styles: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"1\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill></fills><borders count=\"1\"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/></cellXfs></styleSheet>"
+    let sheet: str = xlsx_sheet_xml(rows)
+    let entries: Vec<ZipEntry> = [
+        ZipEntry { name: "[Content_Types].xml".clone(), data: std.bytes.of_str(content_types) },
+        ZipEntry { name: "_rels/.rels".clone(), data: std.bytes.of_str(rels) },
+        ZipEntry { name: "xl/workbook.xml".clone(), data: std.bytes.of_str(workbook) },
+        ZipEntry { name: "xl/_rels/workbook.xml.rels".clone(), data: std.bytes.of_str(workbook_rels) },
+        ZipEntry { name: "xl/styles.xml".clone(), data: std.bytes.of_str(styles) },
+        ZipEntry { name: "xl/worksheets/sheet1.xml".clone(), data: std.bytes.of_str(sheet) },
+    ]
+    build_zip(entries)
+}
+
+priv fn xlsx_sheet_xml(rows: Vec<Vec<str>>) -> str {
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>"
+    for r in 0..rows.len() {
+        let row_num: u64 = r + 1
+        out.push("<row r=\"${row_num}\">")
+        for c in 0..rows[r].len() {
+            let cell: str = rows[r][c].clone()
+            let reference: str = "${column_letters(c)}${row_num}"
+            out.push("<c r=\"${reference}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">${xml_escape(cell)}</t></is></c>")
+        }
+        out.push("</row>")
+    }
+    out.push("</sheetData></worksheet>")
+    out
+}
+
+priv fn column_letters(index: u64) -> str {
+    let n: u64 = index + 1
+    let out: str = ""
+    while n > 0 {
+        let rem: u64 = (n - 1) % 26
+        let code: u64 = 65 + rem
+        out = "${std.text.from_utf8([code.to_u8()]) ?? ""}${out}"
+        n = (n - 1) / 26
+    }
+    out
+}
+
+/// Minimal DOCX writer (WordprocessingML inside a stored ZIP package).
+pub fn Documents.docx(title: str, paragraphs: Vec<str>) -> Vec<u8> {
+    let content_types: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>"
+    let rels: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
+    let doc: str = docx_document_xml(title, paragraphs)
+    let entries: Vec<ZipEntry> = [
+        ZipEntry { name: "[Content_Types].xml".clone(), data: std.bytes.of_str(content_types) },
+        ZipEntry { name: "_rels/.rels".clone(), data: std.bytes.of_str(rels) },
+        ZipEntry { name: "word/document.xml".clone(), data: std.bytes.of_str(doc) },
+    ]
+    build_zip(entries)
+}
+
+priv fn docx_document_xml(title: str, paragraphs: Vec<str>) -> str {
+    let out: str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>"
+    if title.len() > 0 {
+        out.push("<w:p><w:r><w:rPr><w:b/><w:sz w:val=\"32\"/></w:rPr><w:t xml:space=\"preserve\">${xml_escape(title)}</w:t></w:r></w:p>")
+    }
+    for paragraph in paragraphs {
+        out.push("<w:p><w:r><w:t xml:space=\"preserve\">${xml_escape(paragraph)}</w:t></w:r></w:p>")
+    }
+    out.push("<w:sectPr/></w:body></w:document>")
+    out
+}
+
+/// HTTP attachment/download response helpers.
+pub struct Documents {}
+
+/// Builds an attachment response from raw bytes with safe Content-Disposition.
+pub fn Documents.attachment_bytes(filename: str, content_type: str, move data: Vec<u8>) -> Response {
+    Response.bytes(200, move data)
+        .with_header("Content-Type", content_type.clone())
+        .with_header("Content-Disposition", "attachment; filename=\"${safe_filename(filename)}\"")
+        .with_header("X-Content-Type-Options", "nosniff")
+}
+
+/// Builds an attachment response from UTF-8 text.
+pub fn Documents.attachment_text(filename: str, content_type: str, body: str) -> Response {
+    Documents.attachment_bytes(filename.clone(), content_type.clone(), std.bytes.of_str(body.clone()))
+}
+
+/// Builds an attachment response for a rendered [[PdfDocument]].
+pub fn Documents.pdf(filename: str, doc: PdfDocument) -> Response {
+    Documents.attachment_bytes(filename.clone(), "application/pdf".clone(), Pdf.bytes(doc))
+}
+
+/// Builds an attachment response for CSV rows.
+pub fn Documents.csv(filename: str, rows: Vec<Vec<str>>) -> Response {
+    Documents.attachment_text(filename.clone(), "text/csv; charset=utf-8".clone(), Spreadsheet.csv(rows))
+}
+
+/// Builds an XLSX attachment response.
+pub fn Documents.xlsx(filename: str, sheet_name: str, rows: Vec<Vec<str>>) -> Response {
+    Documents.attachment_bytes(filename.clone(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".clone(), Spreadsheet.xlsx(sheet_name, rows))
+}
+
+/// Builds a DOCX attachment response.
+pub fn Documents.docx_response(filename: str, title: str, paragraphs: Vec<str>) -> Response {
+    Documents.attachment_bytes(filename.clone(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document".clone(), Documents.docx(title, paragraphs))
+}
+
+priv fn xml_escape(text: str) -> str {
+    let s: str = text.replace("&", "&amp;")
+    s = s.replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+    s
+}
+
+priv struct ZipEntry {
+    priv name: str,
+    priv data: Vec<u8>,
+}
+
+priv fn build_zip(entries: Vec<ZipEntry>) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let central: std.bytes.Bytes = std.bytes.Bytes.new()
+    let offsets: Vec<u64> = []
+    for entry in entries.clone() {
+        offsets.push(out.len())
+        let name_bytes: Vec<u8> = std.bytes.of_str(entry.name.clone())
+        let crc: u32 = std.hash.crc32(entry.data.view_of())
+        let size: u64 = entry.data.len()
+        out.push_u32_le(0x04034b50u32)
+        out.push_u16_le(20u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+        out.push_u16_le(0u16)
+        out.push_u32_le(crc)
+        out.push_u32_le(size.to_u32())
+        out.push_u32_le(size.to_u32())
+        out.push_u16_le(name_bytes.len().to_u16())
+        out.push_u16_le(0u16)
+        out.push_bytes(name_bytes.view_of())
+        out.push_bytes(entry.data.view_of())
+    }
+    for i in 0..entries.len() {
+        let entry: ZipEntry = entries[i].clone()
+        let name_bytes: Vec<u8> = std.bytes.of_str(entry.name.clone())
+        let crc: u32 = std.hash.crc32(entry.data.view_of())
+        let size: u64 = entry.data.len()
+        central.push_u32_le(0x02014b50u32)
+        central.push_u16_le(20u16)
+        central.push_u16_le(20u16)
+        central.push_u16_le(0u16)
+        central.push_u16_le(0u16)
+        central.push_u16_le(0u16)
+        central.push_u16_le(0u16)
+        central.push_u32_le(crc)
+        central.push_u32_le(size.to_u32())
+        central.push_u32_le(size.to_u32())
+        central.push_u16_le(name_bytes.len().to_u16())
+        central.push_u16_le(0u16)
+        central.push_u16_le(0u16)
+        central.push_u16_le(0u16)
+        central.push_u16_le(0u16)
+        central.push_u32_le(0u32)
+        central.push_u32_le(offsets[i].to_u32())
+        central.push_bytes(name_bytes.view_of())
+    }
+    let cd_offset: u64 = out.len()
+    let cd_size: u64 = central.len()
+    out.push_bytes(central.view_of())
+    out.push_u32_le(0x06054b50u32)
+    out.push_u16_le(0u16)
+    out.push_u16_le(0u16)
+    out.push_u16_le(entries.len().to_u16())
+    out.push_u16_le(entries.len().to_u16())
+    out.push_u32_le(cd_size.to_u32())
+    out.push_u32_le(cd_offset.to_u32())
+    out.push_u16_le(0u16)
+    out.into_vec()
+}
