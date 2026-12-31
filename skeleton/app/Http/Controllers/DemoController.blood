@@ -592,6 +592,7 @@ pub fn demo_dispatch(req: laravel.Request, settings: laravel.AppSettings) -> lar
         content,
         flash: ctx.flash,
         csrf: ctx.csrf,
+        authenticated: ctx.authenticated,
     }
     let page: str = laravel.render_shell(settings, shell)
     laravel.Response.html(200, page).with_cookie(ctx.cookie)

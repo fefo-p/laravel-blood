@@ -11,6 +11,7 @@ pub struct WebContext {
     pub flash: str,
     pub cookie: laravel.Cookie,
     pub csrf: str,
+    pub authenticated: bool,
 }
 
 /// Lazily reclaims expired sessions before beginning a new one, keeping the session table
@@ -26,7 +27,8 @@ pub fn begin_web(req: laravel.Request, _settings: laravel.AppSettings) -> WebCon
     let now: u64 = now_ms()
     let session: laravel.Session = start_session(req, now)?
     let flash: str = session.get("flash") ?? ""
+    let authenticated: bool = laravel.Auth.check(session)
     let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
     let csrf: str = laravel.Csrf.token(_settings.app_key, cookie.value)
-    WebContext { flash, cookie, csrf }
+    WebContext { flash, cookie, csrf, authenticated }
 }

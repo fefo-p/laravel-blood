@@ -13,7 +13,7 @@ pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs 
                 ACTION_HOME => home(req, settings)?,
                 ACTION_HEALTH => health(),
                 ACTION_ASSET_CSS => asset_css(),
-                ACTION_DOCS => docs_page(req, settings),
+                ACTION_DOCS => docs_page(req, settings)?,
                 ACTION_DEMO => demo_dispatch(req, settings)?,
                 ACTION_READY => health_ready(),
                 ACTION_LOGIN_FORM => login_form(req, settings)?,

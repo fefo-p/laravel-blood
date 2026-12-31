@@ -200,6 +200,7 @@ test "home, health, API health, and compiled CSS respond" {
         assert home.see("href=\"/register\"")
         assert home.see("Sign in")
         assert home.see("Create an account")
+        assert !home.see("action=\"/logout\"")
         assert home.see("<title>Home · Laravel Bloodline App</title>")
         assert !home.see(r#"$title"#)
 
@@ -599,6 +600,9 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
 
         let register_page: laravel.TestResponse = client.get(application, "/register")
         assert register_page.status_is(200)
+        assert register_page.see("dark:bg-slate-900")
+        assert register_page.see("dark:text-slate-100")
+        assert register_page.see("dark:border-slate-700")
         let csrf: str = form_token(register_page.text() ?? "")
         assert csrf.len() == 64
         let registered: laravel.TestResponse = client.post_form(
@@ -608,6 +612,13 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
         )
         assert registered.status_is(303) && registered.location() == .Some("/")
         assert client.cookie("laravel_session") is .Some(_)
+        let authed_home: laravel.TestResponse = client.get(application, "/")
+        assert authed_home.status_is(200)
+        assert authed_home.see("href=\"/account\"")
+        assert authed_home.see("action=\"/logout\"")
+        assert !authed_home.see("href=\"/login\"")
+        let authed_login: laravel.TestResponse = client.get(application, "/login")
+        assert authed_login.status_is(302) && authed_login.location() == .Some("/account")
         let .Some(user) = app.user_by_email("ada@example.com")? else { assert false; return }
         assert user.email == "ada@example.com"
         assert user.password_hash.starts_with("pbkdf2_sha256$")

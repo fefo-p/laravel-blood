@@ -165,6 +165,7 @@ La app inicial ya incluye una configuración de Tailwind CSS v4:
 @custom-variant dark (&:where(.dark, .dark *));
 
 @source "../views/**/*.blood";
+@source "../../app/Http/Controllers/**/*.blood";
 ```
 
 - `resources/css/app.compiled.css` es la salida minificada de la CLI.
