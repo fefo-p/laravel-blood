@@ -572,7 +572,7 @@ priv fn mysql_push_literal(mut out: std.bytes.Bytes, value: sql.Val) fails { sql
             if text.contains("inf") || text.contains("NaN") { fail sql.Error.Usage }
             out.push_str(text)
         },
-        .Text(text) => mysql_push_quoted(mut out, text),
+        .Text(text) => mysql_push_utf8_literal(mut out, text),
         .Bytes(bytes) => {
             out.push_str("X'")
             for b in bytes {
@@ -585,27 +585,14 @@ priv fn mysql_push_literal(mut out: std.bytes.Bytes, value: sql.Val) fails { sql
     }
 }
 
-priv fn mysql_push_quoted(mut out: std.bytes.Bytes, text: str) {
-    out.push_str("'")
+priv fn mysql_push_utf8_literal(mut out: std.bytes.Bytes, text: str) {
+    out.push_str("CONVERT(X'")
     let bytes: [u8] = text
     for b in bytes {
-        if b == 0u8 {
-            out.push_str("\\0")
-        } else if b == 10u8 {
-            out.push_str("\\n")
-        } else if b == 13u8 {
-            out.push_str("\\r")
-        } else if b == 26u8 {
-            out.push_str("\\Z")
-        } else if b == 92u8 {
-            out.push_str("\\\\")
-        } else if b == 39u8 {
-            out.push_str("\\'")
-        } else {
-            out.push_byte(b)
-        }
+        out.push_str(hex_digit((b >> 4) & 15u8))
+        out.push_str(hex_digit(b & 15u8))
     }
-    out.push_str("'")
+    out.push_str("' USING utf8mb4)")
 }
 
 priv fn hex_digit(n: u8) -> str {

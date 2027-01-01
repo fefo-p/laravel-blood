@@ -78,9 +78,12 @@ test "MySQL binding inlines escaped literals and ignores question marks in strin
         sql.bytes([0xde, 0xad]),
         sql.bool(true),
     ])?
-    assert bound == r#"SELECT 'O\'Reilly \\ path', 42, NULL, X'dead', 1"#
+    assert bound == r#"SELECT CONVERT(X'4f275265696c6c79205c2070617468' USING utf8mb4), 42, NULL, X'dead', 1"#
 
-    assert mysql_bind("SELECT '?' AS q, \"?\" AS d, ? -- ?\n", [sql.text("ok")])? == "SELECT '?' AS q, \"?\" AS d, 'ok' -- ?\n"
+    assert mysql_bind("SELECT '?' AS q, \"?\" AS d, ? -- ?\n", [sql.text("ok")])? == "SELECT '?' AS q, \"?\" AS d, CONVERT(X'6f6b' USING utf8mb4) -- ?\n"
+    assert mysql_bind("SELECT ?", [sql.text("x' OR 1=1 -- ")])? == "SELECT CONVERT(X'7827204f5220313d31202d2d20' USING utf8mb4)"
+    assert mysql_bind("SELECT ?", [sql.text("José")])? == "SELECT CONVERT(X'4a6f73c3a9' USING utf8mb4)"
+    assert mysql_bind("SELECT ?", [sql.text("")])? == "SELECT CONVERT(X'' USING utf8mb4)"
     assert mysql_bind("SELECT ? /* ? */", [sql.int(-3)])? == "SELECT -3 /* ? */"
     assert mysql_bind("SELECT ?", [sql.real(1.5)])? == "SELECT 1.5"
     assert mysql_bind("SELECT 1", [])? == "SELECT 1"
