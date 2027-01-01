@@ -186,7 +186,8 @@ Inicia sesión en `/login` y abre `/admin/packages` (también enlazado como **Pa
 cabecera/account para admins). La página muestra primero una sección **Framework** dedicada, luego
 **Installed packages** y después **Available packages**. La sección del framework muestra la
 versión instalada del framework (y la versión disponible cuando la fuente de paquetes es accesible)
-con la acción **Update framework**.
+con la acción **Update framework**. Cuando la versión disponible coincide con la instalada, la
+sección muestra **Up to date** y no se renderiza el botón Update framework.
 
 Cada fila de paquete instalado muestra **Version** disponible (leída de la fuente de paquetes del
 release), la **Installed version** actual (de `vendor/<id>/package.blood`) y una acción. Cuando ambas

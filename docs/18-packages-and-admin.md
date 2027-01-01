@@ -183,6 +183,8 @@ Sign in at `/login` and open `/admin/packages` (also linked as **Packages** in t
 for admins). The page shows a dedicated **Framework** section first, then **Installed packages**,
 then **Available packages**. The framework section shows the installed framework version (and the
 available version when the package source is reachable) with the **Update framework** action.
+When the available version matches the installed version, the section shows **Up to date** and no
+Update framework button is rendered.
 
 Each installed package row shows the available **Version** (read from the release package source),
 the currently **Installed version** (from `vendor/<id>/package.blood`), and an action. When the two

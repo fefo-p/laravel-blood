@@ -139,7 +139,7 @@ test "Reverb external broadcasting signs events, configures URLs, and authorizes
         .with_endpoint("reverb.test", 8080, "http")
     assert BroadcastConfig.base_url(config) == "http://reverb.test:8080"
     assert BroadcastConfig.events_url(config) == "http://reverb.test:8080/apps/app-1/events"
-    assert BroadcastConfig.websocket_url(config) == "ws://reverb.test:8080/app/key-1?protocol=7&client=laravel-blood&version=0.42.0&flash=false"
+    assert BroadcastConfig.websocket_url(config) == "ws://reverb.test:8080/app/key-1?protocol=7&client=laravel-blood&version=0.43.0&flash=false"
     let prefixed: BroadcastConfig = config.clone().with_endpoint("reverb.test", 443, "https").with_path_prefix("/reverb/")
     assert BroadcastConfig.base_url(prefixed) == "https://reverb.test"
     assert BroadcastConfig.events_url(prefixed) == "https://reverb.test/reverb/apps/app-1/events"

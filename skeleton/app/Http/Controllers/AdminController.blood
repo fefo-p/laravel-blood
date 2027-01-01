@@ -130,6 +130,8 @@ pub fn admin_packages_page(req: laravel.Request, settings: laravel.AppSettings) 
     } else {
         "".clone()
     }
+    let framework_up_to_date: bool = source_ok && framework_available.len() > 0 && framework_available == framework_version
+    let framework_update: str = if framework_up_to_date { "" } else { "1" }
     let content: str = r#"<section class="space-y-6">
 <h1 class="text-2xl font-bold text-slate-900 dark:text-white">Package center</h1>
 <p class="text-sm text-slate-600 dark:text-slate-300">Optional packages are installed from the release source into <code>vendor/</code>; restart <code>blood run</code> after installing or updating.</p>
@@ -137,7 +139,8 @@ pub fn admin_packages_page(req: laravel.Request, settings: laravel.AppSettings) 
 <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
   <h2 class="text-lg font-semibold">Framework</h2>
   <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">Installed framework version: <span class="font-mono">{{ framework_version }}</span>{{#if framework_available}} · Available: <span class="font-mono">{{ framework_available }}</span>{{/if}}</p>
-  <form method="post" action="/admin/framework/update" class="mt-4"><input type="hidden" name="_token" value="{{ csrf_token }}"><button class="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-sm font-semibold text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300" type="submit">Update framework</button></form>
+  {{#if framework_update}}<form method="post" action="/admin/framework/update" class="mt-4"><input type="hidden" name="_token" value="{{ csrf_token }}"><button class="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-sm font-semibold text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300" type="submit">Update framework</button></form>{{/if}}
+  {{#unless framework_update}}<p class="mt-4 text-xs text-slate-500">Up to date</p>{{/unless}}
 </div>
 <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
   <div class="flex flex-wrap items-center justify-between gap-3">
@@ -161,6 +164,7 @@ pub fn admin_packages_page(req: laravel.Request, settings: laravel.AppSettings) 
         ("available_rows", available_rows),
         ("framework_version", framework_version),
         ("framework_available", framework_available),
+        ("framework_update", framework_update),
         ("source_notice", source_notice),
     ])
     let rendered_content: str = laravel.View.render(content, data)

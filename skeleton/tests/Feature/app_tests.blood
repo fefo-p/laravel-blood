@@ -1305,3 +1305,60 @@ test "admin profile hides account deletion and server rejects it" {
         assert app.user_by_email("admin@example.test")? is .Some(_)
     }
 }
+
+test "admin framework section hides update button when up to date" {
+    let settings: AppSettings = AppSettings { app_env: "testing" }
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-admin-framework")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let source: str = std.r#test.TempDir.path(dir)
+        std.sys.Fs.make_dir_all(std.path.join(source, "framework"))?
+        let installed_version: str = laravel.package_version_at("vendor/laravel_bloodline/package.blood") ?? "0.0.0"
+        let manifest_path: str = std.path.join(source, "framework/package.blood")
+        std.sys.write_text(manifest_path.clone(), "Package {\n    name: \"laravel_bloodline\"\n    version: \"$installed_version\"\n    caps: []\n}\n")?
+
+        provide {
+            WallClock(1_798_649_897_123_456_789),
+            std.sys.Random.Live,
+            std.sys.SystemFs,
+            std.sys.SystemEnv,
+            sql.sqlite.Memory,
+            laravel.Sessions.Memory,
+            laravel.CacheStore.Memory,
+            laravel.Mail.Memory,
+            laravel.Sms.Memory,
+            laravel.Broadcast.Memory,
+            laravel.Log.Memory,
+            laravel.RateLimiter.Memory,
+            laravel.PackageSource.Directory(source.clone()),
+            app.AppActions(settings.clone()),
+            app.Http(settings.clone()),
+        } {
+            let application: laravel.Application<()> = build_app_with(settings)
+            let client: laravel.TestClient = laravel.TestClient.new()
+            let login_page: laravel.TestResponse = client.get(application, "/login")
+            let login_csrf: str = form_token(login_page.text() ?? "")
+            let logged_in: laravel.TestResponse = client.post_form(
+                application,
+                "/login",
+                "_token=$login_csrf&email=admin%40example.test&password=password",
+            )
+            assert logged_in.status_is(303)
+
+            let page: laravel.TestResponse = client.get(application, "/admin/packages")
+            assert page.status_is(200)
+            assert page.see("Installed framework version:")
+            assert page.see("Up to date")
+            assert !page.see("action=\"/admin/framework/update\"")
+            assert !page.see("Update framework")
+
+            std.sys.write_text(manifest_path.clone(), "Package {\n    name: \"laravel_bloodline\"\n    version: \"99.0.0\"\n    caps: []\n}\n")?
+            let outdated: laravel.TestResponse = client.get(application, "/admin/packages")
+            assert outdated.status_is(200)
+            assert outdated.see("99.0.0")
+            assert outdated.see("action=\"/admin/framework/update\"")
+            assert outdated.see("Update framework")
+            assert !outdated.see("Up to date")
+        }
+    }
+}
