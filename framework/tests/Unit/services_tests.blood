@@ -141,6 +141,12 @@ test "database session and cache stores persist across layer restarts" {
             assert CacheStore.get("hits", 2_000)? == .Some("3")
             assert CacheStore.get("user:1", 10_500)? == .Some("Ada")
             assert CacheStore.get("user:1", 11_000)? is .None
+            assert CacheStore.lock_acquire("job:1", "worker-a", 5_000, 10_000)?
+            assert !CacheStore.lock_acquire("job:1", "worker-b", 5_000, 10_000)?
+            assert !CacheStore.lock_release("job:1", "worker-b", 10_000)?
+            assert CacheStore.lock_release("job:1", "worker-a", 10_000)?
+            assert CacheStore.lock_acquire("job:1", "worker-b", 5_000, 10_000)?
+            assert CacheStore.lock_release("job:1", "worker-b", 10_000)?
             assert CacheStore.has("site", 99_000)?
             CacheStore.put("expires", "x", .Some(10), 1_000)?
             assert CacheStore.gc(1_010)? == 1

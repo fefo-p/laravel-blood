@@ -656,8 +656,8 @@ priv fn database_cache_add_tx(key: str, value: str, ttl_ms: Option<u64>, now_ms:
 }
 
 priv fn database_cache_lock_acquire_tx(key: str, owner: str, ttl_ms: u64, now_ms: u64) -> bool needs { sql.Db } fails { sql.Error } {
-    database_cache_add_tx(key, owner, .Some(ttl_ms), now_ms)?
-    true
+    let acquired: bool = database_cache_add_tx(key, owner, .Some(ttl_ms), now_ms)?
+    acquired
 }
 
 priv fn database_cache_lock_release_tx(key: str, owner: str, now_ms: u64) -> bool needs { sql.Db } fails { sql.Error } {
