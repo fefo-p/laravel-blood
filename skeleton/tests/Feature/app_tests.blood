@@ -93,6 +93,14 @@ test "console errors are logged through the log channel and mirrored to stderr" 
     }
 }
 
+test "console migrate:rollback parses the post-command step argument" {
+    assert laravel.console.parse_rollback_steps(["2"]) == 2
+    assert laravel.console.parse_rollback_steps([]) == 0
+    assert laravel.console.parse_rollback_steps(["0"]) == 0
+    assert laravel.console.parse_rollback_steps(["nope"]) == 0
+    assert laravel.console.parse_rollback_steps(["2", "ignored"]) == 2
+}
+
 test "home, health, API health, and compiled CSS respond" {
     provide {
         WallClock(1_798_649_897_123_456_789),
