@@ -28,6 +28,7 @@ pub struct AppSettings {
     pub mail_helo_domain: str = "localhost",
     pub mail_timeout_ms: u64 = 10_000,
     pub notification_channels: Vec<str> = ["mail", "database"],
+    pub allow_registration: bool = false,
     pub require_email_verification: bool = false,
     pub log_level: str = "info",
     pub admin_name: str = "Admin",
@@ -250,6 +251,7 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
         mail_helo_domain: cfg.get("MAIL_HELO_DOMAIN", "localhost"),
         mail_timeout_ms: cfg.u64("MAIL_TIMEOUT_MS", 10_000),
         notification_channels,
+        allow_registration: cfg.bool("ALLOW_REGISTRATION", false),
         require_email_verification: cfg.bool("REQUIRE_EMAIL_VERIFICATION", false),
         log_level: parse_log_level(cfg.get("LOG_LEVEL", "info")),
         admin_name: cfg.get("ADMIN_NAME", "Admin"),
@@ -259,7 +261,7 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
 }
 
 /// Every configuration key the application reads; listed keys can be overridden by real process env vars.
-pub fn config_keys() -> [str; 71] {
+pub fn config_keys() -> [str; 72] {
     [
         "APP_NAME",
         "APP_ENV",
@@ -292,6 +294,7 @@ pub fn config_keys() -> [str; 71] {
         "MAIL_HELO_DOMAIN",
         "MAIL_TIMEOUT_MS",
         "NOTIFICATION_CHANNELS",
+        "ALLOW_REGISTRATION",
         "REQUIRE_EMAIL_VERIFICATION",
         "ADMIN_NAME",
         "ADMIN_EMAIL",

@@ -131,6 +131,9 @@ test "home, health, API health, and compiled CSS respond" {
         assert AppSettings.from_config(Config.from_pairs([("APP_ENV", "testing")])).mail_mailer == "log"
         assert AppSettings.from_config(Config.from_pairs([("APP_ENV", "production")])).mail_mailer == "smtp"
         assert AppSettings.from_config(Config.from_pairs([("REQUIRE_EMAIL_VERIFICATION", "true")])).require_email_verification
+        assert !AppSettings.default().allow_registration
+        assert AppSettings.from_config(Config.from_pairs([("ALLOW_REGISTRATION", "true")])).allow_registration
+        assert !AppSettings.from_config(Config.from_pairs([("ALLOW_REGISTRATION", "false")])).allow_registration
         let mail_config: Config = Config.from_pairs([
             ("MAIL_MAILER", " SMTP "),
             ("MAIL_HOST", "smtp.demo.test"),
@@ -233,9 +236,9 @@ test "home, health, API health, and compiled CSS respond" {
         assert home.cookie("laravel_session") is .Some(_)
         assert !(home.header("set-cookie") ?? "").contains("Secure")
         assert home.see("href=\"/login\"")
-        assert home.see("href=\"/register\"")
+        assert !home.see("href=\"/register\"")
         assert home.see("Sign in")
-        assert home.see("Create an account")
+        assert !home.see("Create an account")
         assert !home.see("action=\"/logout\"")
         assert home.see("<title>Home · Laravel Bloodline App</title>")
         assert !home.see(r#"$title"#)
@@ -501,10 +504,10 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
         laravel.PackageSource.None,
-        app.AppActions(AppSettings { app_env: "testing" }),
-        app.Http(AppSettings { app_env: "testing" }),
+        app.AppActions(AppSettings { app_env: "testing", allow_registration: true }),
+        app.Http(AppSettings { app_env: "testing", allow_registration: true }),
     } {
-        let settings: AppSettings = AppSettings { app_env: "testing" }
+        let settings: AppSettings = AppSettings { app_env: "testing", allow_registration: true }
         let application: laravel.Application<()> = build_app_with(settings)
         let client: laravel.TestClient = laravel.TestClient.new()
 
@@ -524,11 +527,11 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
         assert client.cookie("laravel_session") is .Some(_)
         let authed_home: laravel.TestResponse = client.get(application, "/")
         assert authed_home.status_is(200)
-        assert authed_home.see("href=\"/account\"")
+        assert authed_home.see("href=\"/profile\"")
         assert authed_home.see("action=\"/logout\"")
         assert !authed_home.see("href=\"/login\"")
         let authed_login: laravel.TestResponse = client.get(application, "/login")
-        assert authed_login.status_is(302) && authed_login.location() == .Some("/account")
+        assert authed_login.status_is(302) && authed_login.location() == .Some("/profile")
         let .Some(user) = app.user_by_email("ada@example.com")? else { assert false; return }
         assert user.email == "ada@example.com"
         assert user.password_hash.starts_with("pbkdf2_sha256$")
@@ -624,10 +627,10 @@ test "auth mail failures are logged and reported instead of silently ignored" {
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
         laravel.PackageSource.None,
-        app.AppActions(AppSettings { app_env: "testing" }),
-        app.Http(AppSettings { app_env: "testing" }),
+        app.AppActions(AppSettings { app_env: "testing", allow_registration: true }),
+        app.Http(AppSettings { app_env: "testing", allow_registration: true }),
     } {
-        let settings: AppSettings = AppSettings { app_env: "testing" }
+        let settings: AppSettings = AppSettings { app_env: "testing", allow_registration: true }
         let application: laravel.Application<()> = build_app_with(settings)
         let client: laravel.TestClient = laravel.TestClient.new()
         let register_page: laravel.TestResponse = client.get(application, "/register")
@@ -658,7 +661,7 @@ test "auth mail failures are logged and reported instead of silently ignored" {
 }
 
 test "email verification can be required before login and resend issues a fresh link" {
-    let settings: AppSettings = AppSettings { app_env: "testing", require_email_verification: true, mail_from_address: "noreply@example.test" }
+    let settings: AppSettings = AppSettings { app_env: "testing", allow_registration: true, require_email_verification: true, mail_from_address: "noreply@example.test" }
     provide {
         WallClock(1_798_649_897_123_456_789),
         std.sys.Random.Live,
@@ -727,7 +730,7 @@ test "email verification can be required before login and resend issues a fresh 
 }
 
 test "unverified accounts cannot access authenticated areas when verification is required" {
-    let settings: AppSettings = AppSettings { app_env: "testing", require_email_verification: true }
+    let settings: AppSettings = AppSettings { app_env: "testing", allow_registration: true, require_email_verification: true }
     provide {
         WallClock(1_798_649_897_123_456_789),
         std.sys.Random.Live,
@@ -771,7 +774,7 @@ test "unverified accounts cannot access authenticated areas when verification is
         assert login_page.see("Please verify your email address")
         let home: laravel.TestResponse = stale.get(application, "/")
         assert home.status_is(200)
-        assert !home.see("href=\"/account\"")
+        assert !home.see("href=\"/profile\"")
 
         let mail_text: str = (Mail.last() ?? MailMessage.new("", "", "")).text_body ?? ""
         let token: str = extract_query_value(mail_text, "token")
@@ -835,7 +838,7 @@ test "default admin user is created idempotently and can sign in" {
 }
 
 test "admin package center denies guests and non-admins and lists packages" {
-    let settings: AppSettings = AppSettings { app_env: "testing" }
+    let settings: AppSettings = AppSettings { app_env: "testing", allow_registration: true }
     provide {
         WallClock(1_798_649_897_123_456_789),
         std.sys.Random.Live,
@@ -1040,5 +1043,240 @@ test "admin framework update reports source errors without modifying files" {
         assert after.see("Package source error: package source is not configured")
         assert (laravel.package_version_at("vendor/laravel_bloodline/package.blood") ?? "") == version_before
         assert log_has("info", "admin framework update: user=")
+    }
+}
+
+test "profile page changes password and non-admin can delete account" {
+    let settings: AppSettings = AppSettings { app_env: "testing", allow_registration: true }
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Live,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        let application: laravel.Application<()> = build_app_with(settings)
+        let guest: laravel.TestClient = laravel.TestClient.new()
+        let guest_profile: laravel.TestResponse = guest.get(application, "/profile")
+        assert guest_profile.status_is(302) && guest_profile.location() == .Some("/login")
+
+        let client: laravel.TestClient = laravel.TestClient.new()
+        let register_page: laravel.TestResponse = client.get(application, "/register")
+        let register_csrf: str = form_token(register_page.text() ?? "")
+        let registered: laravel.TestResponse = client.post_form(
+            application,
+            "/register",
+            "_token=$register_csrf&name=Ada&email=ada%40example.com&password=password123&password_confirmation=password123",
+        )
+        assert registered.status_is(303) && registered.location() == .Some("/")
+
+        let profile: laravel.TestResponse = client.get(application, "/profile")
+        assert profile.status_is(200)
+        assert profile.see("Profile")
+        assert profile.see("Change password")
+        assert profile.see("Delete account")
+        assert profile.see("action=\"/profile/password\"")
+        assert profile.see("action=\"/profile/delete\"")
+        let csrf: str = form_token(profile.text() ?? "")
+
+        let wrong: laravel.TestResponse = client.post_form(
+            application,
+            "/profile/password",
+            "_token=$csrf&current_password=wrongpass1&password=newpassword123&password_confirmation=newpassword123",
+        )
+        assert wrong.status_is(303) && wrong.location() == .Some("/profile")
+        let after_wrong: laravel.TestResponse = client.get(application, "/profile")
+        assert after_wrong.see("Current password is incorrect.")
+
+        let mismatch_csrf: str = form_token(after_wrong.text() ?? "")
+        let mismatch: laravel.TestResponse = client.post_form(
+            application,
+            "/profile/password",
+            "_token=$mismatch_csrf&current_password=password123&password=newpassword123&password_confirmation=otherpass123",
+        )
+        assert mismatch.status_is(303) && mismatch.location() == .Some("/profile")
+
+        let ok_page: laravel.TestResponse = client.get(application, "/profile")
+        let ok_csrf: str = form_token(ok_page.text() ?? "")
+        let changed: laravel.TestResponse = client.post_form(
+            application,
+            "/profile/password",
+            "_token=$ok_csrf&current_password=password123&password=newpassword123&password_confirmation=newpassword123",
+        )
+        assert changed.status_is(303) && changed.location() == .Some("/profile")
+        let after_change: laravel.TestResponse = client.get(application, "/profile")
+        assert after_change.see("Password updated.")
+
+        let fresh: laravel.TestClient = laravel.TestClient.new()
+        let login_page: laravel.TestResponse = fresh.get(application, "/login")
+        let login_csrf: str = form_token(login_page.text() ?? "")
+        let old_login: laravel.TestResponse = fresh.post_form(
+            application,
+            "/login",
+            "_token=$login_csrf&email=ada%40example.com&password=password123",
+        )
+        assert old_login.status_is(303) && old_login.location() == .Some("/login")
+        let login_csrf2: str = form_token(fresh.get(application, "/login").text() ?? "")
+        let new_login: laravel.TestResponse = fresh.post_form(
+            application,
+            "/login",
+            "_token=$login_csrf2&email=ada%40example.com&password=newpassword123",
+        )
+        assert new_login.status_is(303) && new_login.location() == .Some("/")
+
+        let del_page: laravel.TestResponse = fresh.get(application, "/profile")
+        assert del_page.status_is(200) && del_page.see("action=\"/profile/delete\"")
+        let delete_csrf: str = form_token(del_page.text() ?? "")
+        let bad_delete: laravel.TestResponse = fresh.post_form(
+            application,
+            "/profile/delete",
+            "_token=$delete_csrf&current_password=wrongpass1",
+        )
+        assert bad_delete.status_is(303) && bad_delete.location() == .Some("/profile")
+        let after_bad_delete: laravel.TestResponse = fresh.get(application, "/profile")
+        assert after_bad_delete.see("Current password is incorrect.")
+
+        let delete_csrf2: str = form_token(after_bad_delete.text() ?? "")
+        let deleted: laravel.TestResponse = fresh.post_form(
+            application,
+            "/profile/delete",
+            "_token=$delete_csrf2&current_password=newpassword123",
+        )
+        assert deleted.status_is(303) && deleted.location() == .Some("/login")
+        assert app.user_by_email("ada@example.com")? is .None
+        let after_delete: laravel.TestResponse = fresh.get(application, "/profile")
+        assert after_delete.status_is(302) && after_delete.location() == .Some("/login")
+    }
+}
+
+test "registration is disabled by default and can be enabled" {
+    let settings: AppSettings = AppSettings { app_env: "testing" }
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Live,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        let application: laravel.Application<()> = build_app_with(settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        let home: laravel.TestResponse = client.get(application, "/")
+        assert home.status_is(200)
+        assert !home.see("href=\"/register\"")
+        assert !home.see("Create an account")
+        assert home.see("href=\"/login\"")
+        let login: laravel.TestResponse = client.get(application, "/login")
+        assert login.status_is(200)
+        assert !login.see("href=\"/register\"")
+
+        let blocked_form: laravel.TestResponse = client.get(application, "/register")
+        assert blocked_form.status_is(303) && blocked_form.location() == .Some("/login")
+        let disabled_page: laravel.TestResponse = client.get(application, "/login")
+        assert disabled_page.see("Registration is disabled.")
+        let csrf: str = form_token(disabled_page.text() ?? "")
+        let blocked: laravel.TestResponse = client.post_form(
+            application,
+            "/register",
+            "_token=$csrf&name=Ada&email=ada%40example.com&password=password123&password_confirmation=password123",
+        )
+        assert blocked.status_is(303) && blocked.location() == .Some("/login")
+        assert app.user_by_email("ada@example.com")? is .None
+    }
+}
+
+test "registration enabled shows signup links and form" {
+    let settings: AppSettings = AppSettings { app_env: "testing", allow_registration: true }
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Fixed,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        let application: laravel.Application<()> = build_app_with(settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        let home: laravel.TestResponse = client.get(application, "/")
+        assert home.status_is(200)
+        assert home.see("href=\"/register\"")
+        assert home.see("Create an account")
+        let login: laravel.TestResponse = client.get(application, "/login")
+        assert login.status_is(200)
+        assert login.see("href=\"/register\"")
+        let form: laravel.TestResponse = client.get(application, "/register")
+        assert form.status_is(200)
+        assert form.see("Create account")
+    }
+}
+
+test "admin profile hides account deletion and server rejects it" {
+    let settings: AppSettings = AppSettings { app_env: "testing" }
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Live,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        let application: laravel.Application<()> = build_app_with(settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        let login_page: laravel.TestResponse = client.get(application, "/login")
+        let login_csrf: str = form_token(login_page.text() ?? "")
+        let logged_in: laravel.TestResponse = client.post_form(
+            application,
+            "/login",
+            "_token=$login_csrf&email=admin%40example.test&password=password",
+        )
+        assert logged_in.status_is(303) && logged_in.location() == .Some("/")
+        let profile: laravel.TestResponse = client.get(application, "/profile")
+        assert profile.status_is(200)
+        assert profile.see("Change password")
+        assert profile.see("action=\"/profile/password\"")
+        assert !profile.see("Delete account")
+        assert !profile.see("action=\"/profile/delete\"")
+        let csrf: str = form_token(profile.text() ?? "")
+        let rejected: laravel.TestResponse = client.post_form(
+            application,
+            "/profile/delete",
+            "_token=$csrf&current_password=password",
+        )
+        assert rejected.status_is(403)
+        assert rejected.see("Administrator accounts cannot be deleted.")
+        assert app.user_by_email("admin@example.test")? is .Some(_)
     }
 }

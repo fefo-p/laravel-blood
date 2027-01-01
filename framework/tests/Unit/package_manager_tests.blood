@@ -92,7 +92,7 @@ test "update_framework_from_source replaces vendor framework and preserves app e
         let root: str = std.r#test.TempDir.path(dir)
         std.sys.write_text(std.path.join(root, ".env"), "APP_KEY=keep-me\n")?
         let result: FrameworkUpdateResult = update_framework_from_source(root, repo_root())?
-        assert result.version == "0.38.0"
+        assert result.version == "0.39.0"
         assert result.files_written > 20
         assert std.sys.Fs.exists(std.path.join(root, "vendor/laravel_bloodline/package.blood"))?
         assert std.sys.Fs.exists(std.path.join(root, "vendor/laravel_bloodline/src/packages.blood"))?

@@ -11,7 +11,7 @@ laravel-blood my-app
 cd my-app
 ```
 
-The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.38.0`), creates the base application skeleton, copies the framework into `vendor/laravel_bloodline/`, and adds `workspace.blood`, `package.blood`, `package.lock`, and `.env.example`. It refuses to overwrite a non-empty target directory. The `docs/` directory and `/docs` viewer come from the optional `laravel_docs` package (`laravel-blood my-app --with laravel_docs`, or install it later from `/admin/packages`).
+The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.39.0`), creates the base application skeleton, copies the framework into `vendor/laravel_bloodline/`, and adds `workspace.blood`, `package.blood`, `package.lock`, and `.env.example`. It refuses to overwrite a non-empty target directory. The `docs/` directory and `/docs` viewer come from the optional `laravel_docs` package (`laravel-blood my-app --with laravel_docs`, or install it later from `/admin/packages`).
 
 The installer automatically creates `.env` from `.env.example`:
 
@@ -28,7 +28,7 @@ laravel-blood -v               # print installer/framework version (same as --ve
 laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
 laravel-blood --with laravel_docs  # install optional packages at creation (repeatable/comma list)
 laravel-blood --update         # from an app root: update framework base and installed packages
-laravel-blood --update 0.38.0  # from an app root: update to a specific version
+laravel-blood --update 0.39.0  # from an app root: update to a specific version
 laravel-blood package:install laravel_docs  # from an app root: install a package later
 ```
 
@@ -39,7 +39,7 @@ From an existing app's root, `laravel-blood --update [version]` updates the base
 To test a fork or a local checkout, point the installer at another repository/tag or a local source tree:
 
 ```sh
-LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.38.0 laravel-blood /tmp/my-app
+LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.39.0 laravel-blood /tmp/my-app
 LARAVEL_BLOOD_SOURCE=/path/to/laravel-blood laravel-blood /tmp/my-app
 ```
 
@@ -68,7 +68,7 @@ curl -s http://127.0.0.1:8080/api/health
 
 Both return JSON such as `{"status":"ok"}`.
 
-The starter landing page also has **Sign in** and **Create an account** actions (plus **Sign in** and **Register** links in the header) pointing to the starter auth forms at `/login` and `/register`; once signed in, the header and landing page switch to **Account**, **Sign out**, and (for admins) **Packages**. The base app creates a verified admin user on boot from `ADMIN_NAME`/`ADMIN_EMAIL`/`ADMIN_PASSWORD` (defaults `Admin`, `admin@example.test`, `password`); open `/admin/packages` to install or update packages or update the framework. Install the optional `laravel_docs` package to add the **Read the docs** link to `/docs` (redirects to `/docs/README.md`); the guide chapters are served from the package's `docs/` directory at `/docs/{file}` and Spanish translations at `/docs/es/{file}` as styled HTML rendered by `laravel_markdown`, with syntax-highlighted code blocks and interactive demos at `/docs/demo/{kind}`. Without `laravel_docs`, `/docs` returns `404` and the home page hides the docs link. See [Chapter 18](18-packages-and-admin.md).
+The starter landing page has a **Sign in** action (plus a **Sign in** link in the header) pointing to `/login`. Registration is disabled by default; set `ALLOW_REGISTRATION=true` to show **Create an account** / **Register** links and enable `/register`. Once signed in, the header and landing page switch to **Profile** (`/profile`, with password change and non-admin account deletion), **Sign out**, and (for admins) **Packages**. The base app creates a verified admin user on boot from `ADMIN_NAME`/`ADMIN_EMAIL`/`ADMIN_PASSWORD` (defaults `Admin`, `admin@example.test`, `password`); open `/admin/packages` to install or update packages or update the framework. Install the optional `laravel_docs` package to add the **Read the docs** link to `/docs` (redirects to `/docs/README.md`); the guide chapters are served from the package's `docs/` directory at `/docs/{file}` and Spanish translations at `/docs/es/{file}` as styled HTML rendered by `laravel_markdown`, with syntax-highlighted code blocks and interactive demos at `/docs/demo/{kind}`. Without `laravel_docs`, `/docs` returns `404` and the home page hides the docs link. See [Chapter 18](18-packages-and-admin.md).
 
 `blood run` loads `.env` on every start (if the file exists; otherwise defaults apply), refuses to boot when `APP_KEY` is missing, still the placeholder, shorter than 32 bytes, or trivially weak outside `local`/`testing` (generate one with `laravel-blood -k .` or `openssl rand -base64 32`), selects the database from `DB_CONNECTION` (`sqlite` by default, file `database.db`), restricts SQLite database and sidecar files to `0600`, runs pending migrations, configures sessions, and binds `APP_HOST:APP_PORT`. Stop it with `Ctrl-C`.
 
@@ -168,7 +168,7 @@ Copy the template to create local configuration:
 # `.env` was already created by the installer; edit it as needed (or reset it with `cp .env.example .env`)
 ```
 
-Edit `.env` and restart `blood run` to change `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_PORT`, session settings, `CORS_ALLOWED_ORIGINS`, database driver, mail delivery, or authentication settings. Mail defaults to `MAIL_MAILER=log` in `local`/`testing` (emails are written to `storage/logs/laravel.log`) and `smtp` elsewhere; registration sends an email-verification link and `REQUIRE_EMAIL_VERIFICATION=true` blocks sign-in until the email is verified (`/email/verify/resend` sends a new link). Process environment variables override `.env` for the keys listed in `config_keys()`:
+Edit `.env` and restart `blood run` to change `APP_NAME`, `APP_ENV`, `APP_DEBUG`, `APP_PORT`, session settings, `CORS_ALLOWED_ORIGINS`, database driver, mail delivery, or authentication settings. Mail defaults to `MAIL_MAILER=log` in `local`/`testing` (emails are written to `storage/logs/laravel.log`) and `smtp` elsewhere; registration is disabled by default (`ALLOW_REGISTRATION=false`; set `true` to enable sign-ups), sends an email-verification link, and `REQUIRE_EMAIL_VERIFICATION=true` blocks sign-in until the email is verified (`/email/verify/resend` sends a new link). Process environment variables override `.env` for the keys listed in `config_keys()`:
 
 ```sh
 APP_PORT=9000 APP_NAME="Demo Night" blood run

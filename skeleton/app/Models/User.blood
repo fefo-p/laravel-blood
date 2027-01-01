@@ -120,6 +120,10 @@ pub fn update_user_password(user_id: i64, password_hash: str, now_ms: u64) -> ()
     )?
 }
 
+pub fn delete_user(user_id: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("DELETE FROM users WHERE id = ?", [sql.int(user_id)])?
+}
+
 pub fn mark_email_verified(user_id: i64, now_ms: u64) -> () needs { sql.Db } fails { sql.Error } {
     let stamp: i64 = stamp_i64(now_ms)
     let _ = sql.exec(

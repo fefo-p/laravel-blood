@@ -5,9 +5,11 @@ namespace app
 // single-use `ActionTokens`.
 
 fn render_auth_page(settings: laravel.AppSettings, title: str, template: str, csrf: str, flash: str, authenticated: bool) -> str {
+    let allow_registration: str = if settings.allow_registration { "1" } else { "" }
     let data: laravel.Input = laravel.Input.from_pairs([
         ("csrf_token", csrf.clone()),
         ("flash", flash.clone()),
+        ("allow_registration", allow_registration),
     ])
     let content: str = laravel.View.render(template, data)
     let shell: laravel.ShellPage = laravel.ShellPage {
@@ -81,7 +83,7 @@ fn login_template() -> str {
 <label class="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300"><input class="h-4 w-4 rounded border-slate-300 accent-indigo-600 dark:border-slate-700 dark:bg-slate-950" type="checkbox" name="remember" value="1"> Remember me</label>
 <button class="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm shadow-indigo-500/20 transition hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:focus:ring-offset-2 dark:focus:ring-offset-slate-900" type="submit">Sign in</button>
 </form>
-<p class="mt-4 text-sm text-slate-600 dark:text-slate-400"><a class="font-medium text-indigo-600 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300" href="/register">Create an account</a> · <a class="font-medium text-indigo-600 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300" href="/password/forgot">Forgot password?</a></p>
+<p class="mt-4 text-sm text-slate-600 dark:text-slate-400">{{#if allow_registration}}<a class="font-medium text-indigo-600 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300" href="/register">Create an account</a> · {{/if}}<a class="font-medium text-indigo-600 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300" href="/password/forgot">Forgot password?</a></p>
 <p class="mt-2 text-sm text-slate-600 dark:text-slate-400"><a class="font-medium text-indigo-600 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300" href="/email/verify/resend">Resend verification email</a></p>
 </section>"#
 }
@@ -143,7 +145,7 @@ fn reset_template() -> str {
 }
 
 pub fn login_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
-    if require_verified_guest(req, settings, now_ms(), "/account")? is .Some(res) { return res }
+    if require_verified_guest(req, settings, now_ms(), "/profile")? is .Some(res) { return res }
     auth_form_page(req, settings, "Sign in", login_template())?
 }
 
@@ -190,11 +192,17 @@ pub fn login_submit(req: laravel.Request, settings: laravel.AppSettings) -> lara
 }
 
 pub fn register_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
-    if require_verified_guest(req, settings, now_ms(), "/account")? is .Some(res) { return res }
+    if !settings.allow_registration {
+        return flash_redirect(req, settings, "/login", "Registration is disabled.")?
+    }
+    if require_verified_guest(req, settings, now_ms(), "/profile")? is .Some(res) { return res }
     auth_form_page(req, settings, "Create account", register_template())?
 }
 
 pub fn register_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, laravel.Mail, laravel.Log, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    if !settings.allow_registration {
+        return flash_redirect(req, settings, "/login", "Registration is disabled.")?
+    }
     let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
         ("name", "required|string|min:2|max:120"),
         ("email", "required|email|max:190"),
@@ -253,7 +261,7 @@ pub fn logout_submit(req: laravel.Request, settings: laravel.AppSettings) -> lar
         .with_cookie(laravel.Auth.clear_remember_cookie(settings.session_secure))
 }
 
-pub fn account_page(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+pub fn profile_page(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let now: u64 = now_ms()
     if require_verified_user(req, settings, now, "/login")? is .Some(res) { return res }
     let session: laravel.Session = start_session(req, now)?
@@ -265,23 +273,106 @@ pub fn account_page(req: laravel.Request, settings: laravel.AppSettings) -> lara
     let verified: str = if user.email_verified_at_ms is .Some(_) { "verified" } else { "unverified" }
     let need_verification: str = if user.email_verified_at_ms is .None { "1" } else { "" }
     let is_admin: str = if user.is_admin { "1" } else { "" }
+    let can_delete: str = if user.is_admin { "" } else { "1" }
     let data: laravel.Input = laravel.Input.from_pairs([
         ("name", user.name),
         ("email", user.email),
         ("verified", verified),
         ("need_verification", need_verification),
         ("is_admin", is_admin),
+        ("can_delete", can_delete),
         ("csrf_token", ctx.csrf.clone()),
     ])
     let content: str = laravel.View.render(r#"<section class="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-<h1 class="text-2xl font-bold text-slate-900 dark:text-white">Account</h1>
+<h1 class="text-2xl font-bold text-slate-900 dark:text-white">Profile</h1>
 <p class="mt-2 text-slate-600 dark:text-slate-300">{{ name }} · {{ email }} ({{ verified }})</p>
 {{#if need_verification}}<p class="mt-2 text-sm"><a class="font-medium text-indigo-600 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300" href="/email/verify/resend">Resend verification email</a></p>{{/if}}
 {{#if is_admin}}<p class="mt-3 text-sm"><a class="font-medium text-indigo-600 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300" href="/admin/packages">Package center</a></p>{{/if}}
+<div class="mt-6 rounded-xl border border-slate-200 p-4 dark:border-slate-800">
+<h2 class="text-lg font-semibold text-slate-900 dark:text-white">Change password</h2>
+<form method="post" action="/profile/password" class="mt-4 space-y-4">
+<input type="hidden" name="_token" value="{{ csrf_token }}">
+<label class="block text-sm font-medium text-slate-700 dark:text-slate-200">Current password<input class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-indigo-400 dark:focus:ring-indigo-900" type="password" name="current_password" required></label>
+<label class="block text-sm font-medium text-slate-700 dark:text-slate-200">New password<input class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-indigo-400 dark:focus:ring-indigo-900" type="password" name="password" required></label>
+<label class="block text-sm font-medium text-slate-700 dark:text-slate-200">Confirm new password<input class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-indigo-400 dark:focus:ring-indigo-900" type="password" name="password_confirmation" required></label>
+<button class="inline-flex items-center justify-center rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm shadow-indigo-500/20 transition hover:bg-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:focus:ring-offset-2 dark:focus:ring-offset-slate-900" type="submit">Update password</button>
+</form>
+</div>
+{{#if can_delete}}<div class="mt-6 rounded-xl border border-rose-200 p-4 dark:border-rose-900">
+<h2 class="text-lg font-semibold text-rose-700 dark:text-rose-300">Delete account</h2>
+<p class="mt-1 text-sm text-slate-600 dark:text-slate-400">This permanently deletes your account and cannot be undone.</p>
+<form method="post" action="/profile/delete" class="mt-4 space-y-4">
+<input type="hidden" name="_token" value="{{ csrf_token }}">
+<label class="block text-sm font-medium text-slate-700 dark:text-slate-200">Current password<input class="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none transition focus:border-rose-500 focus:ring-2 focus:ring-rose-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:border-rose-400 dark:focus:ring-rose-900" type="password" name="current_password" required></label>
+<button class="inline-flex items-center justify-center rounded-lg bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm shadow-rose-500/20 transition hover:bg-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-500 dark:focus:ring-offset-2 dark:focus:ring-offset-slate-900" type="submit">Delete account</button>
+</form>
+</div>{{/if}}
 <form method="post" action="/logout" class="mt-6"><input type="hidden" name="_token" value="{{ csrf_token }}"><button class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800" type="submit">Sign out</button></form>
 </section>"#, data)
-    let shell: laravel.ShellPage = laravel.ShellPage { title: "Account", content, flash: ctx.flash, csrf: ctx.csrf, authenticated: ctx.authenticated, is_admin: ctx.is_admin }
+    let shell: laravel.ShellPage = laravel.ShellPage { title: "Profile", content, flash: ctx.flash, csrf: ctx.csrf, authenticated: ctx.authenticated, is_admin: ctx.is_admin }
     laravel.Response.html(200, laravel.render_shell(settings, shell)).with_cookie(ctx.cookie)
+}
+
+pub fn profile_password_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Random, std.sys.Clock } fails { sql.Error } {
+    let now: u64 = now_ms()
+    if require_verified_user(req, settings, now, "/login")? is .Some(res) { return res }
+    let session: laravel.Session = start_session(req, now)?
+    let user_id: u64 = laravel.Auth.id(session) ?? 0
+    let .Some(user) = user_by_id(user_id.to_i64())? else {
+        return flash_redirect(req, settings, "/login", "Please sign in again.")?
+    }
+    let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
+        ("current_password", "required|string|min:8|max:200"),
+        ("password", "required|string|min:8|max:200|confirmed"),
+    ])
+    if result.failed() {
+        return flash_redirect(req, settings, "/profile", "Please check your password fields.")?
+    }
+    let current: str = result.string("current_password") ?? ""
+    let password: str = result.string("password") ?? ""
+    let hasher: laravel.PasswordHasher = laravel.PasswordHasher.new()
+    if !hasher.encoded_verify(current, user.password_hash) {
+        return flash_redirect(req, settings, "/profile", "Current password is incorrect.")?
+    }
+    let hash: str = hash_password(password)
+    if hash.len() == 0 {
+        return flash_redirect(req, settings, "/profile", "Could not update the password. Try again.")?
+    }
+    update_user_password(user.id, hash, now)?
+    let _ = laravel.ActionTokens.revoke_all(user.id, now)?
+    flash_redirect(req, settings, "/profile", "Password updated.")?
+}
+
+pub fn profile_delete_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let now: u64 = now_ms()
+    if require_verified_user(req, settings, now, "/login")? is .Some(res) { return res }
+    let session: laravel.Session = start_session(req, now)?
+    let user_id: u64 = laravel.Auth.id(session) ?? 0
+    let .Some(user) = user_by_id(user_id.to_i64())? else {
+        return flash_redirect(req, settings, "/login", "Please sign in again.")?
+    }
+    if user.is_admin {
+        return laravel.Response.html(403, "<section class=\"mx-auto max-w-md rounded-2xl border border-rose-200 bg-white p-8 shadow-sm dark:border-rose-900 dark:bg-slate-900\"><h1 class=\"text-2xl font-bold text-slate-900 dark:text-white\">Forbidden</h1><p class=\"mt-2 text-slate-600 dark:text-slate-300\">Administrator accounts cannot be deleted.</p></section>")
+    }
+    let result: laravel.ValidationResult = laravel.FormRequest.new(req).validate([
+        ("current_password", "required|string|min:8|max:200"),
+    ])
+    if result.failed() {
+        return flash_redirect(req, settings, "/profile", "Enter your current password to delete your account.")?
+    }
+    let current: str = result.string("current_password") ?? ""
+    let hasher: laravel.PasswordHasher = laravel.PasswordHasher.new()
+    if !hasher.encoded_verify(current, user.password_hash) {
+        return flash_redirect(req, settings, "/profile", "Current password is incorrect.")?
+    }
+    let _ = laravel.ActionTokens.revoke_all(user.id, now)?
+    delete_user(user.id)?
+    laravel.Auth.logout(mut session)
+    session.flash("flash", "Your account has been deleted.")
+    let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
+    laravel.Response.see_other("/login")
+        .with_cookie(cookie)
+        .with_cookie(laravel.Auth.clear_remember_cookie(settings.session_secure))
 }
 
 pub fn forgot_form(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
