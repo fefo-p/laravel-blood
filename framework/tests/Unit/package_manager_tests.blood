@@ -27,12 +27,20 @@ test "package_source_version reads manifests and tolerates missing packages" {
     }
 }
 
-test "ensure_package_dep adds a .Path dependency once" {
+test "ensure_package_dep adds a .Path dependency once with manifest caps" {
     let manifest: str = "Package {\n    name: \"app\"\n    deps: [\n        Dep {\n            name: \"laravel_bloodline\"\n            source: .Path { path: \"./vendor/laravel_bloodline\" }\n            caps: []\n        }\n    ]\n}\n"
-    let added: str = ensure_package_dep(manifest, "laravel_ai")
-    assert added.contains("name: \"laravel_ai\"")
-    assert added.contains("path: \"./vendor/laravel_ai\"")
-    assert ensure_package_dep(added, "laravel_ai") == added
+    let added: str = ensure_package_dep(manifest, "laravel_markdown", "[]")
+    assert added.contains("name: \"laravel_markdown\"")
+    assert added.contains("path: \"./vendor/laravel_markdown\"")
+    assert added.contains("caps: []\n        }\n    ]")
+    assert ensure_package_dep(added, "laravel_markdown", "[]") == added
+    let with_ai: str = ensure_package_dep(added, "laravel_ai", "[.Clock, .Fs]")
+    assert with_ai.contains("name: \"laravel_ai\"")
+    assert with_ai.contains("caps: [.Clock, .Fs]\n        }\n    ]")
+    let repaired: str = ensure_package_dep(with_ai, "laravel_ai", "[.Clock]")
+    assert repaired.contains("caps: [.Clock]\n        }")
+    assert !repaired.contains("caps: [.Clock, .Fs]")
+    assert repaired.contains("name: \"laravel_markdown\"") && repaired.contains("caps: []")
 }
 
 test "install_package_from_source installs dependencies, overlay, docs, deps, and hooks" {
@@ -58,6 +66,8 @@ test "install_package_from_source installs dependencies, overlay, docs, deps, an
         let manifest: str = std.sys.Fs.read_text(std.path.join(root, "package.blood"))?
         assert manifest.contains("path: \"./vendor/laravel_docs\"")
         assert manifest.contains("path: \"./vendor/laravel_markdown\"")
+        assert manifest.contains("name: \"laravel_markdown\"\n            source: .Path { path: \"./vendor/laravel_markdown\" }\n            caps: []")
+        assert manifest.contains("name: \"laravel_docs\"\n            source: .Path { path: \"./vendor/laravel_docs\" }\n            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]")
         let hooks: str = std.sys.Fs.read_text(std.path.join(root, "app/InstalledPackages.blood"))?
         assert hooks.contains("app.register_docs_routes(mut application, settings)")
         assert hooks.contains("app.docs_dispatch(action, req, settings)?")

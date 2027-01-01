@@ -31,6 +31,18 @@ fn manifest_version(manifest: str) -> Option<str> {
     .None
 }
 
+/// Extracts the top-level `caps:` value from a package manifest, falling back to `[]`.
+priv fn manifest_caps(manifest: str) -> str {
+    for line in manifest.lines() {
+        let trimmed: str = line.trim()
+        if trimmed.starts_with("caps:") {
+            let raw: str = trimmed[5..].trim().clone()
+            if raw.len() > 0 { return raw }
+        }
+    }
+    "[]"
+}
+
 /// Metadata for one first-party package available to applications.
 @derive(Eq, Show)
 pub struct PackageDefinition {
@@ -317,11 +329,24 @@ fn copy_tree_preserve(source: str, dest: str) -> (u64, u64) needs { std.sys.Fs }
     (written, preserved)
 }
 
-/// Ensures `manifest` has a `.Path` dependency entry for `id` pointing at `./vendor/<id>`.
-pub fn ensure_package_dep(manifest: str, id: str) -> str {
+/// Ensures `manifest` has a `.Path` dependency entry for `id` pointing at `./vendor/<id>` with
+/// the capability list from the package manifest (`caps`).
+pub fn ensure_package_dep(manifest: str, id: str, caps: str) -> str {
+    let caps_text: str = if caps.trim().len() == 0 { "[]".clone() } else { caps.trim().clone() }
     let marker: str = "name: \"$id\""
-    if manifest.contains(marker) {
-        return manifest.clone()
+    let marker_at: u64 = std.text.find(manifest, marker) ?? manifest.len()
+    if marker_at < manifest.len() {
+        let after_marker: str = manifest[marker_at..].clone()
+        let caps_rel: u64 = std.text.find(after_marker, "caps:") ?? return manifest.clone()
+        let between: str = after_marker[..caps_rel].clone()
+        if between.contains("Dep {") || between.contains("\n    ]") { return manifest.clone() }
+        let caps_at: u64 = marker_at + caps_rel
+        let tail: str = manifest[caps_at..].clone()
+        let eol: u64 = std.text.find(tail, "\n") ?? tail.len()
+        let before: str = manifest[..caps_at].clone()
+        let after: str = if caps_at + eol < manifest.len() { manifest[caps_at + eol..].clone() } else { "" }
+        let replacement: str = "caps: $caps_text"
+        return "$before$replacement$after"
     }
     let deps_at: u64 = manifest.find("deps: [") ?? return manifest.clone()
     let bytes: [u8] = manifest
@@ -345,12 +370,18 @@ pub fn ensure_package_dep(manifest: str, id: str) -> str {
     let .Some(end) = close_at else {
         return manifest.clone()
     }
-    let entry: str = "        Dep {\n            name: \"$id\"\n            source: .Path { path: \"./vendor/$id\" }\n            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]\n        }\n"
+    let entry: str = "        Dep {\n            name: \"$id\"\n            source: .Path { path: \"./vendor/$id\" }\n            caps: $caps_text\n        }\n"
     let out: str = manifest[..end].clone()
+    let closing_indent: str = ""
+    while out.len() > 0 && out.byte(out.len() - 1) == ' ' {
+        closing_indent = " $closing_indent"
+        out = out[..out.len() - 1].clone()
+    }
     if out.len() > 0 && out.byte(out.len() - 1) != '\n' {
         out.push("\n")
     }
     out.push(entry)
+    out.push(closing_indent)
     out.push(manifest[end..].clone())
     out
 }
@@ -365,7 +396,13 @@ pub fn sync_package_manifest(root: str) -> u64 needs { std.sys.Fs } fails { std.
         if !(is_package_installed(root, def.id)?) {
             continue
         }
-        let next: str = ensure_package_dep(updated, def.id)
+        let vendor_manifest: str = std.path.join(root, "vendor/${def.id}/package.blood")
+        let caps: str = if std.sys.Fs.exists(vendor_manifest)? {
+            manifest_caps(std.sys.Fs.read_text(vendor_manifest)?)
+        } else {
+            "[]".clone()
+        }
+        let next: str = ensure_package_dep(updated, def.id, caps)
         if next != updated {
             changes += 1
         }
