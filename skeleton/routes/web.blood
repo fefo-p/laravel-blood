@@ -39,5 +39,13 @@ pub fn register_web_routes(mut application: laravel.Application<()>, settings: A
         web.name("email.verify.resend.submit")
         web.get_action("/assets/app.css", app.ACTION_ASSET_CSS)
         web.name("assets.css")
+        web.get_action("/admin/packages", app.ACTION_ADMIN_PACKAGES)
+        web.name("admin.packages")
+        web.post_action("/admin/packages/install", app.ACTION_ADMIN_PACKAGE_INSTALL)
+        web.name("admin.packages.install")
+        web.post_action("/admin/packages/update", app.ACTION_ADMIN_PACKAGE_UPDATE)
+        web.name("admin.packages.update")
+        web.post_action("/admin/framework/update", app.ACTION_ADMIN_FRAMEWORK_UPDATE)
+        web.name("admin.framework.update")
     })
 }

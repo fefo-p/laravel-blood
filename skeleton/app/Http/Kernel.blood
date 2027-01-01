@@ -4,7 +4,7 @@ namespace app
 /// migrations and session configuration run once. Each request dispatches one controller
 /// function; `sql.Error` failures become a `HandlerError` rendered and logged by
 /// `Application.dispatch`.
-pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs { sql.Db, laravel.Sessions, std.sys.Fs, std.sys.Clock, laravel.Mail, laravel.Sms, laravel.Broadcast, laravel.Log, std.sys.Random } fails { sql.Error, laravel.ConfigError } {
+pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs { sql.Db, laravel.Sessions, std.sys.Fs, std.sys.Clock, laravel.Mail, laravel.Sms, laravel.Broadcast, laravel.Log, std.sys.Random, laravel.PackageSource } fails { sql.Error, laravel.ConfigError } {
     let booted: () = boot_app(settings)?
 
     fn run(action: u32, req: laravel.Request) -> laravel.Response fails { laravel.HandlerError } {
@@ -31,6 +31,10 @@ pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs 
                 ACTION_VERIFY_EMAIL => verify_email(req, settings)?,
                 ACTION_VERIFY_RESEND_FORM => resend_form(req, settings)?,
                 ACTION_VERIFY_RESEND_SUBMIT => resend_submit(req, settings)?,
+                ACTION_ADMIN_PACKAGES => admin_packages_page(req, settings)?,
+                ACTION_ADMIN_PACKAGE_INSTALL => admin_install_package(req, settings)?,
+                ACTION_ADMIN_PACKAGE_UPDATE => admin_update_package(req, settings)?,
+                ACTION_ADMIN_FRAMEWORK_UPDATE => admin_update_framework(req, settings)?,
                 _ => laravel.error_response(req, 404, "Not Found"),
                 })
             }

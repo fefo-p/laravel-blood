@@ -57,6 +57,7 @@ pub struct ShellPage {
     pub flash: str,
     pub csrf: str,
     pub authenticated: bool = false,
+    pub is_admin: bool = false,
 }
 
 pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
@@ -68,6 +69,8 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
     data.set("csrf_token", page.csrf)
     let authenticated: str = if page.authenticated { "1" } else { "" }
     data.set("authenticated", authenticated)
+    let is_admin: str = if page.is_admin { "1" } else { "" }
+    data.set("is_admin", is_admin)
     data.set("css_url", Asset.versioned(Asset.url("/assets", "app.css"), "0.2.0"))
     let template: str = r#"{{#section title}}{{ page_title }}{{/section}}{{{ content }}}"#
     data.set("page_title", page.title)

@@ -12,6 +12,7 @@ pub struct WebContext {
     pub cookie: laravel.Cookie,
     pub csrf: str,
     pub authenticated: bool,
+    pub is_admin: bool = false,
 }
 
 /// Lazily reclaims expired sessions before beginning a new one, keeping the session table
@@ -78,5 +79,14 @@ pub fn begin_web(req: laravel.Request, settings: laravel.AppSettings) -> WebCont
     let authenticated: bool = session_authenticated(session, settings)?
     let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
     let csrf: str = laravel.Csrf.token(settings.app_key, cookie.value)
-    WebContext { flash, cookie, csrf, authenticated }
+    let is_admin: bool = if authenticated {
+        let user_id: u64 = laravel.Auth.id(session) ?? 0
+        match user_by_id(user_id.to_i64())? {
+            .Some(user) => user.is_admin,
+            .None => false,
+        }
+    } else {
+        false
+    }
+    WebContext { flash, cookie, csrf, authenticated, is_admin }
 }

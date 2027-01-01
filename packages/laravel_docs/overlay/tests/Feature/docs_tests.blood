@@ -41,6 +41,7 @@ test "docs package serves the guide in English and Spanish and blocks traversal"
         laravel.Broadcast.Memory,
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
         app.AppActions(AppSettings.default()),
         app.Http(AppSettings.default()),
     } {
@@ -119,6 +120,7 @@ test "docs package serves the guide in English and Spanish and blocks traversal"
             laravel.Broadcast.Memory,
             laravel.Log.Memory,
             laravel.RateLimiter.Memory,
+            laravel.PackageSource.None,
             app.AppActions(production.clone()),
             app.Http(production.clone()),
         } {
@@ -155,6 +157,7 @@ test "docs interactive demos show configuration and log every action" {
         laravel.Broadcast.Memory,
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
         app.AppActions(demo_settings.clone()),
         app.Http(demo_settings.clone()),
     } {
@@ -309,6 +312,7 @@ test "demo notification logs warning levels under LOG_LEVEL=warn and drops lower
         laravel.Broadcast.Memory,
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
         app.AppActions(demo_settings.clone()),
         app.Http(demo_settings.clone()),
     } {

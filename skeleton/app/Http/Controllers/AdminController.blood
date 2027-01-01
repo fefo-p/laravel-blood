@@ -1,0 +1,231 @@
+namespace app
+
+// Admin package center: only authenticated users with `is_admin` can list, install, and update
+// optional packages or update the base framework. Every action is audited to the application log.
+
+priv fn admin_flash_redirect(req: laravel.Request, settings: laravel.AppSettings, location: str, message: str) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let now: u64 = now_ms()
+    let session: laravel.Session = start_session(req, now)?
+    session.flash("flash", message)
+    let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
+    laravel.Response.see_other(location).with_cookie(cookie)
+}
+
+/// Allows only verified admins; guests are redirected to `/login` (or 401 for JSON) and
+/// authenticated non-admins receive 403.
+pub fn require_admin(req: laravel.Request, settings: laravel.AppSettings) -> Option<laravel.Response> needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let now: u64 = now_ms()
+    let session: laravel.Session = start_session(req, now)?
+    if !session_authenticated(session, settings)? {
+        if req.wants_json() {
+            return .Some(laravel.error_response(req, 401, "Unauthenticated"))
+        }
+        return .Some(laravel.Response.redirect("/login"))
+    }
+    let user_id: u64 = laravel.Auth.id(session) ?? 0
+    match user_by_id(user_id.to_i64())? {
+        .Some(user) => if user.is_admin {
+            .None
+        } else if req.wants_json() {
+            .Some(laravel.error_response(req, 403, "Forbidden"))
+        } else {
+            .Some(laravel.Response.html(403, "<section class=\"mx-auto max-w-md rounded-2xl border border-rose-200 bg-white p-8 shadow-sm dark:border-rose-900 dark:bg-slate-900\"><h1 class=\"text-2xl font-bold text-slate-900 dark:text-white\">Forbidden</h1><p class=\"mt-2 text-slate-600 dark:text-slate-300\">Administrator access is required.</p></section>"))
+        },
+        .None => .Some(laravel.Response.redirect("/login")),
+    }
+}
+
+priv fn package_source_error(err: laravel.PackageSourceError) -> str {
+    "Package source error: ${err.message}"
+}
+
+pub fn admin_packages_page(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+    if require_admin(req, settings)? is .Some(res) { return res }
+    let ctx: WebContext = begin_web(req, settings)?
+    let installed: Vec<laravel.InstalledPackage> = try {
+        laravel.installed_packages(".")?
+    } catch {
+        std.sys.IoError { .. } => [],
+        std.Malformed { .. } => [],
+    }
+    let installed_ids: Vec<str> = []
+    let installed_rows: str = ""
+    for item in installed {
+        installed_ids.push(item.id.clone())
+        let name: str = laravel.escape_html(item.name.clone())
+        let pkg_id: str = laravel.escape_html(item.id.clone())
+        let version: str = laravel.escape_html(item.version.clone())
+        let summary: str = laravel.escape_html(item.summary.clone())
+        installed_rows.push("<tr class=\"border-b border-slate-100 dark:border-slate-800\"><td class=\"px-3 py-2 font-mono text-xs\">$pkg_id</td><td class=\"px-3 py-2\">$name<div class=\"text-xs text-slate-500\">$summary</div></td><td class=\"px-3 py-2\">$version</td><td class=\"px-3 py-2\"><form method=\"post\" action=\"/admin/packages/update\" class=\"inline\"><input type=\"hidden\" name=\"_token\" value=\"${ctx.csrf}\"><input type=\"hidden\" name=\"package\" value=\"$pkg_id\"><button class=\"rounded-lg border border-slate-300 px-3 py-1 text-xs font-semibold dark:border-slate-700\" type=\"submit\">Update</button></form></td></tr>")
+    }
+    if installed_rows.len() == 0 {
+        installed_rows.push("<tr><td colspan=\"4\" class=\"px-3 py-4 text-sm text-slate-500\">No optional packages installed.</td></tr>")
+    }
+    let available_rows: str = ""
+    for def in laravel.package_catalog() {
+        if installed_ids.contains(def.id) {
+            continue
+        }
+        let name: str = laravel.escape_html(def.name.clone())
+        let pkg_id: str = laravel.escape_html(def.id.clone())
+        let summary: str = laravel.escape_html(def.summary.clone())
+        let deps: str = if def.depends_on.len() > 0 {
+            laravel.escape_html(std.text.join(def.depends_on, ", "))
+        } else {
+            "—".clone()
+        }
+        available_rows.push("<tr class=\"border-b border-slate-100 dark:border-slate-800\"><td class=\"px-3 py-2 font-mono text-xs\">$pkg_id</td><td class=\"px-3 py-2\">$name<div class=\"text-xs text-slate-500\">$summary</div></td><td class=\"px-3 py-2 text-xs\">$deps</td><td class=\"px-3 py-2\"><form method=\"post\" action=\"/admin/packages/install\" class=\"inline\"><input type=\"hidden\" name=\"_token\" value=\"${ctx.csrf}\"><input type=\"hidden\" name=\"package\" value=\"$pkg_id\"><button class=\"rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white\" type=\"submit\">Install</button></form></td></tr>")
+    }
+    if available_rows.len() == 0 {
+        available_rows.push("<tr><td colspan=\"4\" class=\"px-3 py-4 text-sm text-slate-500\">All catalog packages are installed.</td></tr>")
+    }
+    let framework_version: str = laravel.package_version_at("vendor/laravel_bloodline/package.blood") ?? "unknown"
+    let content: str = r#"<section class="space-y-6">
+<h1 class="text-2xl font-bold text-slate-900 dark:text-white">Package center</h1>
+<p class="text-sm text-slate-600 dark:text-slate-300">Framework version: <span class="font-mono">{{ framework_version }}</span>. Optional packages are installed from the release source into <code>vendor/</code>; restart <code>blood run</code> after installing or updating.</p>
+<div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h2 class="text-lg font-semibold">Installed packages</h2>
+    <div class="flex flex-wrap gap-2">
+      <form method="post" action="/admin/packages/update"><input type="hidden" name="_token" value="{{ csrf_token }}"><input type="hidden" name="package" value="all"><button class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-semibold dark:border-slate-700" type="submit">Update all packages</button></form>
+      <form method="post" action="/admin/framework/update"><input type="hidden" name="_token" value="{{ csrf_token }}"><button class="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-sm font-semibold text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300" type="submit">Update framework</button></form>
+    </div>
+  </div>
+  <div class="mt-4 overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b border-slate-200 text-xs uppercase text-slate-500 dark:border-slate-700"><th class="px-3 py-2">Package</th><th class="px-3 py-2">Name</th><th class="px-3 py-2">Version</th><th class="px-3 py-2">Action</th></tr></thead><tbody>{{{ installed_rows }}}</tbody></table></div>
+</div>
+<div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+  <h2 class="text-lg font-semibold">Available packages</h2>
+  <div class="mt-4 overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b border-slate-200 text-xs uppercase text-slate-500 dark:border-slate-700"><th class="px-3 py-2">Package</th><th class="px-3 py-2">Name</th><th class="px-3 py-2">Requires</th><th class="px-3 py-2">Action</th></tr></thead><tbody>{{{ available_rows }}}</tbody></table></div>
+</div>
+</section>"#
+    let data: laravel.Input = laravel.Input.from_pairs([
+        ("csrf_token", ctx.csrf.clone()),
+        ("installed_rows", installed_rows),
+        ("available_rows", available_rows),
+        ("framework_version", framework_version),
+    ])
+    let rendered_content: str = laravel.View.render(content, data)
+    let shell: laravel.ShellPage = laravel.ShellPage {
+        title: "Package center",
+        content: rendered_content,
+        flash: ctx.flash,
+        csrf: ctx.csrf,
+        authenticated: ctx.authenticated,
+        is_admin: true,
+    }
+    laravel.Response.html(200, laravel.render_shell(settings, shell)).with_cookie(ctx.cookie)
+}
+
+pub fn admin_install_package(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock, std.sys.Fs, laravel.PackageSource, laravel.Log } fails { sql.Error } {
+    if require_admin(req, settings)? is .Some(res) { return res }
+    let session: laravel.Session = start_session(req, now_ms())?
+    let user_id: u64 = laravel.Auth.id(session) ?? 0
+    let package_id: str = req.input_value("package") ?? ""
+    if !laravel.is_known_package(package_id) {
+        laravel.Log.warning("admin package install rejected: unknown package `$package_id` user=$user_id")
+        return admin_flash_redirect(req, settings, "/admin/packages", "Unknown package.")?
+    }
+    let acquired: Result<laravel.AcquiredSource, laravel.PackageSourceError> = try {
+        .Ok(laravel.PackageSource.acquire()?)
+    } catch {
+        laravel.PackageSourceError { message } => .Err(laravel.PackageSourceError { message }),
+    }
+    let message: str = ""
+    match acquired {
+        .Err(err) => message = package_source_error(err),
+        .Ok(source) => {
+            let outcome: Result<laravel.PackageInstallResult, str> = try {
+                .Ok(laravel.install_package_from_source(".", source.path.clone(), package_id)?)
+            } catch {
+                laravel.PackageError { message: msg } => .Err(msg),
+                std.sys.IoError { .. } => .Err("filesystem error"),
+                std.Malformed { .. } => .Err("malformed path"),
+            }
+            laravel.release_source(source)
+            match outcome {
+                .Ok(result) => {
+                    let names: Vec<str> = result.installed
+                    message = "Installed ${std.text.join(names, ", ")}. Restart `blood run` to load it."
+                },
+                .Err(detail) => message = "Could not install `$package_id`: $detail",
+            }
+        },
+    }
+    laravel.Log.info("admin package install: id=$package_id user=$user_id message=$message")
+    admin_flash_redirect(req, settings, "/admin/packages", message)?
+}
+
+pub fn admin_update_package(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock, std.sys.Fs, laravel.PackageSource, laravel.Log } fails { sql.Error } {
+    if require_admin(req, settings)? is .Some(res) { return res }
+    let session: laravel.Session = start_session(req, now_ms())?
+    let user_id: u64 = laravel.Auth.id(session) ?? 0
+    let target: str = req.input_value("package") ?? "all"
+    let update_all: bool = target.trim().len() == 0 || target.trim() == "all"
+    if !update_all && !laravel.is_known_package(target) {
+        laravel.Log.warning("admin package update rejected: unknown package `$target` user=$user_id")
+        return admin_flash_redirect(req, settings, "/admin/packages", "Unknown package.")?
+    }
+    let acquired: Result<laravel.AcquiredSource, laravel.PackageSourceError> = try {
+        .Ok(laravel.PackageSource.acquire()?)
+    } catch {
+        laravel.PackageSourceError { message } => .Err(laravel.PackageSourceError { message }),
+    }
+    let message: str = ""
+    match acquired {
+        .Err(err) => message = package_source_error(err),
+        .Ok(source) => {
+            let outcome: Result<laravel.PackageUpdateResult, str> = try {
+                if update_all {
+                    .Ok(laravel.update_installed_packages(".", source.path.clone())?)
+                } else {
+                    .Ok(laravel.update_package_from_source(".", source.path.clone(), target)?)
+                }
+            } catch {
+                laravel.PackageError { message: msg } => .Err(msg),
+                std.sys.IoError { .. } => .Err("filesystem error"),
+                std.Malformed { .. } => .Err("malformed path"),
+            }
+            laravel.release_source(source)
+            match outcome {
+                .Ok(result) => {
+                    let updated_names: str = if result.updated.len() == 0 { "(none)".clone() } else { std.text.join(result.updated, ", ") }
+                    message = "Updated packages: $updated_names (${result.files_written} written, ${result.files_preserved} preserved). Restart `blood run` to load changes."
+                },
+                .Err(detail) => message = "Could not update packages: $detail",
+            }
+        },
+    }
+    laravel.Log.info("admin package update: target=$target user=$user_id message=$message")
+    admin_flash_redirect(req, settings, "/admin/packages", message)?
+}
+
+pub fn admin_update_framework(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock, std.sys.Fs, laravel.PackageSource, laravel.Log } fails { sql.Error } {
+    if require_admin(req, settings)? is .Some(res) { return res }
+    let session: laravel.Session = start_session(req, now_ms())?
+    let user_id: u64 = laravel.Auth.id(session) ?? 0
+    let acquired: Result<laravel.AcquiredSource, laravel.PackageSourceError> = try {
+        .Ok(laravel.PackageSource.acquire()?)
+    } catch {
+        laravel.PackageSourceError { message } => .Err(laravel.PackageSourceError { message }),
+    }
+    let message: str = ""
+    match acquired {
+        .Err(err) => message = package_source_error(err),
+        .Ok(source) => {
+            let outcome: Result<laravel.FrameworkUpdateResult, str> = try {
+                .Ok(laravel.update_framework_from_source(".", source.path.clone())?)
+            } catch {
+                laravel.PackageError { message: msg } => .Err(msg),
+                std.sys.IoError { .. } => .Err("filesystem error"),
+                std.Malformed { .. } => .Err("malformed path"),
+            }
+            laravel.release_source(source)
+            match outcome {
+                .Ok(result) => message = "Updated framework to ${result.version} (${result.files_written} files written). Restart `blood run` to load changes.",
+                .Err(detail) => message = "Could not update framework: $detail",
+            }
+        },
+    }
+    laravel.Log.info("admin framework update: user=$user_id message=$message")
+    admin_flash_redirect(req, settings, "/admin/packages", message)?
+}

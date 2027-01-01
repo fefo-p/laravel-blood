@@ -92,10 +92,33 @@ test "update_framework_from_source replaces vendor framework and preserves app e
         let root: str = std.r#test.TempDir.path(dir)
         std.sys.write_text(std.path.join(root, ".env"), "APP_KEY=keep-me\n")?
         let result: FrameworkUpdateResult = update_framework_from_source(root, repo_root())?
-        assert result.version == "0.36.0"
+        assert result.version == "0.37.0"
         assert result.files_written > 20
         assert std.sys.Fs.exists(std.path.join(root, "vendor/laravel_bloodline/package.blood"))?
         assert std.sys.Fs.exists(std.path.join(root, "vendor/laravel_bloodline/src/packages.blood"))?
         assert std.sys.Fs.read_text(std.path.join(root, ".env"))? == "APP_KEY=keep-me\n"
+    }
+}
+
+test "PackageSource layers acquire a directory or fail closed" {
+    provide { PackageSource.None } {
+        let none: Result<AcquiredSource, PackageSourceError> = try {
+            .Ok(PackageSource.acquire()?)
+        } catch {
+            PackageSourceError { message } => .Err(PackageSourceError { message }),
+        }
+        assert none is .Err { .. }
+    }
+    provide { PackageSource.Directory(".") } {
+        let dir: Result<AcquiredSource, PackageSourceError> = try {
+            .Ok(PackageSource.acquire()?)
+        } catch {
+            PackageSourceError { message } => .Err(PackageSourceError { message }),
+        }
+        let .Ok(acquired) = dir else { assert false; return }
+        assert acquired.path == "." && !acquired.temporary
+        provide { std.sys.SystemFs } {
+            release_source(acquired)
+        }
     }
 }

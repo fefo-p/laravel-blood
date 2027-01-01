@@ -1,0 +1,123 @@
+/// Source tree provider for package installation and framework/package updates. The runtime app
+/// provides `PackageSource.Git` (local `LARAVEL_BLOOD_SOURCE` override or git clone of the release
+/// repository); tests provide `PackageSource.Directory` or `PackageSource.None`.
+namespace laravel
+
+/// Failure reported while acquiring a release source tree.
+@derive(Eq, Show)
+pub struct PackageSourceError {
+    pub message: str,
+}
+
+/// A source tree path plus whether it is a temporary checkout that should be removed.
+@derive(Eq, Show)
+pub struct AcquiredSource {
+    pub path: str,
+    pub temporary: bool = false,
+}
+
+/// Acquires a source tree containing `packages/`, `framework/`, and `docs/`.
+pub service PackageSource {
+    fn acquire() -> AcquiredSource fails { PackageSourceError }
+}
+
+/// Fails closed when no package source is configured (used in tests that never update).
+pub layer PackageSource.None: PackageSource {
+    fn acquire() -> AcquiredSource fails { PackageSourceError } {
+        fail PackageSourceError { message: "package source is not configured" }
+    }
+}
+
+/// Uses a fixed local source directory (tests and offline admin updates).
+pub layer PackageSource.Directory(root: str): PackageSource {
+    fn acquire() -> AcquiredSource fails { PackageSourceError } {
+        if root.trim().len() == 0 {
+            fail PackageSourceError { message: "package source directory is empty" }
+        }
+        AcquiredSource { path: root.trim().clone(), temporary: false }
+    }
+}
+
+fn git_manifest_version() -> Option<str> needs { std.sys.Fs } {
+    let manifest: str = try {
+        std.sys.Fs.read_text("vendor/laravel_bloodline/package.blood")?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    for line in manifest.lines() {
+        let trimmed: str = line.trim()
+        if trimmed.starts_with("version:") {
+            let rest: str = trimmed[8..].trim().clone()
+            if rest.starts_with("\"") {
+                let quoted: str = rest[1..].clone()
+                for part in quoted.split("\"") {
+                    let version: str = part.trim().clone()
+                    if version.len() > 0 {
+                        return .Some(version)
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Clones `LARAVEL_BLOOD_REPO` at `LARAVEL_BLOOD_TAG` (default `v<framework version>`) into a
+/// temporary directory, or uses `LARAVEL_BLOOD_SOURCE` directly when set.
+pub layer PackageSource.Git: PackageSource needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    fn acquire() -> AcquiredSource fails { PackageSourceError } {
+        if std.sys.Env.var("LARAVEL_BLOOD_SOURCE") is .Some(raw) {
+            let local: str = raw.trim().clone()
+            if local.len() > 0 {
+                return AcquiredSource { path: local, temporary: false }
+            }
+        }
+        let repo: str = std.sys.Env.var("LARAVEL_BLOOD_REPO") ?? "https://github.com/fefo-p/laravel-blood.git"
+        let version: str = git_manifest_version() ?? "0.0.0"
+        let tag: str = std.sys.Env.var("LARAVEL_BLOOD_TAG") ?? "v$version"
+        let pid: str = std.text.show(std.sys.Process.pid())
+        let temp: str = ".laravel-blood-source-$pid"
+        let exists: bool = try {
+            std.sys.Fs.exists(temp)?
+        } catch {
+            std.sys.IoError { .. } => fail PackageSourceError { message: "could not inspect temporary package source `$temp`" },
+        }
+        if exists {
+            let removed: Result<(), std.sys.IoError> = try { .Ok(std.sys.Fs.remove_tree(temp)?) } catch { err => .Err(err) }
+            if removed is .Err(_) {
+                fail PackageSourceError { message: "could not remove stale package source `$temp`" }
+            }
+        }
+        let cmd: std.sys.Command = std.sys.command("git")
+        std.sys.arg(mut cmd, "clone")
+        std.sys.arg(mut cmd, "--depth")
+        std.sys.arg(mut cmd, "1")
+        std.sys.arg(mut cmd, "--branch")
+        std.sys.arg(mut cmd, tag)
+        std.sys.arg(mut cmd, repo)
+        std.sys.arg(mut cmd, temp)
+        let output: std.sys.Output = std.sys.Process.run_status(cmd) catch {
+            std.sys.IoError { .. } => fail PackageSourceError { message: "could not run git to fetch package source" },
+        }
+        let ok: bool = output.status is .Code { code: 0 }
+        if !ok {
+            let detail: str = output.stderr.trim().clone()
+            fail PackageSourceError { message: "could not fetch package source from $repo (tag $tag): $detail" }
+        }
+        AcquiredSource { path: temp, temporary: true }
+    }
+}
+
+/// Removes a temporary checkout created by [[PackageSource.Git]]; local directories are kept.
+pub fn release_source(source: AcquiredSource) -> () needs { std.sys.Fs } {
+    if !source.temporary {
+        return
+    }
+    let _ = try {
+        std.sys.Fs.remove_tree(source.path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}

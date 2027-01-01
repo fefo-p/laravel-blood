@@ -30,6 +30,9 @@ pub struct AppSettings {
     pub notification_channels: Vec<str> = ["mail", "database"],
     pub require_email_verification: bool = false,
     pub log_level: str = "info",
+    pub admin_name: str = "Admin",
+    pub admin_email: str = "admin@example.test",
+    pub admin_password: str = "password",
 }
 
 /// Fallback settings used when no configuration is supplied (tests, tools).
@@ -249,11 +252,14 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
         notification_channels,
         require_email_verification: cfg.bool("REQUIRE_EMAIL_VERIFICATION", false),
         log_level: parse_log_level(cfg.get("LOG_LEVEL", "info")),
+        admin_name: cfg.get("ADMIN_NAME", "Admin"),
+        admin_email: cfg.get("ADMIN_EMAIL", "admin@example.test"),
+        admin_password: cfg.get("ADMIN_PASSWORD", "password"),
     }
 }
 
 /// Every configuration key the application reads; listed keys can be overridden by real process env vars.
-pub fn config_keys() -> [str; 68] {
+pub fn config_keys() -> [str; 71] {
     [
         "APP_NAME",
         "APP_ENV",
@@ -287,6 +293,9 @@ pub fn config_keys() -> [str; 68] {
         "MAIL_TIMEOUT_MS",
         "NOTIFICATION_CHANNELS",
         "REQUIRE_EMAIL_VERIFICATION",
+        "ADMIN_NAME",
+        "ADMIN_EMAIL",
+        "ADMIN_PASSWORD",
         "LOG_LEVEL",
         "REDIS_HOST",
         "REDIS_PORT",

@@ -106,6 +106,7 @@ test "home, health, API health, and compiled CSS respond" {
         laravel.Broadcast.Memory,
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
         app.AppActions(AppSettings.default()),
         app.Http(AppSettings.default()),
     } {
@@ -384,6 +385,7 @@ test "starter boot encrypts database session payloads" {
         std.sys.SystemFs,
         sql.sqlite.Memory,
         laravel.Sessions.Database,
+        laravel.Log.Memory,
     } {
         let settings: AppSettings = AppSettings {
             app_env: "production",
@@ -434,6 +436,7 @@ test "production settings hide docs and require a real APP_KEY" {
         laravel.Broadcast.Memory,
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
         app.AppActions(production.clone()),
         app.Http(production.clone()),
     } {
@@ -497,6 +500,7 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
         laravel.Broadcast.Memory,
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
         app.AppActions(AppSettings { app_env: "testing" }),
         app.Http(AppSettings { app_env: "testing" }),
     } {
@@ -619,6 +623,7 @@ test "auth mail failures are logged and reported instead of silently ignored" {
         laravel.Broadcast.Memory,
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
         app.AppActions(AppSettings { app_env: "testing" }),
         app.Http(AppSettings { app_env: "testing" }),
     } {
@@ -666,6 +671,7 @@ test "email verification can be required before login and resend issues a fresh 
         laravel.Broadcast.Memory,
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
         app.AppActions(settings.clone()),
         app.Http(settings.clone()),
     } {
@@ -734,6 +740,7 @@ test "unverified accounts cannot access authenticated areas when verification is
         laravel.Broadcast.Memory,
         laravel.Log.Memory,
         laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
         app.AppActions(settings.clone()),
         app.Http(settings.clone()),
     } {
@@ -779,5 +786,259 @@ test "unverified accounts cannot access authenticated areas when verification is
         assert logged_in.status_is(303) && logged_in.location() == .Some("/")
         let account_ok: laravel.TestResponse = client.get(application, "/account")
         assert account_ok.status_is(200)
+    }
+}
+
+test "default admin user is created idempotently and can sign in" {
+    let settings: AppSettings = AppSettings { app_env: "testing" }
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Live,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        let .Some(admin) = app.user_by_email(settings.admin_email)? else { assert false; return }
+        assert admin.is_admin && admin.email_verified_at_ms is .Some(_)
+        assert admin.name == "Admin"
+        assert !app.ensure_default_admin(settings)?
+        let count: i64 = sql.scalar<i64>("SELECT count(*) FROM users WHERE email = ?", [sql.text(settings.admin_email.clone())])?
+        assert count == 1
+
+        let application: laravel.Application<()> = build_app_with(settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        let login_page: laravel.TestResponse = client.get(application, "/login")
+        let csrf: str = form_token(login_page.text() ?? "")
+        let logged_in: laravel.TestResponse = client.post_form(
+            application,
+            "/login",
+            "_token=$csrf&email=${settings.admin_email}&password=${settings.admin_password}",
+        )
+        assert logged_in.status_is(303) && logged_in.location() == .Some("/")
+        let account: laravel.TestResponse = client.get(application, "/account")
+        assert account.status_is(200)
+        assert account.see("admin@example.test")
+        assert account.see("Package center")
+        assert account.see("href=\"/admin/packages\"")
+        let home: laravel.TestResponse = client.get(application, "/")
+        assert home.status_is(200) && home.see("href=\"/admin/packages\"")
+    }
+}
+
+test "admin package center denies guests and non-admins and lists packages" {
+    let settings: AppSettings = AppSettings { app_env: "testing" }
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Live,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        let application: laravel.Application<()> = build_app_with(settings)
+        let guest: laravel.TestClient = laravel.TestClient.new()
+        let guest_page: laravel.TestResponse = guest.get(application, "/admin/packages")
+        assert guest_page.status_is(302) && guest_page.location() == .Some("/login")
+        guest.with_header("Accept", "application/json")
+        let guest_json: laravel.TestResponse = guest.get(application, "/admin/packages")
+        assert guest_json.status_is(401)
+
+        let user_client: laravel.TestClient = laravel.TestClient.new()
+        let register_page: laravel.TestResponse = user_client.get(application, "/register")
+        let register_csrf: str = form_token(register_page.text() ?? "")
+        let registered: laravel.TestResponse = user_client.post_form(
+            application,
+            "/register",
+            "_token=$register_csrf&name=Ada&email=ada%40example.com&password=password123&password_confirmation=password123",
+        )
+        assert registered.status_is(303)
+        let denied: laravel.TestResponse = user_client.get(application, "/admin/packages")
+        assert denied.status_is(403)
+        assert denied.see("Forbidden")
+        let denied_post: laravel.TestResponse = user_client.post_form(application, "/admin/packages/install", "_token=bad&package=laravel_ai")
+        assert denied_post.status_is(302) || denied_post.status_is(403) || denied_post.status_is(419)
+
+        let admin_client: laravel.TestClient = laravel.TestClient.new()
+        let login_page: laravel.TestResponse = admin_client.get(application, "/login")
+        let login_csrf: str = form_token(login_page.text() ?? "")
+        let logged_in: laravel.TestResponse = admin_client.post_form(
+            application,
+            "/login",
+            "_token=$login_csrf&email=admin%40example.test&password=password",
+        )
+        assert logged_in.status_is(303)
+        let page: laravel.TestResponse = admin_client.get(application, "/admin/packages")
+        assert page.status_is(200)
+        assert page.see("Package center")
+        assert page.see("Update framework")
+        assert page.see("Update all packages")
+        assert page.see("laravel_docs")
+        assert page.see("laravel_ai")
+        assert page.see("Installed packages")
+        assert page.see("Available packages")
+        assert page.see("action=\"/admin/packages/install\"")
+        assert page.see("action=\"/admin/framework/update\"")
+    }
+}
+
+test "admin package center installs and updates packages and reports source errors" {
+    let settings: AppSettings = AppSettings { app_env: "testing" }
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-admin-packages")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let source: str = std.r#test.TempDir.path(dir)
+        let pkg_dir: str = std.path.join(source, "packages/laravel_ai")
+        std.sys.Fs.make_dir_all(std.path.join(pkg_dir, "src"))?
+        std.sys.write_text(std.path.join(pkg_dir, "package.blood"), "Package {\n    name: \"laravel_ai\"\n    version: \"9.9.9\"\n    caps: []\n}\n")?
+        std.sys.write_text(std.path.join(pkg_dir, "src/ai.blood"), "namespace laravel\n\npub fn ai_marker() -> str { \"source\" }\n")?
+        let manifest_path: str = "package.blood"
+        let hooks_path: str = "app/InstalledPackages.blood"
+        let original_manifest: str = std.sys.Fs.read_text(manifest_path)?
+        let original_hooks: str = std.sys.Fs.read_text(hooks_path)?
+        let had_vendor: bool = std.sys.Fs.exists("vendor/laravel_ai/package.blood")?
+        let previous_package: str = if had_vendor {
+            std.sys.Fs.read_text("vendor/laravel_ai/package.blood")?
+        } else {
+            "".clone()
+        }
+
+        provide {
+            WallClock(1_798_649_897_123_456_789),
+            std.sys.Random.Live,
+            std.sys.SystemFs,
+            std.sys.SystemEnv,
+            sql.sqlite.Memory,
+            laravel.Sessions.Memory,
+            laravel.CacheStore.Memory,
+            laravel.Mail.Memory,
+            laravel.Sms.Memory,
+            laravel.Broadcast.Memory,
+            laravel.Log.Memory,
+            laravel.RateLimiter.Memory,
+            laravel.PackageSource.Directory(source.clone()),
+            app.AppActions(settings.clone()),
+            app.Http(settings.clone()),
+        } {
+            let application: laravel.Application<()> = build_app_with(settings)
+            let client: laravel.TestClient = laravel.TestClient.new()
+            let login_page: laravel.TestResponse = client.get(application, "/login")
+            let login_csrf: str = form_token(login_page.text() ?? "")
+            let logged_in: laravel.TestResponse = client.post_form(
+                application,
+                "/login",
+                "_token=$login_csrf&email=admin%40example.test&password=password",
+            )
+            assert logged_in.status_is(303)
+            let page: laravel.TestResponse = client.get(application, "/admin/packages")
+            let csrf: str = form_token(page.text() ?? "")
+
+            let installed: laravel.TestResponse = client.post_form(
+                application,
+                "/admin/packages/install",
+                "_token=$csrf&package=laravel_ai",
+            )
+            assert installed.status_is(303) && installed.location() == .Some("/admin/packages")
+            assert std.sys.Fs.exists("vendor/laravel_ai/src/ai.blood")?
+            assert std.sys.Fs.read_text(manifest_path)?.contains("path: \"./vendor/laravel_ai\"")
+            assert std.sys.Fs.read_text(hooks_path)?.contains("package_docs_installed")
+            let after_install: laravel.TestResponse = client.get(application, "/admin/packages")
+            assert after_install.see("Installed laravel_ai")
+            assert log_has("info", "admin package install: id=laravel_ai")
+
+            std.sys.write_text("vendor/laravel_ai/src/ai.blood", "namespace laravel\n\npub fn ai_marker() -> str { \"stale\" }\n")?
+            let updated: laravel.TestResponse = client.post_form(
+                application,
+                "/admin/packages/update",
+                "_token=$csrf&package=laravel_ai",
+            )
+            assert updated.status_is(303)
+            assert std.sys.Fs.read_text("vendor/laravel_ai/src/ai.blood")?.contains("\"source\"")
+            assert log_has("info", "admin package update: target=laravel_ai")
+
+            let unknown: laravel.TestResponse = client.post_form(
+                application,
+                "/admin/packages/install",
+                "_token=$csrf&package=nope",
+            )
+            assert unknown.status_is(303)
+            assert log_has("warning", "admin package install rejected: unknown package")
+
+            let bad_csrf: laravel.TestResponse = client.post_form(
+                application,
+                "/admin/framework/update",
+                "_token=wrong&package=all",
+            )
+            assert bad_csrf.status_is(419)
+        }
+
+        // Restore app files mutated by the install test.
+        std.sys.write_text(manifest_path, original_manifest)?
+        std.sys.write_text(hooks_path, original_hooks)?
+        if had_vendor {
+            std.sys.write_text("vendor/laravel_ai/package.blood", previous_package)?
+        } else if std.sys.Fs.exists("vendor/laravel_ai")? {
+            let _ = std.sys.Fs.remove_tree("vendor/laravel_ai")?
+        }
+    }
+}
+
+test "admin framework update reports source errors without modifying files" {
+    let settings: AppSettings = AppSettings { app_env: "testing" }
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Live,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        let version_before: str = laravel.package_version_at("vendor/laravel_bloodline/package.blood") ?? ""
+        let application: laravel.Application<()> = build_app_with(settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        let login_page: laravel.TestResponse = client.get(application, "/login")
+        let login_csrf: str = form_token(login_page.text() ?? "")
+        let logged_in: laravel.TestResponse = client.post_form(
+            application,
+            "/login",
+            "_token=$login_csrf&email=admin%40example.test&password=password",
+        )
+        assert logged_in.status_is(303)
+        let page: laravel.TestResponse = client.get(application, "/admin/packages")
+        let csrf: str = form_token(page.text() ?? "")
+        let updated: laravel.TestResponse = client.post_form(
+            application,
+            "/admin/framework/update",
+            "_token=$csrf",
+        )
+        assert updated.status_is(303)
+        let after: laravel.TestResponse = client.get(application, "/admin/packages")
+        assert after.see("Package source error: package source is not configured")
+        assert (laravel.package_version_at("vendor/laravel_bloodline/package.blood") ?? "") == version_before
+        assert log_has("info", "admin framework update: user=")
     }
 }
