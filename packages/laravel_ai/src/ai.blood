@@ -786,16 +786,16 @@ priv fn cursor_field_str(cur: std.json.Cursor, key: str) -> Option<str> {
 priv fn fmt_f64(value: f64) -> str {
     let neg: bool = value < 0.0
     let abs: f64 = if neg { -value } else { value }
-    let whole: i64 = abs.to_i64()
-    let frac: i64 = ((abs - whole.to_f64()) * 1000.0 + 0.5).to_i64()
-    let sign: str = if neg { "-" } else { "" }
-    if frac == 0 { "${sign}${whole}" }
-    else if frac % 10 == 0 { "${sign}${whole}.${frac / 10}" }
-    else if frac % 100 == 0 { "${sign}${whole}.${frac / 100}" }
-    else {
-        let p: str = "${frac}"
-        let mut_p: str = p.clone()
-        while mut_p.len() < 3 { mut_p = "0${mut_p}" }
-        "${sign}${whole}.${mut_p}"
+    let thousandths: i64 = (abs * 1000.0 + 0.5).to_i64()
+    let whole: i64 = thousandths / 1000
+    let frac: i64 = thousandths % 1000
+    let sign: str = if neg && thousandths != 0 { "-" } else { "" }
+    if frac == 0 { return "${sign}${whole}" }
+    let raw: str = "${frac}"
+    let frac_text: str = raw.clone()
+    while frac_text.len() < 3 { frac_text = "0${frac_text}" }
+    while frac_text.len() > 1 && frac_text.ends_with("0") {
+        frac_text = frac_text[..frac_text.len() - 1].clone()
     }
+    "${sign}${whole}.${frac_text}"
 }

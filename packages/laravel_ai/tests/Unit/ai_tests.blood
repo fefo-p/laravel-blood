@@ -50,6 +50,23 @@ test "LLM builders encode OpenAI and Anthropic requests with tools, tool results
     assert Llm.chat_request("custom-model").model == "custom-model"
 }
 
+test "LLM temperature formatting handles rounding carries and leading zeros" {
+    let cfg: LlmConfig = Llm.openai("sk-test", "gpt-4o-mini")
+    let carried: str = Llm.openai_chat_json(cfg.clone(), Llm.request(cfg.clone()).user("hi").temperature(0.9999))
+    assert carried.contains("\"temperature\":1")
+    assert !carried.contains("0.100")
+    let carried_two: str = Llm.openai_chat_json(cfg.clone(), Llm.request(cfg.clone()).user("hi").temperature(1.9999))
+    assert carried_two.contains("\"temperature\":2")
+    let small: str = Llm.openai_chat_json(cfg.clone(), Llm.request(cfg.clone()).user("hi").temperature(0.01))
+    assert small.contains("\"temperature\":0.01")
+    let normal: str = Llm.openai_chat_json(cfg.clone(), Llm.request(cfg.clone()).user("hi").temperature(0.2))
+    assert normal.contains("\"temperature\":0.2")
+    let negative: str = Llm.openai_chat_json(cfg.clone(), Llm.request(cfg.clone()).user("hi").temperature(-0.5))
+    assert negative.contains("\"temperature\":-0.5")
+    let zero: str = Llm.openai_chat_json(cfg.clone(), Llm.request(cfg.clone()).user("hi").temperature(0.0))
+    assert zero.contains("\"temperature\":0")
+}
+
 test "OpenAI and Anthropic chat adapters send HTTP requests and parse text, tool calls, and usage" {
     provide { HttpTransport.Fake } {
         let openai_raw: str = "{\"id\":\"chatcmpl-1\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Order 42 shipped.\",\"tool_calls\":[{\"id\":\"call_9\",\"type\":\"function\",\"function\":{\"name\":\"lookup_order\",\"arguments\":\"{\\\"id\\\":42}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":8,\"total_tokens\":20}}"
