@@ -9,12 +9,14 @@ pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs 
 
     fn run(action: u32, req: laravel.Request) -> laravel.Response fails { laravel.HandlerError } {
         let result: Result<laravel.Response, sql.Error> = try {
-            .Ok(match action {
+            let response: Option<laravel.Response> = app.dispatch_package_action(action, req.clone(), settings)?
+            if response is .Some(packaged) {
+                .Ok(packaged)
+            } else {
+                .Ok(match action {
                 ACTION_HOME => home(req, settings)?,
                 ACTION_HEALTH => health(),
                 ACTION_ASSET_CSS => asset_css(),
-                ACTION_DOCS => docs_page(req, settings)?,
-                ACTION_DEMO => demo_dispatch(req, settings)?,
                 ACTION_READY => health_ready(),
                 ACTION_LOGIN_FORM => login_form(req, settings)?,
                 ACTION_LOGIN_SUBMIT => login_submit(req, settings)?,
@@ -30,7 +32,8 @@ pub layer AppActions(move settings: laravel.AppSettings): laravel.Actions needs 
                 ACTION_VERIFY_RESEND_FORM => resend_form(req, settings)?,
                 ACTION_VERIFY_RESEND_SUBMIT => resend_submit(req, settings)?,
                 _ => laravel.error_response(req, 404, "Not Found"),
-            })
+                })
+            }
         } catch { e => .Err(e) }
         match result {
             .Ok(response) => response,

@@ -1,0 +1,21 @@
+namespace app
+
+/// Package integration hooks. The package manager regenerates this file when optional packages
+/// are installed, updated, or removed; keep custom code out of it.
+pub fn register_package_routes(mut application: laravel.Application<()>, settings: laravel.AppSettings) {
+    let _ = application
+    let _ = settings
+}
+
+/// Dispatches actions owned by installed packages. Returns `None` when no package handles it.
+pub fn dispatch_package_action(action: u32, req: laravel.Request, settings: laravel.AppSettings) -> Option<laravel.Response> needs { sql.Db, laravel.Sessions, std.sys.Fs, std.sys.Clock, laravel.Mail, laravel.Sms, laravel.Broadcast, laravel.Log, std.sys.Random } fails { sql.Error } {
+    let _ = action
+    let _ = req
+    let _ = settings
+    .None
+}
+
+/// Whether the optional docs package is installed (used for navigation links).
+pub fn package_docs_installed() -> bool {
+    false
+}

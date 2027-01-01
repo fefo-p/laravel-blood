@@ -17,7 +17,7 @@ pub fn Inertia.page(component: str, props: Map<str, str>, version: str) -> Respo
 }
 
 /// Whether the request carries `X-Inertia: true`.
-pub fn Request.is_inertia(r: Request) -> bool {
+pub fn Inertia.is_inertia(r: Request) -> bool {
     r.header("X-Inertia") == .Some("true")
 }
 
@@ -68,7 +68,7 @@ pub fn Inertia.validation_errors(errors: Map<str, Vec<str>>) -> str {
 /// Redirect helper following Inertia semantics: `303` after non-GET requests, `302` otherwise;
 /// external destinations during an Inertia visit return `409` with `X-Inertia-Location`.
 pub fn Inertia.redirect(r: Request, location: str, external: bool) -> Response {
-    if r.is_inertia() && external {
+    if Inertia.is_inertia(r) && external {
         return Response.new(409)
             .with_header("X-Inertia-Location", location.clone())
             .with_header("X-Inertia", "true")
@@ -91,7 +91,7 @@ pub fn Inertia.respond(
     entry: str,
     root_id: str,
 ) -> Response {
-    if r.is_inertia() {
+    if Inertia.is_inertia(r) {
         match r.header("X-Inertia-Version") {
             .Some(client_version) => {
                 if !constant_time_eq(client_version, version) {

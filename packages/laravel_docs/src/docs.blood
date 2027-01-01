@@ -1,0 +1,9 @@
+namespace laravel.docs
+
+/// Identifier of the optional documentation package.
+pub const PACKAGE_NAME: str = "laravel_docs"
+
+/// Returns the package identifier (useful for package diagnostics/tests).
+pub fn package_name() -> str {
+    PACKAGE_NAME
+}

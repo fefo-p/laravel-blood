@@ -1,0 +1,556 @@
+/// First-party optional package catalog and package manager for Laravel Bloodline applications.
+/// Packages are copied from a release source tree (`packages/<id>/`) into an app's `vendor/`
+/// directory, their overlay files are applied, app dependencies are updated, and the generated
+/// `app/InstalledPackages.blood` hook file is rebuilt.
+namespace laravel
+
+/// Failure reported by package catalog or package manager operations.
+@derive(Eq, Show)
+pub struct PackageError {
+    pub message: str,
+}
+
+
+/// Extracts the first `version: "..."` value from a manifest string.
+fn manifest_version(manifest: str) -> Option<str> {
+    for line in manifest.lines() {
+        let trimmed: str = line.trim()
+        if trimmed.starts_with("version:") {
+            let rest: str = trimmed[8..].trim().clone()
+            if rest.starts_with("\"") {
+                let quoted: str = rest[1..].clone()
+                for part in quoted.split("\"") {
+                    let version: str = part.trim().clone()
+                    if version.len() > 0 {
+                        return .Some(version)
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Metadata for one first-party package available to applications.
+@derive(Eq, Show)
+pub struct PackageDefinition {
+    pub id: str,
+    pub name: str,
+    pub summary: str,
+    pub depends_on: Vec<str> = [],
+    pub payload_docs: bool = false,
+    pub register_fn: str = "",
+    pub dispatch_fn: str = "",
+    pub flag_fn: str = "",
+}
+
+/// Installed package summary derived from `vendor/<id>/package.blood`.
+@derive(Eq, Show)
+pub struct InstalledPackage {
+    pub id: str,
+    pub name: str,
+    pub version: str,
+    pub summary: str,
+    pub depends_on: Vec<str> = [],
+}
+
+/// Result of installing one package and its dependencies.
+@derive(Eq, Show)
+pub struct PackageInstallResult {
+    pub id: str = "",
+    pub installed: Vec<str> = [],
+    pub files: u64 = 0,
+}
+
+/// Result of updating one or more installed packages.
+@derive(Eq, Show)
+pub struct PackageUpdateResult {
+    pub updated: Vec<str> = [],
+    pub files_written: u64 = 0,
+    pub files_preserved: u64 = 0,
+}
+
+/// The first-party package catalog shipped with this framework release.
+pub fn package_catalog() -> Vec<PackageDefinition> {
+    [
+        PackageDefinition {
+            id: "laravel_markdown",
+            name: "Markdown renderer",
+            summary: "Markdown-to-HTML document renderer used by the optional docs viewer.",
+        },
+        PackageDefinition {
+            id: "laravel_docs",
+            name: "Documentation viewer",
+            summary: "Serves the bundled English/Spanish guide at /docs plus interactive demo pages in local/testing.",
+            depends_on: ["laravel_markdown"],
+            payload_docs: true,
+            register_fn: "app.register_docs_routes",
+            dispatch_fn: "app.docs_dispatch",
+            flag_fn: "package_docs_installed",
+        },
+        PackageDefinition {
+            id: "laravel_auth_oauth",
+            name: "OAuth / OpenID Connect",
+            summary: "Authorization-code + PKCE and OIDC helpers for external identity providers.",
+        },
+        PackageDefinition {
+            id: "laravel_auth_two_factor",
+            name: "Two-factor authentication",
+            summary: "TOTP, recovery codes, and WebAuthn/passkey primitives.",
+        },
+        PackageDefinition {
+            id: "laravel_ai",
+            name: "LLM client",
+            summary: "Provider-agnostic LLM chat/embeddings/SSE client with tool calls.",
+        },
+        PackageDefinition {
+            id: "laravel_search",
+            name: "Search drivers",
+            summary: "In-memory search index with filtering/facets and a Meilisearch HTTP driver.",
+        },
+        PackageDefinition {
+            id: "laravel_graphql",
+            name: "GraphQL",
+            summary: "Schema-first GraphQL parser, executor, and HTTP handler.",
+        },
+        PackageDefinition {
+            id: "laravel_documents",
+            name: "Documents and reports",
+            summary: "PDF, CSV, XLSX, and DOCX generation helpers.",
+        },
+        PackageDefinition {
+            id: "laravel_charts",
+            name: "SVG charts",
+            summary: "Server-rendered accessible SVG bar, line, and pie charts.",
+        },
+        PackageDefinition {
+            id: "laravel_frontend",
+            name: "Frontend kit",
+            summary: "Inertia-style protocol adapter and accessible server-rendered UI components.",
+        },
+        PackageDefinition {
+            id: "laravel_openapi",
+            name: "OpenAPI",
+            summary: "OpenAPI 3.1 document emission from the application route table.",
+        },
+        PackageDefinition {
+            id: "laravel_browser_testing",
+            name: "Browser testing",
+            summary: "HTML inspection helpers plus Playwright/WebDriver scenario adapters.",
+        },
+        PackageDefinition {
+            id: "laravel_observability",
+            name: "Observability",
+            summary: "Prometheus metrics, debug panel, and Sentry-compatible error/APM envelopes.",
+        },
+        PackageDefinition {
+            id: "laravel_aws",
+            name: "AWS S3 and SQS",
+            summary: "SigV4-signed S3 disk and SQS client/queue drivers.",
+        },
+        PackageDefinition {
+            id: "laravel_data_adapters",
+            name: "Data adapters",
+            summary: "Document-store and message-broker adapters (in-memory, DynamoDB, HTTP broker).",
+        },
+    ]
+}
+
+/// Looks up one catalog entry by package id.
+pub fn package_definition(id: str) -> Option<PackageDefinition> {
+    for def in package_catalog() {
+        if def.id == id {
+            return .Some(def.clone())
+        }
+    }
+    .None
+}
+
+/// Whether `id` is a known package id.
+pub fn is_known_package(id: str) -> bool {
+    package_definition(id) is .Some(_)
+}
+
+/// Returns the app-relative path of a package manifest inside `root`.
+pub fn package_vendor_dir(root: str, id: str) -> str {
+    std.path.join(root, "vendor/$id")
+}
+
+/// Reads whether a package is installed in `root`.
+pub fn is_package_installed(root: str, id: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let manifest: str = std.path.join(package_vendor_dir(root, id), "package.blood")
+    std.sys.Fs.exists(manifest)?
+}
+
+/// Lists installed catalog packages and their manifest versions.
+pub fn installed_packages(root: str) -> Vec<InstalledPackage> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<InstalledPackage> = []
+    for def in package_catalog() {
+        let manifest_path: str = std.path.join(package_vendor_dir(root, def.id), "package.blood")
+        if !(std.sys.Fs.exists(manifest_path)?) {
+            continue
+        }
+        let manifest: str = std.sys.Fs.read_text(manifest_path)?
+        let version: str = manifest_version(manifest) ?? ""
+        out.push(InstalledPackage {
+            id: def.id.clone(),
+            name: def.name.clone(),
+            version,
+            summary: def.summary.clone(),
+            depends_on: def.depends_on.clone(),
+        })
+    }
+    out
+}
+
+/// Returns the installed package ids that require `id` (so it cannot be removed safely).
+pub fn package_dependents(root: str, id: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for def in package_catalog() {
+        if def.depends_on.contains(id) {
+            if is_package_installed(root, def.id)? {
+                out.push(def.id.clone())
+            }
+        }
+    }
+    out
+}
+
+/// Resolves package ids into dependency-first installation order, skipping dependencies already
+/// present in `order`.
+fn resolve_install_order(id: str, order: Vec<str>) -> Vec<str> fails { PackageError } {
+    let .Some(def) = package_definition(id) else {
+        fail PackageError { message: "unknown package `$id`" }
+    }
+    let current: Vec<str> = order.clone()
+    for dep in def.depends_on {
+        if !current.contains(dep) {
+            current = resolve_install_order(dep, current.clone())?
+        }
+    }
+    if !current.contains(id) {
+        current.push(id.clone())
+    }
+    current
+}
+
+fn copy_tree_overwrite(source: str, dest: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dest)?
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(source)?
+    let files: u64 = 0
+    for entry in entries {
+        let name: str = entry.name.clone()
+        if name == ".git" {
+            continue
+        }
+        let from: str = std.path.join(source, name)
+        let to: str = std.path.join(dest, name)
+        match entry.kind {
+            .File => {
+                std.sys.Fs.make_dir_all(dest)?
+                std.sys.Fs.copy_file(from, to)?
+                files += 1
+            },
+            .Dir => {
+                files += copy_tree_overwrite(from, to)?
+            },
+            .Symlink | .Other => (),
+        }
+    }
+    files
+}
+
+/// Copies files whose target is missing; returns `(written, preserved)` where `preserved` counts
+/// files that exist with different contents and were left untouched.
+fn copy_tree_preserve(source: str, dest: str) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all(dest)?
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(source)?
+    let written: u64 = 0
+    let preserved: u64 = 0
+    for entry in entries {
+        let name: str = entry.name.clone()
+        if name == ".git" {
+            continue
+        }
+        let from: str = std.path.join(source, name)
+        let to: str = std.path.join(dest, name)
+        match entry.kind {
+            .File => {
+                let body: str = std.sys.Fs.read_text(from)?
+                if std.sys.Fs.exists(to)? {
+                    let existing: str = std.sys.Fs.read_text(to)?
+                    if existing == body {
+                        continue
+                    }
+                    preserved += 1
+                } else {
+                    let parent: str = try { std.path.parent(to)? } catch { std.NotFound { .. } => dest.clone() }
+                    std.sys.Fs.make_dir_all(parent)?
+                    std.sys.write_text(to, body)?
+                    written += 1
+                }
+            },
+            .Dir => {
+                let nested: (u64, u64) = copy_tree_preserve(from, to)?
+                written += nested.0
+                preserved += nested.1
+            },
+            .Symlink | .Other => (),
+        }
+    }
+    (written, preserved)
+}
+
+/// Ensures `manifest` has a `.Path` dependency entry for `id` pointing at `./vendor/<id>`.
+pub fn ensure_package_dep(manifest: str, id: str) -> str {
+    let marker: str = "name: \"$id\""
+    if manifest.contains(marker) {
+        return manifest.clone()
+    }
+    let deps_at: u64 = manifest.find("deps: [") ?? return manifest.clone()
+    let bytes: [u8] = manifest
+    let open_at: u64 = deps_at + 6
+    let depth: i64 = 0
+    let close_at: Option<u64> = .None
+    let i: u64 = open_at
+    while i < bytes.len() {
+        let ch: u8 = bytes[i]
+        if ch == '[' {
+            depth += 1
+        } else if ch == ']' {
+            depth -= 1
+            if depth == 0 {
+                close_at = .Some(i)
+                break
+            }
+        }
+        i += 1
+    }
+    let .Some(end) = close_at else {
+        return manifest.clone()
+    }
+    let entry: str = "        Dep {\n            name: \"$id\"\n            source: .Path { path: \"./vendor/$id\" }\n            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]\n        }\n"
+    let out: str = manifest[..end].clone()
+    if out.len() > 0 && out.byte(out.len() - 1) != '\n' {
+        out.push("\n")
+    }
+    out.push(entry)
+    out.push(manifest[end..].clone())
+    out
+}
+
+/// Synchronizes the app manifest deps with every installed catalog package.
+pub fn sync_package_manifest(root: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let manifest_path: str = std.path.join(root, "package.blood")
+    let original: str = std.sys.Fs.read_text(manifest_path)?
+    let updated: str = original.clone()
+    let changes: u64 = 0
+    for def in package_catalog() {
+        if !(is_package_installed(root, def.id)?) {
+            continue
+        }
+        let next: str = ensure_package_dep(updated, def.id)
+        if next != updated {
+            changes += 1
+        }
+        updated = next
+    }
+    if updated != original {
+        std.sys.write_text(manifest_path, updated)?
+    }
+    changes
+}
+
+/// Regenerates `app/InstalledPackages.blood` for the currently installed packages.
+pub fn regenerate_installed_packages(root: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let installed: Vec<str> = []
+    for def in package_catalog() {
+        if is_package_installed(root, def.id)? {
+            installed.push(def.id.clone())
+        }
+    }
+    let content: str = "namespace app\n\n"
+    content.push("/// Package integration hooks. Generated by laravel.PackageManager; do not edit.\n")
+    content.push("pub fn register_package_routes(mut application: laravel.Application<()>, settings: laravel.AppSettings) {\n")
+    let has_register: bool = false
+    for def in package_catalog() {
+        if !installed.contains(def.id) || def.register_fn.len() == 0 {
+            continue
+        }
+        has_register = true
+        content.push("    ${def.register_fn}(mut application, settings)\n")
+    }
+    if !has_register {
+        content.push("    let _ = application\n    let _ = settings\n")
+    }
+    content.push("}\n\n")
+    content.push("/// Dispatches actions owned by installed packages. Returns `None` when no package handles it.\n")
+    content.push("pub fn dispatch_package_action(action: u32, req: laravel.Request, settings: laravel.AppSettings) -> Option<laravel.Response> needs { sql.Db, laravel.Sessions, std.sys.Fs, std.sys.Clock, laravel.Mail, laravel.Sms, laravel.Broadcast, laravel.Log, std.sys.Random } fails { sql.Error } {\n")
+    let has_dispatch: bool = false
+    for def in package_catalog() {
+        if !installed.contains(def.id) || def.dispatch_fn.len() == 0 {
+            continue
+        }
+        has_dispatch = true
+        content.push("    if ${def.dispatch_fn}(action, req, settings)? is .Some(found) {\n        return .Some(found)\n    }\n")
+    }
+    if !has_dispatch {
+        content.push("    let _ = action\n    let _ = req\n    let _ = settings\n")
+    }
+    content.push("    .None\n}\n")
+    for def in package_catalog() {
+        if def.flag_fn.len() == 0 {
+            continue
+        }
+        let flag: str = if installed.contains(def.id) { "true" } else { "false" }
+        content.push("\n/// Whether the package providing `${def.flag_fn}` is installed.\npub fn ${def.flag_fn}() -> bool {\n    $flag\n}\n")
+    }
+    let target: str = std.path.join(root, "app/InstalledPackages.blood")
+    let parent: str = try { std.path.parent(target)? } catch { std.NotFound { .. } => root.clone() }
+    std.sys.Fs.make_dir_all(parent)?
+    std.sys.write_text(target, content)?
+}
+
+/// Installs one catalog package (and missing dependencies) from `source_root` into the app at
+/// `root`. `source_root` must contain `packages/<id>/package.blood` and `packages/<id>/src`.
+pub fn install_package_from_source(root: str, source_root: str, id: str) -> PackageInstallResult needs { std.sys.Fs } fails { PackageError, std.sys.IoError, std.Malformed } {
+    let .Some(_def) = package_definition(id) else {
+        fail PackageError { message: "unknown package `$id`" }
+    }
+    let ids: Vec<str> = resolve_install_order(id, [])?
+    let result: PackageInstallResult = PackageInstallResult { id: id.clone() }
+    for item in ids {
+        if is_package_installed(root, item)? {
+            if !result.installed.contains(item) {
+                result.installed.push(item.clone())
+            }
+            continue
+        }
+        let pkg_dir: str = std.path.join(source_root, "packages/$item")
+        let manifest: str = std.path.join(pkg_dir, "package.blood")
+        if !(std.sys.Fs.exists(manifest)?) {
+            fail PackageError { message: "source tree is missing package `$item` (expected $manifest)" }
+        }
+        let dest: str = package_vendor_dir(root, item)
+        let files_src: str = std.path.join(pkg_dir, "src")
+        let files_dest: str = std.path.join(dest, "src")
+        if std.sys.Fs.exists(files_src)? {
+            result.files += copy_tree_overwrite(files_src, files_dest)?
+        }
+        let _ = std.sys.Fs.make_dir_all(dest)?
+        let _ = std.sys.Fs.copy_file(manifest, std.path.join(dest, "package.blood"))?
+        result.files += 1
+        let overlay: str = std.path.join(pkg_dir, "overlay")
+        if std.sys.Fs.exists(overlay)? {
+            let copied: (u64, u64) = copy_tree_preserve(overlay, root)?
+            result.files += copied.0
+        }
+        if package_definition(item) is .Some(def) {
+            if def.payload_docs {
+                let docs_src: str = std.path.join(source_root, "docs")
+                if std.sys.Fs.exists(docs_src)? {
+                    let docs_dest: str = std.path.join(root, "docs")
+                    let copied: (u64, u64) = copy_tree_preserve(docs_src, docs_dest)?
+                    result.files += copied.0
+                }
+            }
+        }
+        result.installed.push(item.clone())
+    }
+    let manifest_path: str = std.path.join(root, "package.blood")
+    if !(std.sys.Fs.exists(manifest_path)?) {
+        fail PackageError { message: "not an app root (missing package.blood)" }
+    }
+    let _ = sync_package_manifest(root)?
+    regenerate_installed_packages(root)?
+    result
+}
+
+/// Updates one installed package from `source_root`. Vendor files are overwritten; overlay and
+/// docs files modified locally are preserved.
+pub fn update_package_from_source(root: str, source_root: str, id: str) -> PackageUpdateResult needs { std.sys.Fs } fails { PackageError, std.sys.IoError, std.Malformed } {
+    let .Some(def) = package_definition(id) else {
+        fail PackageError { message: "unknown package `$id`" }
+    }
+    if !(is_package_installed(root, id)?) {
+        fail PackageError { message: "package `$id` is not installed" }
+    }
+    let pkg_dir: str = std.path.join(source_root, "packages/$id")
+    let manifest: str = std.path.join(pkg_dir, "package.blood")
+    if !(std.sys.Fs.exists(manifest)?) {
+        fail PackageError { message: "source tree is missing package `$id` (expected $manifest)" }
+    }
+    let result: PackageUpdateResult = PackageUpdateResult { updated: [id.clone()] }
+    let dest: str = package_vendor_dir(root, id)
+    let files_src: str = std.path.join(pkg_dir, "src")
+    let files_dest: str = std.path.join(dest, "src")
+    if std.sys.Fs.exists(files_src)? {
+        result.files_written += copy_tree_overwrite(files_src, files_dest)?
+    }
+    let _ = std.sys.Fs.make_dir_all(dest)?
+    let _ = std.sys.Fs.copy_file(manifest, std.path.join(dest, "package.blood"))?
+    result.files_written += 1
+    let overlay: str = std.path.join(pkg_dir, "overlay")
+    if std.sys.Fs.exists(overlay)? {
+        let copied: (u64, u64) = copy_tree_preserve(overlay, root)?
+        result.files_written += copied.0
+        result.files_preserved += copied.1
+    }
+    if def.payload_docs {
+        let docs_src: str = std.path.join(source_root, "docs")
+        if std.sys.Fs.exists(docs_src)? {
+            let docs_dest: str = std.path.join(root, "docs")
+            let copied: (u64, u64) = copy_tree_preserve(docs_src, docs_dest)?
+            result.files_written += copied.0
+            result.files_preserved += copied.1
+        }
+    }
+    let _ = sync_package_manifest(root)?
+    regenerate_installed_packages(root)?
+    result
+}
+
+/// Updates every installed catalog package from `source_root`.
+pub fn update_installed_packages(root: str, source_root: str) -> PackageUpdateResult needs { std.sys.Fs } fails { PackageError, std.sys.IoError, std.Malformed } {
+    let total: PackageUpdateResult = PackageUpdateResult {}
+    for def in package_catalog() {
+        if !(is_package_installed(root, def.id)?) {
+            continue
+        }
+        let result: PackageUpdateResult = update_package_from_source(root, source_root, def.id)?
+        for id in result.updated {
+            total.updated.push(id.clone())
+        }
+        total.files_written += result.files_written
+        total.files_preserved += result.files_preserved
+    }
+    let _ = sync_package_manifest(root)?
+    regenerate_installed_packages(root)?
+    total
+}
+
+/// Result of updating the base framework files in an app.
+@derive(Eq, Show)
+pub struct FrameworkUpdateResult {
+    pub version: str = "",
+    pub files_written: u64 = 0,
+}
+
+/// Updates `vendor/laravel_bloodline` from `source_root/framework`, preserving the app, `.env`,
+/// and installed packages.
+pub fn update_framework_from_source(root: str, source_root: str) -> FrameworkUpdateResult needs { std.sys.Fs } fails { PackageError, std.sys.IoError, std.Malformed } {
+    let src: str = std.path.join(source_root, "framework")
+    let manifest_path: str = std.path.join(src, "package.blood")
+    if !(std.sys.Fs.exists(manifest_path)?) {
+        fail PackageError { message: "source tree is missing framework/package.blood" }
+    }
+    let manifest: str = std.sys.Fs.read_text(manifest_path)?
+    let version: str = manifest_version(manifest) ?? ""
+    let dest: str = std.path.join(root, "vendor/laravel_bloodline")
+    let result: FrameworkUpdateResult = FrameworkUpdateResult { version: version.clone() }
+    let _ = std.sys.Fs.make_dir_all(dest)?
+    let _ = std.sys.Fs.copy_file(manifest_path, std.path.join(dest, "package.blood"))?
+    result.files_written += 1
+    result.files_written += copy_tree_overwrite(std.path.join(src, "src"), std.path.join(dest, "src"))?
+    result
+}

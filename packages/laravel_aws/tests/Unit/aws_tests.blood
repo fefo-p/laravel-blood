@@ -1,0 +1,154 @@
+namespace laravel
+
+@derive(std.Json, Eq, Show)
+priv struct TransportJob {
+    priv label: str,
+    priv fail: bool,
+}
+
+priv fn transport_job_handler(job: TransportJob, _attempt: u64) -> JobResult {
+    if job.fail { .Retry("later") } else { .Done }
+}
+
+priv fn transport_effect_handler(job: TransportJob, _attempt: u64) -> JobResult needs { Log } {
+    Log.info("sqs effect ${job.label}")
+    .Done
+}
+test "S3Disk signs requests and handles put, get, exists, delete, and presigned URLs" {
+    let config: S3Config = S3Config.new("https://s3.example.test/", "us-east-1", "assets", "AKIAKEY", "SECRET")
+    let disk: S3Disk = S3Disk.new(config)
+    assert disk.resolve("docs/a b.txt") == .Some("https://s3.example.test/assets/docs/a%20b.txt")
+    assert disk.resolve("../escape") is .None
+    let virtual_disk: S3Disk = S3Disk.new(config.clone().with_path_style(false))
+    assert virtual_disk.resolve("a.txt") == .Some("https://assets.s3.example.test/a.txt")
+    let public_disk: S3Disk = S3Disk.new(config.clone().with_public_base_url("https://cdn.example.test/"))
+    assert public_disk.public_url("docs/a.txt") == .Some("https://cdn.example.test/docs/a.txt")
+    assert disk.presigned_get("docs/a.txt", 60, 1_369_353_600) is .Some(_)
+
+    provide { std.sys.Clock.Fixed, HttpTransport.Fake } {
+        HttpTransport.clear()
+        HttpTransport.fake([
+            Http.response(200, ""),
+            HttpResponse { status: 200, raw_body: [1u8, 2u8, 3u8] },
+            Http.response(200, ""),
+            Http.response(404, ""),
+            Http.response(204, ""),
+        ])
+        disk.put("docs/a.txt", [9u8, 8u8])?
+        let downloaded: Option<Vec<u8>> = disk.get("docs/a.txt")?
+        assert downloaded == .Some([1u8, 2u8, 3u8])
+        assert disk.exists("docs/a.txt")?
+        assert !disk.exists("missing.txt")?
+        assert disk.delete("docs/a.txt")?
+        let requests: Vec<HttpRequest> = HttpTransport.recorded()
+        assert requests.len() == 5
+        assert requests[0].method is .Put && requests[0].url == "https://s3.example.test/assets/docs/a.txt"
+        assert requests[0].body_bytes == .Some([9u8, 8u8])
+        assert (requests[0].header_value("Authorization") ?? "").starts_with("AWS4-HMAC-SHA256 Credential=AKIAKEY/")
+        assert requests[0].header_value("X-Amz-Date") is .Some(_)
+        assert requests[1].method is .Get && requests[2].method is .Head && requests[4].method is .Delete
+        assert requests[3].url.ends_with("/missing.txt")
+
+        HttpTransport.fake([Http.response(500, "boom")])
+        let failed: Result<(), HttpError> = try disk.put("docs/a.txt", [1u8])
+        assert failed is .Err { .. }
+        HttpTransport.clear()
+    }
+}
+
+test "SQS client sends JSON protocol requests and SqsQueue drains jobs" {
+    let config: SqsConfig = SqsConfig.new("https://sqs.example.test/123456789012/jobs", "us-east-1", "AKIAKEY", "SECRET")
+    let from_conf: SqsConfig = SqsConfig.from_config(Config.from_pairs([
+        ("SQS_QUEUE_URL", "https://sqs.example.test/q"),
+        ("AWS_REGION", "eu-west-1"),
+        ("AWS_ACCESS_KEY_ID", "A"),
+        ("AWS_SECRET_ACCESS_KEY", "B"),
+    ]))
+    assert from_conf.queue_url == "https://sqs.example.test/q" && from_conf.aws_region == "eu-west-1"
+    assert SqsError.Protocol { message: "bad" }.describe().contains("bad")
+
+    provide { std.sys.Clock.Fixed, HttpTransport.Fake } {
+        HttpTransport.clear()
+        HttpTransport.fake([
+            Http.response(200, "{\"MessageId\":\"m-1\"}"),
+            Http.response(200, "{\"Messages\":[{\"MessageId\":\"m1\",\"ReceiptHandle\":\"r1\",\"Body\":\"hello\",\"Attributes\":{\"ApproximateReceiveCount\":\"2\"}}]}"),
+            Http.response(200, "{}"),
+            Http.response(200, "{}"),
+            Http.response(200, "{\"Attributes\":{\"ApproximateNumberOfMessages\":\"3\"}}"),
+            Http.response(200, "{}"),
+        ])
+        let id: str = Sqs.send(config, "hello", 5)?
+        assert id == "m-1"
+        let messages: Vec<SqsMessage> = Sqs.receive(config, 20, 30, 10)?
+        assert messages.len() == 1 && messages[0].message_id == "m1"
+        assert messages[0].receipt_handle == "r1" && messages[0].body == "hello"
+        assert messages[0].receive_count == 2
+        Sqs.delete(config, "r1")?
+        Sqs.change_visibility(config, "r1", 42)?
+        assert Sqs.approximate_count(config)? == 3
+        Sqs.purge(config)?
+        let requests: Vec<HttpRequest> = HttpTransport.recorded()
+        assert requests.len() == 6
+        assert requests[0].method is .Post && requests[0].url == "https://sqs.example.test/123456789012/jobs"
+        assert requests[0].header_value("X-Amz-Target") == .Some("AmazonSQS.SendMessage")
+        assert (requests[0].body ?? "").contains("\"DelaySeconds\":5")
+        assert requests[1].header_value("X-Amz-Target") == .Some("AmazonSQS.ReceiveMessage")
+        assert (requests[1].body ?? "").contains("\"MaxNumberOfMessages\":10")
+        assert requests[2].header_value("X-Amz-Target") == .Some("AmazonSQS.DeleteMessage")
+        assert requests[3].header_value("X-Amz-Target") == .Some("AmazonSQS.ChangeMessageVisibility")
+        assert requests[4].header_value("X-Amz-Target") == .Some("AmazonSQS.GetQueueAttributes")
+        assert requests[5].header_value("X-Amz-Target") == .Some("AmazonSQS.PurgeQueue")
+        assert (requests[0].header_value("Authorization") ?? "").starts_with("AWS4-HMAC-SHA256 Credential=AKIAKEY/")
+        HttpTransport.clear()
+
+        let queue: SqsQueue<TransportJob> = SqsQueue.new(config.clone(), transport_job_handler)
+        queue.set_max_attempts(3)
+        queue.set_backoff_ms(1_000)
+        let job_json: str = std.json.encode(TransportJob { label: "ok", fail: false })
+        let env_json: str = std.json.encode(SqsEnvelope { job_json: job_json.clone(), attempts: 0 })
+        let receive_json: str = "{\"Messages\":[{\"MessageId\":\"m2\",\"ReceiptHandle\":\"r2\",\"Body\":"
+        receive_json.push(std.json.encode(env_json))
+        receive_json.push("}]}")
+        HttpTransport.fake([
+            Http.response(200, "{\"MessageId\":\"m-2\"}"),
+            Http.response(200, receive_json),
+            Http.response(200, "{}"),
+            Http.response(200, "{\"Attributes\":{\"ApproximateNumberOfMessages\":\"0\"}}"),
+        ])
+        let queued: str = queue.dispatch(TransportJob { label: "ok", fail: false }, 1_000)?
+        assert queued == "m-2"
+        let report: WorkReport = queue.work(1_000)?
+        assert report.processed == 1 && report.succeeded == 1
+        assert queue.pending()? == 0
+        let requests: Vec<HttpRequest> = HttpTransport.recorded()
+        assert requests.len() == 4
+        assert requests[1].header_value("X-Amz-Target") == .Some("AmazonSQS.ReceiveMessage")
+        assert requests[2].header_value("X-Amz-Target") == .Some("AmazonSQS.DeleteMessage")
+        assert requests[3].header_value("X-Amz-Target") == .Some("AmazonSQS.GetQueueAttributes")
+        HttpTransport.clear()
+    }
+}
+
+test "SQS queue open and work_with run handlers that use services" {
+    let config: SqsConfig = SqsConfig.new("https://sqs.example.test/123456789012/jobs", "us-east-1", "AKIAKEY", "SECRET")
+    provide { std.sys.Clock.Fixed, HttpTransport.Fake, Log.Memory } {
+        Log.clear()
+        HttpTransport.clear()
+        let queue: SqsQueue<TransportJob> = SqsQueue.open(config.clone())
+        let job_json: str = std.json.encode(TransportJob { label: "effect", fail: false })
+        let env_json: str = std.json.encode(SqsEnvelope { job_json, attempts: 0 })
+        let receive_json: str = "{\"Messages\":[{\"MessageId\":\"m-effect\",\"ReceiptHandle\":\"r-effect\",\"Body\":"
+        receive_json.push(std.json.encode(env_json))
+        receive_json.push("}]}")
+        HttpTransport.fake([
+            Http.response(200, receive_json),
+            Http.response(200, "{}"),
+        ])
+        let report: WorkReport = queue.work_with(1_000, transport_effect_handler)?
+        assert report.processed == 1 && report.succeeded == 1
+        assert Log.entries()[0].message == "sqs effect effect"
+        assert queue.work(1_000)?.processed == 0
+        let requests: Vec<HttpRequest> = HttpTransport.recorded()
+        assert requests.len() == 2
+    }
+}

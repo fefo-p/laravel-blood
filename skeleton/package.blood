@@ -11,11 +11,6 @@ Package {
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
         Dep {
-            name: "laravel_markdown"
-            source: .Path { path: "./vendor/laravel_markdown" }
-            caps: []
-        }
-        Dep {
             name: "http"
             source: .Blood
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]

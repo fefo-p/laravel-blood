@@ -1,7 +1,7 @@
 namespace cli
 
 /// Installer and framework version reported by `laravel-blood -v` / `--version`.
-pub const VERSION: str = "0.35.6"
+pub const VERSION: str = "0.36.0"
 
 /// Default public GitHub repository containing the framework source.
 pub const DEFAULT_REPO_URL: str = "https://github.com/fefo-p/laravel-blood.git"
@@ -21,6 +21,7 @@ pub struct CliOptions {
     pub generate_key: bool,
     pub update: bool,
     pub help: bool,
+    pub with_packages: Vec<str> = [],
     pub error: Option<str>,
 }
 
@@ -38,6 +39,9 @@ pub fn is_app_command(name: str) -> bool {
         || name == "make:request"
         || name == "route:list"
         || name == "config:validate"
+        || name == "package:list"
+        || name == "package:install"
+        || name == "package:update"
         || name == "list"
         || name == "help"
 }
@@ -72,9 +76,13 @@ pub fn parse_args(args: Vec<str>) -> CliOptions {
     let generate_key: bool = false
     let update: bool = false
     let help: bool = false
+    let with_packages: Vec<str> = []
     let error: Option<str> = .None
-    for arg in args {
+    let index: u64 = 0
+    while index < args.len() {
+        let arg: str = args[index].clone()
         let token: str = arg.trim().clone()
+        index += 1
         if token == "-v" || token == "--version" {
             version = true
         } else if token == "-k" || token == "--generate-key" {
@@ -90,6 +98,39 @@ pub fn parse_args(args: Vec<str>) -> CliOptions {
                 error = .Some("unexpected extra argument `$raw`")
             } else {
                 directory = .Some(raw)
+            }
+        } else if token == "--with" {
+            if index >= args.len() {
+                error = .Some("`--with` requires a package name")
+            } else {
+                let value: str = args[index].trim().clone()
+                index += 1
+                if value.len() == 0 || value.starts_with("-") {
+                    error = .Some("`--with` requires a package name")
+                } else {
+                    for part in value.split(",") {
+                        let name: str = part.trim().clone()
+                        if name.len() == 0 {
+                            error = .Some("`--with` requires a package name")
+                        } else {
+                            with_packages.push(name)
+                        }
+                    }
+                }
+            }
+        } else if token.starts_with("--with=") {
+            let raw: str = token[7..].trim().clone()
+            if raw.len() == 0 {
+                error = .Some("`--with` requires a package name")
+            } else {
+                for part in raw.split(",") {
+                    let name: str = part.trim().clone()
+                    if name.len() == 0 {
+                        error = .Some("`--with` requires a package name")
+                    } else {
+                        with_packages.push(name)
+                    }
+                }
             }
         } else if token == "-h" || token == "--help" {
             help = true
@@ -107,7 +148,7 @@ pub fn parse_args(args: Vec<str>) -> CliOptions {
             directory = .Some(token)
         }
     }
-    CliOptions { directory, command, command_args, version, generate_key, update, help, error }
+    CliOptions { directory, command, command_args, version, generate_key, update, help, with_packages, error }
 }
 
 /// Validates a `X.Y.Z` (or `vX.Y.Z`) version and returns it normalized without a leading `v`.
@@ -234,7 +275,8 @@ fn print_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("Options:")
     std.sys.Stdio.eprintln("  -v, --version       Print installer and framework version")
     std.sys.Stdio.eprintln("  -k, --generate-key  Rotate/generate APP_KEY=base64:... in .env")
-    std.sys.Stdio.eprintln("      --update [ver]  Update the app in the current directory to the latest or given version")
+    std.sys.Stdio.eprintln("      --update [ver]  Update the app framework and installed packages to latest/given version")
+    std.sys.Stdio.eprintln("      --with PKG      Install an optional package when creating an app (repeatable)")
     std.sys.Stdio.eprintln("  -h, --help          Show this help")
     std.sys.Stdio.eprintln("")
     std.sys.Stdio.eprintln("App commands (run from an app root):")
@@ -248,10 +290,14 @@ fn print_usage() needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("  make:factory NAME           Create database/factories/<Name>Factory.blood")
     std.sys.Stdio.eprintln("  make:middleware NAME        Create app/Http/Middleware/<Name>Middleware.blood")
     std.sys.Stdio.eprintln("  make:request NAME           Create app/Http/Requests/<Name>Request.blood")
+    std.sys.Stdio.eprintln("  package:list                List installed and available optional packages")
+    std.sys.Stdio.eprintln("  package:install PKG         Install an optional package from the release source")
+    std.sys.Stdio.eprintln("  package:update [PKG]        Update installed packages from the release source")
     std.sys.Stdio.eprintln("  list, help                  List app commands")
     std.sys.Stdio.eprintln("")
     std.sys.Stdio.eprintln("Environment overrides:")
-    std.sys.Stdio.eprintln("  LARAVEL_BLOOD_REPO  Git repository URL (default: $DEFAULT_REPO_URL)")
+    std.sys.Stdio.eprintln("  LARAVEL_BLOOD_REPO    Git repository URL (default: $DEFAULT_REPO_URL)")
+    std.sys.Stdio.eprintln("  LARAVEL_BLOOD_SOURCE  Local source tree to install/update from (skips git)")
     std.sys.Stdio.eprintln("  LARAVEL_BLOOD_TAG   Git tag/branch to fetch (default: v$VERSION)")
 }
 
@@ -686,10 +732,14 @@ fn validate_source(source_root: str) -> () needs { std.sys.Fs } fails { Installe
         "skeleton/workspace.blood",
         "skeleton/.env.example",
         "skeleton/console.blood",
+        "skeleton/app/InstalledPackages.blood",
         "framework/package.blood",
         "framework/src/http.blood",
-        "markdown/package.blood",
-        "markdown/src/markdown.blood",
+        "framework/src/packages.blood",
+        "packages/laravel_markdown/package.blood",
+        "packages/laravel_markdown/src/markdown.blood",
+        "packages/laravel_docs/package.blood",
+        "packages/laravel_docs/src/docs.blood",
         "docs/README.md",
         "skeleton/package.lock",
     ]
@@ -710,10 +760,51 @@ fn cleanup_temp(path: str) -> bool needs { std.sys.Fs } {
     }
 }
 
-/// Installs the application from an already-downloaded source tree (`skeleton/`, `framework/`,
-/// `markdown/`, `docs/`, and `skeleton/package.lock`). Returns the number of files copied.
-pub fn install_from_source(source_root: str, target: str) -> u64 needs { std.sys.Fs } fails { InstallerError, std.sys.IoError } {
+fn install_package_at(target: str, source_root: str, id: str) -> u64 needs { std.sys.Fs } fails { InstallerError, std.sys.IoError, std.Malformed } {
+    let outcome: Result<laravel.PackageInstallResult, InstallerError> = try {
+        .Ok(laravel.install_package_from_source(target, source_root, id)?)
+    } catch {
+        laravel.PackageError { message } => .Err(InstallerError { message: "could not install package `$id`: $message" }),
+        _ => ?,
+    }
+    match outcome {
+        .Ok(result) => result.files,
+        .Err(error) => fail error,
+    }
+}
+
+fn update_packages_at(target: str, source_root: str, id: Option<str>) -> laravel.PackageUpdateResult needs { std.sys.Fs } fails { InstallerError, std.sys.IoError, std.Malformed } {
+    let outcome: Result<laravel.PackageUpdateResult, InstallerError> = try {
+        match id {
+            .Some(name) => .Ok(laravel.update_package_from_source(target, source_root, name)?),
+            .None => .Ok(laravel.update_installed_packages(target, source_root)?),
+        }
+    } catch {
+        laravel.PackageError { message } => .Err(InstallerError { message: "could not update packages: $message" }),
+        _ => ?,
+    }
+    match outcome {
+        .Ok(result) => result,
+        .Err(error) => fail error,
+    }
+}
+
+/// Installs the base application from `source_root` (skeleton + `laravel_bloodline` package +
+/// lockfile) into `target`. Optional packages are installed separately via
+/// [[install_from_source_with_packages]]. Returns the number of files copied.
+pub fn install_from_source(source_root: str, target: str) -> u64 needs { std.sys.Fs } fails { InstallerError, std.sys.IoError, std.Malformed } {
+    install_from_source_with_packages(source_root, target, [])?
+}
+
+/// Installs the base application plus optional packages listed in `with_packages` (resolving
+/// package dependencies) from `source_root` into `target`.
+pub fn install_from_source_with_packages(source_root: str, target: str, with_packages: Vec<str>) -> u64 needs { std.sys.Fs } fails { InstallerError, std.sys.IoError, std.Malformed } {
     validate_source(source_root)?
+    for id in with_packages {
+        if !laravel.is_known_package(id) {
+            fail InstallerError { message: "unknown package `$id`; valid packages: laravel_markdown, laravel_docs, laravel_auth_oauth, laravel_auth_two_factor, laravel_ai, laravel_search, laravel_graphql, laravel_documents, laravel_charts, laravel_frontend, laravel_openapi, laravel_browser_testing, laravel_observability, laravel_aws, laravel_data_adapters" }
+        }
+    }
     let mut_count: u64 = copy_tree(std.path.join(source_root, "skeleton"), target)?
     let framework_src: str = std.path.join(source_root, "framework/src")
     let framework_dest: str = std.path.join(target, "vendor/laravel_bloodline/src")
@@ -725,22 +816,14 @@ pub fn install_from_source(source_root: str, target: str) -> u64 needs { std.sys
         std.path.join(framework_dir, "package.blood"),
     )?
     mut_count += 1
-    let markdown_src: str = std.path.join(source_root, "markdown/src")
-    let markdown_dest: str = std.path.join(target, "vendor/laravel_markdown/src")
-    mut_count += copy_tree(markdown_src, markdown_dest)?
-    let markdown_dir: str = std.path.join(target, "vendor/laravel_markdown")
-    std.sys.Fs.make_dir_all(markdown_dir)?
-    let _ = std.sys.Fs.copy_file(
-        std.path.join(source_root, "markdown/package.blood"),
-        std.path.join(markdown_dir, "package.blood"),
-    )?
-    mut_count += 1
-    mut_count += copy_tree(std.path.join(source_root, "docs"), std.path.join(target, "docs"))?
     let _ = std.sys.Fs.copy_file(
         std.path.join(source_root, "skeleton/package.lock"),
         std.path.join(target, "package.lock"),
     )?
     mut_count += 1
+    for id in with_packages {
+        mut_count += install_package_at(target, source_root, id)?
+    }
     mut_count
 }
 
@@ -776,23 +859,21 @@ fn collect_files(root: str, prefix: str) -> Vec<UpdateFile> needs { std.sys.Fs }
     files
 }
 
-/// Collects every app template file from a downloaded framework source tree.
+/// Collects base app template files from a downloaded framework source tree (skeleton and
+/// `vendor/laravel_bloodline`; optional packages are updated by the package manager).
 pub fn collect_source_files(source_root: str) -> Vec<UpdateFile> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    let files: Vec<UpdateFile> = collect_files(std.path.join(source_root, "skeleton"), "")?
+    let files: Vec<UpdateFile> = []
+    let skeleton_files: Vec<UpdateFile> = collect_files(std.path.join(source_root, "skeleton"), "")?
+    for file in skeleton_files {
+        if file.path == "app/InstalledPackages.blood" || file.path == "package.lock" {
+            continue
+        }
+        files.push(file.clone())
+    }
     let framework_manifest: str = std.sys.Fs.read_text(std.path.join(source_root, "framework/package.blood"))?
     files.push(UpdateFile { path: "vendor/laravel_bloodline/package.blood", body: framework_manifest })
     let framework_files: Vec<UpdateFile> = collect_files(std.path.join(source_root, "framework/src"), "vendor/laravel_bloodline/src")?
     for file in framework_files {
-        files.push(file.clone())
-    }
-    let markdown_manifest: str = std.sys.Fs.read_text(std.path.join(source_root, "markdown/package.blood"))?
-    files.push(UpdateFile { path: "vendor/laravel_markdown/package.blood", body: markdown_manifest })
-    let markdown_files: Vec<UpdateFile> = collect_files(std.path.join(source_root, "markdown/src"), "vendor/laravel_markdown/src")?
-    for file in markdown_files {
-        files.push(file.clone())
-    }
-    let doc_files: Vec<UpdateFile> = collect_files(std.path.join(source_root, "docs"), "docs")?
-    for file in doc_files {
         files.push(file.clone())
     }
     files
@@ -868,11 +949,22 @@ pub fn update_templates(target: str, version: str, files: Vec<UpdateFile>) -> u6
 pub fn update_from_source(source_root: str, target: str, version: str) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { InstallerError, std.sys.IoError, std.Malformed } {
     validate_source(source_root)?
     let files: Vec<UpdateFile> = collect_source_files(source_root)?
-    update_templates(target, version, files)?
+    let written: u64 = update_templates(target, version, files)?
+    let packages: laravel.PackageUpdateResult = update_packages_at(target, source_root, .None)?
+    let _ = laravel.regenerate_installed_packages(target) catch {
+        err => fail InstallerError { message: "could not regenerate package hooks: ${std.text.show(err)}" },
+    }
+    written + packages.files_written
 }
 
 /// Clones the release tag into a temporary directory and updates `target` from it.
 pub fn update_remote(target: str, source: UpdateTarget) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { InstallerError, std.sys.IoError, std.Malformed } {
+    if std.sys.Env.var("LARAVEL_BLOOD_SOURCE") is .Some(raw) {
+        let source_dir: str = raw.trim().clone()
+        if source_dir.len() > 0 {
+            return update_from_source(source_dir, target, source.version)?
+        }
+    }
     let repo: str = resolve_repo_url()
     let parent: str = parent_dir(target)
     std.sys.Fs.make_dir_all(parent)?
@@ -898,7 +990,19 @@ pub fn parent_dir(target: str) -> str {
 
 /// Clones the configured tag from the public GitHub repository into a temporary directory and
 /// installs the app skeleton, framework, Markdown viewer, docs, and lockfile into `target`.
-pub fn install_remote(target: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InstallerError, std.sys.IoError } {
+pub fn install_remote(target: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InstallerError, std.sys.IoError, std.Malformed } {
+    install_remote_with_packages(target, [])?
+}
+
+/// Clones the configured tag into a temporary checkout and installs the base app plus optional
+/// packages from it.
+pub fn install_remote_with_packages(target: str, with_packages: Vec<str>) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { InstallerError, std.sys.IoError, std.Malformed } {
+    if std.sys.Env.var("LARAVEL_BLOOD_SOURCE") is .Some(raw) {
+        let source_dir: str = raw.trim().clone()
+        if source_dir.len() > 0 {
+            return install_from_source_with_packages(source_dir, target, with_packages)?
+        }
+    }
     let repo: str = resolve_repo_url()
     let tag: str = resolve_source_tag()
     let parent: str = parent_dir(target)
@@ -910,7 +1014,99 @@ pub fn install_remote(target: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.s
     }
     defer { let _ = cleanup_temp(temp) }
     run_git_clone(repo, tag, temp)?
-    install_from_source(temp, target)?
+    install_from_source_with_packages(temp, target, with_packages)?
+}
+
+/// Runs `package:list`, `package:install`, or `package:update` from an app root. Package sources
+/// are fetched from the configured repository/tag (same overrides as installation).
+pub fn run_package_command(command: str, args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    if command == "package:list" {
+        let installed: Vec<laravel.InstalledPackage> = try {
+            laravel.installed_packages(".")?
+        } catch {
+            std.sys.IoError { .. } => [],
+            std.Malformed { .. } => [],
+        }
+        let installed_ids: Vec<str> = []
+        for item in installed {
+            installed_ids.push(item.id.clone())
+            std.sys.Stdio.eprintln("installed\t${item.id}\t${item.version}\t${item.name}")
+        }
+        for def in laravel.package_catalog() {
+            if !installed_ids.contains(def.id) {
+                std.sys.Stdio.eprintln("available\t${def.id}\t-\t${def.name} — ${def.summary}")
+            }
+        }
+        return 0
+    }
+    if command == "package:install" && args.len() == 0 {
+        std.sys.Stdio.eprintln("laravel-blood: `package:install` requires a package name")
+        return 1
+    }
+    let package_id: str = if command == "package:install" { args[0].trim().clone() } else { "" }
+    if command == "package:install" && !laravel.is_known_package(package_id) {
+        std.sys.Stdio.eprintln("laravel-blood: unknown package `$package_id`; run `laravel-blood package:list`")
+        return 1
+    }
+    let repo: str = resolve_repo_url()
+    let tag: str = resolve_source_tag()
+    let pid: str = std.text.show(std.sys.Process.pid())
+    let temp: str = ".laravel-blood-package-source-$pid"
+    let local_source: Option<str> = match std.sys.Env.var("LARAVEL_BLOOD_SOURCE") {
+        .Some(raw) => if raw.trim().len() > 0 { .Some(raw.trim().clone()) } else { .None },
+        .None => .None,
+    }
+    let cloned: bool = local_source is .None
+    if cloned && std.sys.Fs.exists(temp)? {
+        let _ = std.sys.Fs.remove_tree(temp)?
+    }
+    let source_dir: str = local_source ?? temp
+    let outcome: Result<u8, InstallerError> = try {
+        if cloned {
+            run_git_clone(repo, tag, temp)?
+        }
+        if command == "package:install" {
+            let files: u64 = install_package_at(".", source_dir, package_id)?
+            let file_count: str = ""
+            file_count.push_u64(files)
+            std.sys.Stdio.eprintln("installed package `$package_id` ($file_count files); restart `blood run` to load it")
+            .Ok(0)
+        } else {
+            let specific: Option<str> = if args.len() > 0 && args[0].trim() != "all" {
+                .Some(args[0].trim().clone())
+            } else {
+                .None
+            }
+            if specific is .Some(name) && !laravel.is_known_package(name) {
+                fail InstallerError { message: "unknown package `$name`; run `laravel-blood package:list`" }
+            }
+            let result: laravel.PackageUpdateResult = update_packages_at(".", source_dir, specific)?
+            let updated: str = ""
+            for index in 0..result.updated.len() {
+                if index > 0 { updated.push(", ") }
+                updated.push(result.updated[index].clone())
+            }
+            let written: str = ""
+            written.push_u64(result.files_written)
+            let preserved: str = ""
+            preserved.push_u64(result.files_preserved)
+            std.sys.Stdio.eprintln("updated packages [$updated] ($written written, $preserved preserved)")
+            .Ok(0)
+        }
+    } catch {
+        InstallerError { message } => .Err(InstallerError { message }),
+        _ => ?,
+    }
+    if cloned {
+        let _ = cleanup_temp(temp)
+    }
+    match outcome {
+        .Ok(code) => code,
+        .Err(error) => {
+            std.sys.Stdio.eprintln("laravel-blood: ${error.message}")
+            1
+        },
+    }
 }
 
 pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, std.Malformed } {
@@ -937,6 +1133,9 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, std.Malformed } {
             if !is_app_root(".")? {
                 std.sys.Stdio.eprintln("laravel-blood: run `laravel-blood $command` from the root of a Laravel Bloodline app")
                 return 1
+            }
+            if command.starts_with("package:") {
+                return run_package_command(command, options.command_args)?
             }
             return run_app_command(command, options.command_args)
         }
@@ -1009,7 +1208,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.os.Errno, std.Malformed } {
             }
         }
         let installed: Result<u64, InstallerError> = try {
-            .Ok(install_remote(target)?)
+            .Ok(install_remote_with_packages(target, options.with_packages)?)
         } catch {
             InstallerError { message } => .Err(InstallerError { message }),
             _ => ?,

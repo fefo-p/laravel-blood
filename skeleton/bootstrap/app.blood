@@ -14,5 +14,6 @@ pub fn build_app_with(settings: AppSettings) -> laravel.Application<()> {
     laravel.register_middleware(mut application, settings)
     register_web_routes(mut application, settings)
     register_api_routes(mut application)
+    app.register_package_routes(mut application, settings)
     application
 }

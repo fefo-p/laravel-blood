@@ -1,0 +1,343 @@
+namespace laravel
+
+priv layer DocsWallClock(fixed_ns: i64): std.sys.Clock {
+    fn now() -> u64 { 42u64 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: fixed_ns } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+priv fn docs_form_token(html: str) -> str {
+    let marker: str = "name=\"_token\" value=\""
+    let start: u64 = html.find(marker) ?? return ""
+    let rest: str = html[start + marker.len()..].clone()
+    let end: u64 = rest.find("\"") ?? return ""
+    rest[..end].clone()
+}
+
+priv fn docs_log_has(level: str, needle: str) -> bool needs { laravel.Log } {
+    for record in laravel.Log.entries() {
+        if record.level == level && record.message.contains(needle) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn docs_log_has_info(needle: str) -> bool needs { laravel.Log } {
+    docs_log_has("info", needle)
+}
+
+test "docs package serves the guide in English and Spanish and blocks traversal" {
+    provide {
+        DocsWallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Fixed,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        app.AppActions(AppSettings.default()),
+        app.Http(AppSettings.default()),
+    } {
+        let application: laravel.Application<()> = build_app_with(AppSettings.default())
+        let client: laravel.TestClient = laravel.TestClient.new()
+        assert application.url("docs", []) == .Some("/docs")
+        assert application.url("docs.page", [("file", "README.md")]) == .Some("/docs/README.md")
+
+        let docs_redirect: laravel.TestResponse = client.get(application, "/docs")
+        assert docs_redirect.status_is(302)
+        assert docs_redirect.location() == .Some("/docs/README.md")
+
+        let docs: laravel.TestResponse = client.get(application, "/docs/README.md")
+        assert docs.status_is(200)
+        assert (docs.header("content-type") ?? "").contains("text/html")
+        assert docs.see("<article class=\"markdown-body\">")
+        assert docs.see("<h1 id=\"laravel-bloodline-guide\">Laravel Bloodline Guide</h1>")
+        assert docs.see("href=\"01-hello-world.md\"")
+        assert docs.see("<code>")
+        assert docs.see("href=\"/docs/es/README.md\"")
+        assert docs.see("<title>Laravel Bloodline Guide · Laravel Bloodline App</title>")
+        assert !docs.see(r#"$title"#)
+
+        let docs_es_redirect: laravel.TestResponse = client.get(application, "/docs/es")
+        assert docs_es_redirect.status_is(302)
+        assert docs_es_redirect.location() == .Some("/docs/es/README.md")
+        let docs_es: laravel.TestResponse = client.get(application, "/docs/es/README.md")
+        assert docs_es.status_is(200)
+        assert docs_es.see("<article class=\"markdown-body\">")
+        assert docs_es.see("Guía de Laravel Bloodline")
+        assert docs_es.see("href=\"/docs/README.md\"")
+
+        let chapter: laravel.TestResponse = client.get(application, "/docs/01-hello-world.md")
+        assert chapter.status_is(200)
+        assert chapter.see("Hello, world")
+        assert chapter.see("tok-keyword")
+
+        let demo_chapter: laravel.TestResponse = client.get(application, "/docs/17-demo-playground.md")
+        assert demo_chapter.status_is(200)
+        assert demo_chapter.see("Interactive demo pages")
+        assert demo_chapter.see("href=\"/docs/demo/mail\"")
+
+        let missing_doc: laravel.TestResponse = client.get(application, "/docs/missing.md")
+        assert missing_doc.status_is(404)
+        assert missing_doc.see("Documentation page not found")
+        for path in [
+            "/docs/../.env",
+            "/docs/..%2f.env",
+            "/docs/%2e%2e%2f.env",
+            "/docs/README.md%00.txt",
+            "/docs/.env.md",
+            "/docs/README.MD",
+            "/docs/..%252f.env",
+        ] {
+            let blocked: laravel.TestResponse = client.get(application, path)
+            assert blocked.status == 404 || blocked.status == 400
+            assert !(blocked.text() ?? "").contains("APP_KEY")
+        }
+        let decoded_doc: laravel.TestResponse = client.get(application, "/docs/%52EADME.md")
+        assert decoded_doc.status_is(200) && decoded_doc.see("Laravel Bloodline Guide")
+
+        let production: AppSettings = AppSettings {
+            app_env: "production",
+            app_key: "base64:MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY=",
+            session_secure: true,
+        }
+        provide {
+            DocsWallClock(1_798_649_897_123_456_789),
+            std.sys.Random.Fixed,
+            std.sys.SystemFs,
+            sql.sqlite.Memory,
+            laravel.Sessions.Memory,
+            laravel.CacheStore.Memory,
+            laravel.Mail.Memory,
+            laravel.Sms.Memory,
+            laravel.Broadcast.Memory,
+            laravel.Log.Memory,
+            laravel.RateLimiter.Memory,
+            app.AppActions(production.clone()),
+            app.Http(production.clone()),
+        } {
+            let prod_app: laravel.Application<()> = build_app_with(production)
+            let prod_client: laravel.TestClient = laravel.TestClient.new()
+            assert prod_app.url("docs", []) is .None
+            let docs: laravel.TestResponse = prod_client.get(prod_app, "/docs")
+            assert docs.status_is(404)
+        }
+    }
+}
+
+test "docs interactive demos show configuration and log every action" {
+    let demo_settings: AppSettings = AppSettings {
+        app_env: "testing",
+        mail_host: "smtp.demo.test",
+        mail_port: 2525,
+        mail_username: "demo-user",
+        mail_password: "demo-pass",
+        mail_from_address: "demo@example.test",
+        mail_encryption: "starttls",
+        mail_helo_domain: "demo.local",
+        mail_timeout_ms: 1234,
+    }
+    provide {
+        DocsWallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Fixed,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        app.AppActions(demo_settings.clone()),
+        app.Http(demo_settings.clone()),
+    } {
+        let application: laravel.Application<()> = build_app_with(demo_settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        assert application.url("docs.demo.page", [("kind", "mail")]) == .Some("/docs/demo/mail")
+        assert application.url("docs.es.demo.page", [("kind", "mail")]) == .Some("/docs/es/demo/mail")
+
+        let mail_page: laravel.TestResponse = client.get(application, "/docs/demo/mail")
+        assert mail_page.status_is(200)
+        assert mail_page.see("Demo: send an email")
+        assert mail_page.see("name=\"_token\"")
+        assert mail_page.see("action=\"/docs/demo/mail\"")
+        assert mail_page.see("MAIL_HOST")
+        assert mail_page.see("smtp.demo.test")
+        assert mail_page.see("2525")
+        assert mail_page.see("starttls")
+        assert mail_page.see("demo@example.test")
+        assert mail_page.see("demo-user")
+        assert mail_page.see("(set)")
+        assert mail_page.see("demo.local")
+        assert mail_page.see("1234")
+        assert mail_page.see("storage/logs/laravel.log")
+        assert !mail_page.see("demo-pass")
+        let token: str = docs_form_token(mail_page.text() ?? "")
+        assert token.len() == 64
+
+        let anonymous: laravel.TestClient = laravel.TestClient.new()
+        let no_csrf: laravel.TestResponse = anonymous.post_form(
+            application,
+            "/docs/demo/mail",
+            "to=ada%40example.test&subject=No+token&message=Blocked",
+        )
+        assert no_csrf.status_is(419)
+
+        let event_page: laravel.TestResponse = client.get(application, "/docs/demo/event")
+        assert event_page.status_is(200)
+        assert event_page.see("Demo: queue an event")
+        assert event_page.see("EventDispatcher")
+        assert event_page.see("queue_jobs")
+        assert event_page.see("max_attempts=3")
+
+        let queued_mail_page: laravel.TestResponse = client.get(application, "/docs/demo/queued-mail")
+        assert queued_mail_page.status_is(200)
+        assert queued_mail_page.see("Demo: queue an email")
+        assert queued_mail_page.see("DatabaseQueue")
+        assert queued_mail_page.see("smtp.demo.test")
+
+        let notification_page: laravel.TestResponse = client.get(application, "/docs/demo/notification")
+        assert notification_page.status_is(200)
+        assert notification_page.see("Demo: queue a notification")
+        assert notification_page.see("mail,database")
+        assert notification_page.see("Sms.Log")
+        assert notification_page.see("Minimum log level")
+        assert notification_page.see("DatabaseQueue")
+
+        let spanish_page: laravel.TestResponse = client.get(application, "/docs/es/demo/mail")
+        assert spanish_page.status_is(200)
+        assert spanish_page.see("Demo: enviar un correo")
+        assert spanish_page.see("Configuración")
+        assert spanish_page.see("action=\"/docs/es/demo/mail\"")
+
+        let bad_kind: laravel.TestResponse = client.get(application, "/docs/demo/unknown")
+        assert bad_kind.status_is(404)
+
+        let before_mail: u64 = Mail.len()
+        let sent: laravel.TestResponse = client.post_form(
+            application,
+            "/docs/demo/mail",
+            "_token=$token&to=ada%40example.test&subject=Direct+subject&message=Direct+body",
+        )
+        assert sent.status_is(303) && sent.location() == .Some("/docs/demo/mail")
+        assert Mail.len() == before_mail + 1
+        let direct: laravel.MailMessage = Mail.last() ?? laravel.MailMessage.new("", "", "")
+        assert direct.to.len() == 1 && direct.to[0] == "ada@example.test"
+        assert direct.subject == "Direct subject"
+        assert direct.from == "demo@example.test"
+        assert (direct.text_body ?? "").contains("Direct body")
+        assert docs_log_has_info("demo mail: email to ada@example.test subject \"Direct subject\"")
+        let after_mail_flash: laravel.TestResponse = client.get(application, "/docs/demo/mail")
+        assert after_mail_flash.see("Email sent to ada@example.test")
+
+        let event_post: laravel.TestResponse = client.post_form(
+            application,
+            "/docs/demo/event",
+            "_token=$token&event_name=DocsDemo.Clicked&payload=hello",
+        )
+        assert event_post.status_is(303) && event_post.location() == .Some("/docs/demo/event")
+        assert docs_log_has_info("demo event: queued event DocsDemo.Clicked")
+        assert docs_log_has_info("demo event: dispatched event DocsDemo.Clicked -> DocsDemo.Clicked: hello [logged]")
+        let pending: i64 = sql.scalar<i64>("SELECT count(*) FROM queue_jobs WHERE status = 'pending'", [])?
+        assert pending == 0
+        let event_flash: laravel.TestResponse = client.get(application, "/docs/demo/event")
+        assert event_flash.see("Event DocsDemo.Clicked queued")
+
+        let before_queued: u64 = Mail.len()
+        let queued_post: laravel.TestResponse = client.post_form(
+            application,
+            "/docs/demo/queued-mail",
+            "_token=$token&to=grace%40example.test&subject=Queued+subject&message=Queued+body",
+        )
+        assert queued_post.status_is(303) && queued_post.location() == .Some("/docs/demo/queued-mail")
+        assert Mail.len() == before_queued + 1
+        let queued_mail: laravel.MailMessage = Mail.last() ?? laravel.MailMessage.new("", "", "")
+        assert queued_mail.subject == "Queued subject"
+        assert docs_log_has_info("demo queued-mail: queued email to grace@example.test")
+        assert docs_log_has_info("demo queued-mail: processed job")
+
+        let before_notification: u64 = Mail.len()
+        let notification_post: laravel.TestResponse = client.post_form(
+            application,
+            "/docs/demo/notification",
+            "_token=$token&recipient=linus%40example.test&title=Queued+notice&body=Notice+body&level=success&action_url=%2Faccount&action_text=Open+account",
+        )
+        assert notification_post.status_is(303) && notification_post.location() == .Some("/docs/demo/notification")
+        assert Mail.len() == before_notification + 1
+        assert docs_log_has_info("demo notification: queued notification \"Queued notice\" for user #0")
+        assert docs_log_has_info("demo notification: processed job")
+        let stored: Vec<laravel.StoredNotification> = laravel.Notifications.for_user(0, false)?
+        assert stored.len() >= 1
+        assert stored[0].title == "Queued notice"
+        assert stored[0].body == "Notice body"
+        assert stored[0].level == "success"
+        assert stored[0].action_url == "/account" && stored[0].action_text == "Open account"
+        let notification_flash: laravel.TestResponse = client.get(application, "/docs/demo/notification")
+        assert notification_flash.see("Notification &quot;Queued notice&quot; queued")
+
+        let invalid_post: laravel.TestResponse = client.post_form(
+            application,
+            "/docs/demo/mail",
+            "_token=$token&to=not-an-email&subject=x&message=y",
+        )
+        assert invalid_post.status_is(303) && invalid_post.location() == .Some("/docs/demo/mail")
+        assert docs_log_has_info("demo mail: rejected invalid form input")
+    }
+}
+
+test "demo notification logs warning levels under LOG_LEVEL=warn and drops lower levels" {
+    let demo_settings: AppSettings = AppSettings {
+        app_env: "testing",
+        log_level: "warning",
+    }
+    provide {
+        DocsWallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Fixed,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        app.AppActions(demo_settings.clone()),
+        app.Http(demo_settings.clone()),
+    } {
+        laravel.Log.set_min_level(demo_settings.log_level)
+        laravel.Log.clear()
+        let application: laravel.Application<()> = build_app_with(demo_settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        let page: laravel.TestResponse = client.get(application, "/docs/demo/notification")
+        let token: str = docs_form_token(page.text() ?? "")
+        let warning_post: laravel.TestResponse = client.post_form(
+            application,
+            "/docs/demo/notification",
+            "_token=$token&recipient=ada%40example.test&title=Warn+notice&body=Check+disk&level=warning",
+        )
+        assert warning_post.status_is(303)
+        assert docs_log_has("warning", "demo notification: queued notification \"Warn notice\"")
+        assert docs_log_has("warning", "demo notification: processed job")
+        assert docs_log_has("warning", "demo notification: queue job")
+        assert !docs_log_has("info", "demo notification:")
+
+        let entries_after_warning: u64 = laravel.Log.entries().len()
+        let success_post: laravel.TestResponse = client.post_form(
+            application,
+            "/docs/demo/notification",
+            "_token=$token&recipient=ada%40example.test&title=Success+notice&body=All+good&level=success",
+        )
+        assert success_post.status_is(303)
+        assert laravel.Log.entries().len() == entries_after_warning
+        laravel.Log.set_min_level("info")
+    }
+}
+

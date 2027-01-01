@@ -13,7 +13,7 @@ test "inertia page responses carry JSON props and the X-Inertia header" {
     assert page.props.lookup("title") == .Some("Home")
 
     let req: Request = Request.get("/").with_header("X-Inertia", "true")
-    assert req.is_inertia()
-    assert !Request.get("/").is_inertia()
-    assert !Request.get("/").with_header("X-Inertia", "false").is_inertia()
+    assert Inertia.is_inertia(req)
+    assert !Inertia.is_inertia(Request.get("/"))
+    assert !Inertia.is_inertia(Request.get("/").with_header("X-Inertia", "false"))
 }

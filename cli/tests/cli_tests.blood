@@ -1,6 +1,6 @@
 namespace cli
 
-test "install_from_source projects skeleton, vendored framework, markdown, and docs" {
+test "install_from_source projects base skeleton and framework without optional packages" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let dir = std.r#test.TempDir.with_prefix("laravel-blood-cli")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -12,21 +12,34 @@ test "install_from_source projects skeleton, vendored framework, markdown, and d
         assert std.sys.Fs.exists(std.path.join(target, "package.lock"))?
         assert std.sys.Fs.exists(std.path.join(target, ".env.example"))?
         assert std.sys.Fs.exists(std.path.join(target, "app/Http/Kernel.blood"))?
+        assert std.sys.Fs.exists(std.path.join(target, "app/InstalledPackages.blood"))?
         assert std.sys.Fs.exists(std.path.join(target, "console.blood"))?
         assert std.sys.Fs.exists(std.path.join(target, "resources/css/compiled.blood"))?
         assert std.sys.Fs.exists(std.path.join(target, "tests/Feature/app_tests.blood"))?
         assert std.sys.Fs.exists(std.path.join(target, "vendor/laravel_bloodline/package.blood"))?
         assert std.sys.Fs.exists(std.path.join(target, "vendor/laravel_bloodline/src/http.blood"))?
-        assert std.sys.Fs.exists(std.path.join(target, "vendor/laravel_bloodline/src/application.blood"))?
-        assert std.sys.Fs.exists(std.path.join(target, "vendor/laravel_markdown/package.blood"))?
-        assert std.sys.Fs.exists(std.path.join(target, "vendor/laravel_markdown/src/markdown.blood"))?
-        let docs_index: str = std.sys.Fs.read_text(std.path.join(target, "docs/README.md"))?
-        assert docs_index.contains("Laravel Bloodline Guide")
+        assert std.sys.Fs.exists(std.path.join(target, "vendor/laravel_bloodline/src/packages.blood"))?
+        assert !std.sys.Fs.exists(std.path.join(target, "vendor/laravel_markdown/package.blood"))?
+        assert !std.sys.Fs.exists(std.path.join(target, "docs/README.md"))?
         let manifest: str = std.sys.Fs.read_text(std.path.join(target, "package.blood"))?
         assert manifest.contains("./vendor/laravel_bloodline")
         assert manifest.contains("entry: \"laravel.main\"")
+        assert !manifest.contains("laravel_markdown")
         let framework_manifest: str = std.sys.Fs.read_text(std.path.join(target, "vendor/laravel_bloodline/package.blood"))?
         assert framework_manifest.contains("name: \"laravel_bloodline\"")
+
+        let docs_target: str = std.path.join(std.r#test.TempDir.path(dir), "docs-app")
+        let docs_count: u64 = install_from_source_with_packages(".", docs_target, ["laravel_docs"])?
+        assert docs_count > count
+        assert std.sys.Fs.exists(std.path.join(docs_target, "vendor/laravel_markdown/package.blood"))?
+        assert std.sys.Fs.exists(std.path.join(docs_target, "vendor/laravel_docs/package.blood"))?
+        assert std.sys.Fs.exists(std.path.join(docs_target, "docs/README.md"))?
+        assert std.sys.Fs.exists(std.path.join(docs_target, "app/Http/Controllers/DocsController.blood"))?
+        let hooks: str = std.sys.Fs.read_text(std.path.join(docs_target, "app/InstalledPackages.blood"))?
+        assert hooks.contains("app.register_docs_routes(mut application, settings)")
+        let docs_manifest: str = std.sys.Fs.read_text(std.path.join(docs_target, "package.blood"))?
+        assert docs_manifest.contains("path: \"./vendor/laravel_docs\"")
+        assert docs_manifest.contains("path: \"./vendor/laravel_markdown\"")
     }
 }
 
@@ -69,6 +82,12 @@ test "cli options parse version, generate-key, update, help, and errors" {
     assert rollback.command == .Some("migrate:rollback") && rollback.command_args == ["2"]
     let make_model: CliOptions = parse_args(["make:model", "Post"])
     assert make_model.command == .Some("make:model") && make_model.command_args == ["Post"]
+    let packages: CliOptions = parse_args(["my-app", "--with", "laravel_docs", "--with=laravel_ai",
+    ])
+    assert packages.with_packages == ["laravel_docs", "laravel_ai"]
+    assert parse_args(["--with"]).error is .Some(_)
+    assert parse_args(["--with="]).error is .Some(_)
+    assert is_app_command("package:list") && is_app_command("package:install") && is_app_command("package:update")
     assert is_app_command("migrate") && is_app_command("make:controller") && !is_app_command("my-app")
     assert is_app_command("route:list") && is_app_command("config:validate")
     assert parse_args(["--nope"]).error is .Some(_)
@@ -100,11 +119,13 @@ test "help lists installer options and app commands such as migrate" {
         assert out.contains("migrate")
         assert out.contains("migrate:status")
         assert out.contains("make:controller")
+        assert out.contains("--with")
+        assert out.contains("package:install")
         assert out.contains("App commands")
     }
 }
 
-test "update_from_source lists changed files, asks before overwriting, and updates everything" {
+test "update_from_source lists changed files, asks before overwriting, and updates base files" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Stdio.Capture } {
         let dir = std.r#test.TempDir.with_prefix("laravel-blood-update")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -114,8 +135,8 @@ test "update_from_source lists changed files, asks before overwriting, and updat
         let manifest_path: str = std.path.join(target, "package.blood")
         let original_manifest: str = std.sys.Fs.read_text(manifest_path)?
         std.sys.write_text(manifest_path, "changed locally\n")?
-        let docs_index: str = std.path.join(target, "docs/README.md")
-        std.sys.Fs.remove(docs_index)?
+        let user_model: str = std.path.join(target, "app/Models/User.blood")
+        std.sys.Fs.remove(user_model)?
 
         std.sys.Stdio.Capture.clear_stderr()
         std.sys.Stdio.Capture.feed_text("n\n")
@@ -127,7 +148,7 @@ test "update_from_source lists changed files, asks before overwriting, and updat
         assert declined_out.contains("Overwrite these files and update? [y/N]")
         assert declined_out.contains("update cancelled; no files were changed")
         assert std.sys.Fs.read_text(manifest_path)? == "changed locally\n"
-        assert !std.sys.Fs.exists(docs_index)?
+        assert !std.sys.Fs.exists(user_model)?
 
         std.sys.Stdio.Capture.clear_stderr()
         std.sys.Stdio.Capture.feed_text("y\n")
@@ -137,7 +158,7 @@ test "update_from_source lists changed files, asks before overwriting, and updat
         assert updated_out.contains("  package.blood")
         assert updated_out.contains("updated app to Laravel Bloodline 0.21.0 (1 overwritten, 1 added)")
         assert std.sys.Fs.read_text(manifest_path)? == original_manifest
-        assert std.sys.Fs.exists(docs_index)?
+        assert std.sys.Fs.exists(user_model)?
 
         std.sys.Stdio.Capture.clear_stderr()
         let up_to_date: u64 = update_from_source(".", target, "0.21.0")?

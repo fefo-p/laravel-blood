@@ -4,7 +4,6 @@ namespace laravel
 /// default `web` middleware group (CSRF applies to unsafe methods). The `/docs` viewer is only
 /// registered in `local` and `testing`.
 pub fn register_web_routes(mut application: laravel.Application<()>, settings: AppSettings) {
-    let show_docs: bool = docs_enabled(settings.app_env)
     application.with_group("web", |mut web: laravel.Router<()>| {
         web.get_action("/", app.ACTION_HOME)
         web.name("home")
@@ -40,19 +39,5 @@ pub fn register_web_routes(mut application: laravel.Application<()>, settings: A
         web.name("email.verify.resend.submit")
         web.get_action("/assets/app.css", app.ACTION_ASSET_CSS)
         web.name("assets.css")
-        if show_docs {
-            web.redirect("/docs", "/docs/README.md")
-            web.name("docs")
-            web.get_action("/docs/{file}", app.ACTION_DOCS)
-            web.name("docs.page")
-            web.redirect("/docs/es", "/docs/es/README.md")
-            web.name("docs.es")
-            web.get_action("/docs/es/{file}", app.ACTION_DOCS)
-            web.name("docs.es.page")
-            web.any_action("/docs/demo/{kind}", app.ACTION_DEMO)
-            web.name("docs.demo.page")
-            web.any_action("/docs/es/demo/{kind}", app.ACTION_DEMO)
-            web.name("docs.es.demo.page")
-        }
     })
 }

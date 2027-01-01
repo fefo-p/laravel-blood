@@ -1,0 +1,101 @@
+namespace laravel
+
+priv fn repo_root() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    for candidate in [".", "..", "../..", "../../.."] {
+        if std.sys.Fs.exists(std.path.join(candidate, "packages/laravel_docs/package.blood"))? {
+            return candidate.clone()
+        }
+    }
+    "."
+}
+
+test "package catalog lists first-party packages and dependencies" {
+    let docs: Option<PackageDefinition> = package_definition("laravel_docs")
+    let .Some(d) = docs else { assert false; return }
+    assert d.id == "laravel_docs" && d.depends_on == ["laravel_markdown"]
+    assert d.payload_docs && d.register_fn == "app.register_docs_routes"
+    assert d.dispatch_fn == "app.docs_dispatch" && d.flag_fn == "package_docs_installed"
+    assert is_known_package("laravel_ai") && !is_known_package("nope")
+    assert package_catalog().len() == 15
+}
+
+test "ensure_package_dep adds a .Path dependency once" {
+    let manifest: str = "Package {\n    name: \"app\"\n    deps: [\n        Dep {\n            name: \"laravel_bloodline\"\n            source: .Path { path: \"./vendor/laravel_bloodline\" }\n            caps: []\n        }\n    ]\n}\n"
+    let added: str = ensure_package_dep(manifest, "laravel_ai")
+    assert added.contains("name: \"laravel_ai\"")
+    assert added.contains("path: \"./vendor/laravel_ai\"")
+    assert ensure_package_dep(added, "laravel_ai") == added
+}
+
+test "install_package_from_source installs dependencies, overlay, docs, deps, and hooks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-pm-install")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        std.sys.write_text(std.path.join(root, "package.blood"), "Package {\n    name: \"app\"\n    version: \"0.1.0\"\n    deps: [\n        Dep {\n            name: \"laravel_bloodline\"\n            source: .Path { path: \"./vendor/laravel_bloodline\" }\n            caps: []\n        }\n    ]\n}\n")?
+        std.sys.Fs.make_dir_all(std.path.join(root, "app"))?
+        std.sys.write_text(std.path.join(root, "app/InstalledPackages.blood"), "namespace app\n")?
+
+        let result: PackageInstallResult = install_package_from_source(root, repo_root(), "laravel_docs")?
+        assert result.installed == ["laravel_markdown", "laravel_docs"]
+        assert result.files > 5
+        assert std.sys.Fs.exists(std.path.join(root, "vendor/laravel_docs/package.blood"))?
+        assert std.sys.Fs.exists(std.path.join(root, "vendor/laravel_docs/src/docs.blood"))?
+        assert std.sys.Fs.exists(std.path.join(root, "vendor/laravel_markdown/package.blood"))?
+        assert std.sys.Fs.exists(std.path.join(root, "vendor/laravel_markdown/src/markdown.blood"))?
+        assert std.sys.Fs.exists(std.path.join(root, "app/Http/Controllers/DocsController.blood"))?
+        assert std.sys.Fs.exists(std.path.join(root, "app/Http/Controllers/DocsFeatures.blood"))?
+        assert std.sys.Fs.exists(std.path.join(root, "tests/Feature/docs_tests.blood"))?
+        assert std.sys.Fs.exists(std.path.join(root, "docs/README.md"))?
+        let manifest: str = std.sys.Fs.read_text(std.path.join(root, "package.blood"))?
+        assert manifest.contains("path: \"./vendor/laravel_docs\"")
+        assert manifest.contains("path: \"./vendor/laravel_markdown\"")
+        let hooks: str = std.sys.Fs.read_text(std.path.join(root, "app/InstalledPackages.blood"))?
+        assert hooks.contains("app.register_docs_routes(mut application, settings)")
+        assert hooks.contains("app.docs_dispatch(action, req, settings)?")
+        assert hooks.contains("pub fn package_docs_installed() -> bool {\n    true\n}")
+        let installed: Vec<InstalledPackage> = installed_packages(root)?
+        assert installed.len() == 2
+        assert installed[0].id == "laravel_markdown" && installed[1].id == "laravel_docs"
+        assert package_dependents(root, "laravel_markdown")? == ["laravel_docs"]
+    }
+}
+
+test "update_package_from_source overwrites vendor files and preserves modified overlay" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-pm-update")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        std.sys.write_text(std.path.join(root, "package.blood"), "Package {\n    name: \"app\"\n    deps: [\n        Dep {\n            name: \"laravel_bloodline\"\n            source: .Path { path: \"./vendor/laravel_bloodline\" }\n            caps: []\n        }\n    ]\n}\n")?
+        let _: PackageInstallResult = install_package_from_source(root, repo_root(), "laravel_ai")?
+        let overlay_path: str = std.path.join(root, "app/Http/Controllers/DocsFeatures.blood")
+        let _: PackageInstallResult = install_package_from_source(root, repo_root(), "laravel_docs")?
+        std.sys.write_text(overlay_path, "user customization\n")?
+        let vendor_file: str = std.path.join(root, "vendor/laravel_docs/src/docs.blood")
+        std.sys.write_text(vendor_file, "stale\n")?
+
+        let updated: PackageUpdateResult = update_package_from_source(root, repo_root(), "laravel_docs")?
+        assert updated.updated == ["laravel_docs"]
+        assert updated.files_preserved >= 1
+        assert std.sys.Fs.read_text(overlay_path)? == "user customization\n"
+        assert std.sys.Fs.read_text(vendor_file)?.contains("PACKAGE_NAME")
+
+        let all: PackageUpdateResult = update_installed_packages(root, repo_root())?
+        assert all.updated.contains("laravel_ai") && all.updated.contains("laravel_docs")
+    }
+}
+
+test "update_framework_from_source replaces vendor framework and preserves app env" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-pm-fw")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        std.sys.write_text(std.path.join(root, ".env"), "APP_KEY=keep-me\n")?
+        let result: FrameworkUpdateResult = update_framework_from_source(root, repo_root())?
+        assert result.version == "0.36.0"
+        assert result.files_written > 20
+        assert std.sys.Fs.exists(std.path.join(root, "vendor/laravel_bloodline/package.blood"))?
+        assert std.sys.Fs.exists(std.path.join(root, "vendor/laravel_bloodline/src/packages.blood"))?
+        assert std.sys.Fs.read_text(std.path.join(root, ".env"))? == "APP_KEY=keep-me\n"
+    }
+}

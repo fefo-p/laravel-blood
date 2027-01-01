@@ -1,0 +1,35 @@
+namespace laravel
+
+test "metrics registry renders prometheus text and debug panel escapes html" {
+    let metrics: Metrics = Metrics.new()
+    assert metrics.inc("http_requests_total", 2) == 2
+    assert metrics.inc("http_requests_total", 3) == 5
+    assert metrics.counter("http_requests_total") == 5
+    assert metrics.counter("missing") == 0
+    metrics.gauge("queue_pending", 7)
+    metrics.gauge("queue_pending", -1)
+    assert metrics.gauge_value("queue_pending") == .Some(-1)
+    metrics.observe("request_ms", 10)
+    metrics.observe("request_ms", 25)
+    let summary: Option<MetricSummary> = metrics.summary("request_ms")
+    match summary {
+        .Some(s) => assert s.count == 2 && s.sum == 35 && s.min == 10 && s.max == 25,
+        .None => assert false,
+    }
+    let rendered: str = Metrics.render(metrics)
+    assert rendered.contains("# TYPE http_requests_total counter\nhttp_requests_total 5\n")
+    assert rendered.contains("# TYPE queue_pending gauge\nqueue_pending -1\n")
+    assert rendered.contains("request_ms_count 2\nrequest_ms_sum 35\nrequest_ms_min 10\nrequest_ms_max 25\n")
+    let metrics_res: Response = Metrics.response(metrics)
+    assert metrics_res.status == 200
+    assert (metrics_res.header("Content-Type") ?? "").contains("text/plain; version=0.0.4")
+    let panel: str = DebugPanel.render([
+        RequestRecord { method: "GET", path: "/a?x=<b>", status: 200, elapsed_ms: 3, request_id: "r1" },
+    ], ["SELECT * FROM <script>"])
+    assert panel.contains("&lt;b&gt;")
+    assert panel.contains("&lt;script&gt;")
+    assert !panel.contains("<script>")
+    assert panel.contains("request_id") || panel.contains("Requests") && panel.contains("r1")
+    let panel_res: Response = DebugPanel.response([], [])
+    assert panel_res.status == 200 && (panel_res.header("Content-Type") ?? "").contains("text/html")
+}

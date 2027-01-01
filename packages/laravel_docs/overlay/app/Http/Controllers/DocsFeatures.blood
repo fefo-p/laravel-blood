@@ -1,0 +1,37 @@
+namespace app
+
+/// Action ids reserved for the optional docs package (kept outside the base action range).
+pub const ACTION_DOCS: u32 = 1101
+pub const ACTION_DEMO: u32 = 1102
+
+/// Registers the `/docs` viewer and interactive demo routes when the docs package is installed.
+pub fn register_docs_routes(mut application: laravel.Application<()>, settings: laravel.AppSettings) {
+    if !laravel.docs_enabled(settings.app_env) {
+        return
+    }
+    application.with_group("web", |mut web: laravel.Router<()>| {
+        web.redirect("/docs", "/docs/README.md")
+        web.name("docs")
+        web.get_action("/docs/{file}", app.ACTION_DOCS)
+        web.name("docs.page")
+        web.redirect("/docs/es", "/docs/es/README.md")
+        web.name("docs.es")
+        web.get_action("/docs/es/{file}", app.ACTION_DOCS)
+        web.name("docs.es.page")
+        web.any_action("/docs/demo/{kind}", app.ACTION_DEMO)
+        web.name("docs.demo.page")
+        web.any_action("/docs/es/demo/{kind}", app.ACTION_DEMO)
+        web.name("docs.es.demo.page")
+    })
+}
+
+/// Dispatches docs/demo actions and returns `None` for every other action id.
+pub fn docs_dispatch(action: u32, req: laravel.Request, settings: laravel.AppSettings) -> Option<laravel.Response> needs { sql.Db, laravel.Sessions, std.sys.Fs, std.sys.Clock, laravel.Mail, laravel.Sms, laravel.Broadcast, laravel.Log, std.sys.Random } fails { sql.Error } {
+    if action == app.ACTION_DOCS {
+        return .Some(app.docs_page(req, settings)?)
+    }
+    if action == app.ACTION_DEMO {
+        return .Some(app.demo_dispatch(req, settings)?)
+    }
+    .None
+}
