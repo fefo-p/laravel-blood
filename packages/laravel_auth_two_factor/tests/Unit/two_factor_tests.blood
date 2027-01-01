@@ -77,6 +77,17 @@ test "WebAuthn options, authenticator data parsing, and challenge/origin binding
     let wrong_origin: str = "{\"type\":\"webauthn.get\",\"challenge\":\"$challenge\",\"origin\":\"https://evil.test\"}"
     let bad_origin: WebAuthnVerification = WebAuthn.verify_binding(cfg, challenge, "webauthn.get", wrong_origin, auth_bytes.view_of(), true)
     assert !bad_origin.ok && bad_origin.error == "origin mismatch"
+    let http_origin: str = "{\"type\":\"webauthn.get\",\"challenge\":\"$challenge\",\"origin\":\"http://app.test\"}"
+    assert WebAuthn.verify_binding(cfg, challenge, "webauthn.get", http_origin, auth_bytes.view_of(), true).error == "origin mismatch"
+    let bare_origin: str = "{\"type\":\"webauthn.get\",\"challenge\":\"$challenge\",\"origin\":\"app.test\"}"
+    assert WebAuthn.verify_binding(cfg, challenge, "webauthn.get", bare_origin, auth_bytes.view_of(), true).error == "origin mismatch"
+    let wrong_port: str = "{\"type\":\"webauthn.get\",\"challenge\":\"$challenge\",\"origin\":\"https://app.test:444\"}"
+    assert WebAuthn.verify_binding(cfg, challenge, "webauthn.get", wrong_port, auth_bytes.view_of(), true).error == "origin mismatch"
+    let default_port: str = "{\"type\":\"webauthn.get\",\"challenge\":\"$challenge\",\"origin\":\"HTTPS://APP.TEST:443\"}"
+    assert WebAuthn.verify_binding(cfg, challenge, "webauthn.get", default_port, auth_bytes.view_of(), true).ok
+    let explicit_http: WebAuthnConfig = WebAuthnConfig { relying_party_id: "localhost", relying_party_name: "Test App", origin: "http://localhost:8080" }
+    assert WebAuthn.verify_binding(explicit_http, challenge, "webauthn.get", "{\"type\":\"webauthn.get\",\"challenge\":\"$challenge\",\"origin\":\"http://localhost:8080\"}", auth_bytes.view_of(), true).ok
+    assert WebAuthn.verify_binding(explicit_http, challenge, "webauthn.get", "{\"type\":\"webauthn.get\",\"challenge\":\"$challenge\",\"origin\":\"https://localhost:8080\"}", auth_bytes.view_of(), true).error == "origin mismatch"
     let wrong_type: str = "{\"type\":\"webauthn.create\",\"challenge\":\"$challenge\",\"origin\":\"https://app.test\"}"
     assert !WebAuthn.verify_binding(cfg, challenge, "webauthn.get", wrong_type, auth_bytes.view_of(), true).ok
     let no_uv_raw: std.bytes.Bytes = std.bytes.Bytes.new()

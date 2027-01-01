@@ -431,24 +431,62 @@ pub fn WebAuthn.verify_binding(
 }
 
 priv fn origin_allowed(expected: str, actual: str) -> bool {
-    let e: str = expected.trim().clone()
-    let a: str = actual.trim().clone()
-    if e == a { return true }
-    if !e.contains("://") { return false }
-    let scheme_end: u64 = e.find("://") ?? 0
-    let eu: str = std.text.ascii_lower_str(e)
-    let au: str = std.text.ascii_lower_str(a)
-    if eu == au { return true }
-    let ehost: str = eu[scheme_end + 3..].clone()
-    let ahost: str = if au.contains("://") {
-        let p: u64 = au.find("://") ?? 0
-        au[p + 3..].clone()
-    } else {
-        au.clone()
+    let e: Option<str> = canonical_origin(expected)
+    let a: Option<str> = canonical_origin(actual)
+    let .Some(expected_origin) = e else { return false }
+    let .Some(actual_origin) = a else { return false }
+    expected_origin == actual_origin
+}
+
+priv fn canonical_origin(raw: str) -> Option<str> {
+    let trimmed: str = raw.trim().clone()
+    if trimmed.len() == 0 { return .None }
+    let sep: u64 = std.text.find(trimmed, "://") ?? return .None
+    if sep == 0 { return .None }
+    let scheme: str = std.text.ascii_lower_str(trimmed[..sep].clone())
+    if scheme != "http" && scheme != "https" { return .None }
+    let authority: str = trimmed[sep + 3..].clone()
+    if authority.len() == 0 || authority.contains("/") || authority.contains("?") || authority.contains("#")
+        || authority.contains("@") || authority.contains(" ") || authority.contains("\t") {
+        return .None
     }
-    let es: u64 = ehost.find(":") ?? ehost.len()
-    let as: u64 = ahost.find(":") ?? ahost.len()
-    ehost[..es] == ahost[..as] && (ehost[es..] == ahost[as..])
+    let host: str = ""
+    let port_text: str = ""
+    let has_port: bool = false
+    if authority.starts_with("[") {
+        let close: u64 = std.text.find(authority, "]") ?? return .None
+        host = authority[..close + 1].clone()
+        let rest: str = authority[close + 1..].clone()
+        if rest.len() > 0 {
+            if !rest.starts_with(":") { return .None }
+            port_text = rest[1..].clone()
+            has_port = true
+        }
+    } else {
+        let colon: u64 = std.text.find(authority, ":") ?? authority.len()
+        host = authority[..colon].clone()
+        if colon < authority.len() {
+            port_text = authority[colon + 1..].clone()
+            has_port = true
+        }
+        if port_text.contains(":") { return .None }
+    }
+    if host.len() == 0 { return .None }
+    let port: u64 = if has_port {
+        if port_text.len() == 0 { return .None }
+        let parsed: u64 = std.num.parse_u64(port_text.trim()) catch {
+            std.Malformed { .. } => return .None,
+            std.Overflow { .. } => return .None,
+        }
+        if parsed == 0 || parsed > 65535 { return .None }
+        parsed
+    } else if scheme == "https" {
+        443
+    } else {
+        80
+    }
+    let host_lower: str = std.text.ascii_lower_str(host)
+    .Some("$scheme://$host_lower:$port")
 }
 
 priv fn json_string(json: str, key: str) -> Option<str> {
