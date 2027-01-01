@@ -200,7 +200,9 @@ development default password is in use.
 
 The admin center's source provider is `laravel.PackageSource.Git`: it uses
 `LARAVEL_BLOOD_SOURCE` when set, otherwise clones `LARAVEL_BLOOD_REPO` at `LARAVEL_BLOOD_TAG`
-(default `v<framework version>`) into a temporary directory and removes it after the action.
+(when set, otherwise the highest semver release tag resolved with `git ls-remote --tags --refs`,
+falling back to `v<installed framework version>` if no tags can be resolved) into a temporary
+directory and removes it after the action.
 In tests you can provide `laravel.PackageSource.Directory("/path")` for offline operations or
 `laravel.PackageSource.None` to fail closed.
 

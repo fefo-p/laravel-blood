@@ -63,8 +63,108 @@ fn git_manifest_version() -> Option<str> needs { std.sys.Fs } {
     .None
 }
 
-/// Clones `LARAVEL_BLOOD_REPO` at `LARAVEL_BLOOD_TAG` (default `v<framework version>`) into a
-/// temporary directory, or uses `LARAVEL_BLOOD_SOURCE` directly when set.
+priv fn version_parts(tag: str) -> Option<Vec<u64>> {
+    let trimmed: str = tag.trim().clone()
+    let candidate: str = if trimmed.starts_with("v") {
+        trimmed[1..].clone()
+    } else {
+        trimmed.clone()
+    }
+    let parts: Vec<str> = candidate.split(".")
+    if parts.len() != 3 {
+        return .None
+    }
+    let nums: Vec<u64> = []
+    for part in parts {
+        let piece: str = part.trim().clone()
+        if piece.len() == 0 {
+            return .None
+        }
+        let parsed: Option<u64> = try {
+            .Some(std.num.parse_u64(piece)?)
+        } catch {
+            std.Malformed { .. } => .None,
+            std.Overflow { .. } => .None,
+        }
+        let .Some(number) = parsed else { return .None }
+        nums.push(number)
+    }
+    .Some(nums)
+}
+
+priv fn version_higher(a: Vec<u64>, b: Vec<u64>) -> bool {
+    let index: u64 = 0
+    while index < 3 {
+        if a[index] > b[index] {
+            return true
+        }
+        if a[index] < b[index] {
+            return false
+        }
+        index += 1
+    }
+    false
+}
+
+/// Picks the highest `vX.Y.Z` release tag from `git ls-remote --tags --refs` output.
+pub fn latest_release_tag(output: str) -> Option<str> {
+    let best: str = ""
+    let best_parts: Vec<u64> = []
+    let found: bool = false
+    for line in output.lines() {
+        let trimmed: str = line.trim().clone()
+        let marker: str = "refs/tags/"
+        let at: u64 = trimmed.find(marker) ?? continue
+        let tag: str = trimmed[at + marker.len()..].trim().clone()
+        if !tag.starts_with("v") || tag.ends_with("^{}") {
+            continue
+        }
+        let .Some(parts) = version_parts(tag.clone()) else { continue }
+        if !found || version_higher(parts.clone(), best_parts.clone()) {
+            best = tag.clone()
+            best_parts = parts
+            found = true
+        }
+    }
+    if !found {
+        return .None
+    }
+    .Some(best)
+}
+
+/// Resolves the tag to clone: `LARAVEL_BLOOD_TAG` when set, otherwise the latest semver release
+/// tag from `git ls-remote --tags --refs`, falling back to `v<installed version>`.
+priv fn resolve_clone_tag(repo: str, version: str) -> str needs { std.sys.Env, std.sys.Process } {
+    let fallback: str = "v$version"
+    if std.sys.Env.var("LARAVEL_BLOOD_TAG") is .Some(raw) {
+        let trimmed: str = raw.trim().clone()
+        if trimmed.len() > 0 {
+            return trimmed
+        }
+    }
+    let cmd: std.sys.Command = std.sys.command("git")
+    std.sys.arg(mut cmd, "ls-remote")
+    std.sys.arg(mut cmd, "--tags")
+    std.sys.arg(mut cmd, "--refs")
+    std.sys.arg(mut cmd, repo)
+    let output: Result<std.sys.Output, std.sys.IoError> = try {
+        .Ok(std.sys.Process.run_status(cmd)?)
+    } catch { err => .Err(err) }
+    match output {
+        .Ok(result) => {
+            let ok: bool = result.status is .Code { code: 0 }
+            if !ok {
+                return fallback
+            }
+            latest_release_tag(result.stdout.clone()) ?? fallback
+        },
+        .Err(_) => fallback,
+    }
+}
+
+/// Clones `LARAVEL_BLOOD_REPO` at `LARAVEL_BLOOD_TAG` (default: latest release tag from
+/// `git ls-remote`, falling back to `v<installed framework version>`) into a temporary directory,
+/// or uses `LARAVEL_BLOOD_SOURCE` directly when set.
 pub layer PackageSource.Git: PackageSource needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
     fn acquire() -> AcquiredSource fails { PackageSourceError } {
         if std.sys.Env.var("LARAVEL_BLOOD_SOURCE") is .Some(raw) {
@@ -75,7 +175,7 @@ pub layer PackageSource.Git: PackageSource needs { std.sys.Env, std.sys.Process,
         }
         let repo: str = std.sys.Env.var("LARAVEL_BLOOD_REPO") ?? "https://github.com/fefo-p/laravel-blood.git"
         let version: str = git_manifest_version() ?? "0.0.0"
-        let tag: str = std.sys.Env.var("LARAVEL_BLOOD_TAG") ?? "v$version"
+        let tag: str = resolve_clone_tag(repo.clone(), version)
         let pid: str = std.text.show(std.sys.Process.pid())
         let temp: str = ".laravel-blood-source-$pid"
         let exists: bool = try {

@@ -205,7 +205,9 @@ registra un warning mientras siga la contraseña de desarrollo.
 
 El proveedor de fuente del centro admin es `laravel.PackageSource.Git`: usa
 `LARAVEL_BLOOD_SOURCE` si está definido; si no, clona `LARAVEL_BLOOD_REPO` en `LARAVEL_BLOOD_TAG`
-(por defecto `v<versión del framework>`) en un directorio temporal y lo elimina al terminar. En
+(cuando está definido; si no, el tag de release semver más alto resuelto con
+`git ls-remote --tags --refs`, con respaldo en `v<versión instalada del framework>` si no se
+resuelve ningún tag) en un directorio temporal y lo elimina al terminar. En
 pruebas puedes proveer `laravel.PackageSource.Directory("/ruta")` para operar offline o
 `laravel.PackageSource.None` para fallar cerrado.
 
