@@ -31,6 +31,17 @@ test "OAuth PKCE matches RFC 7636 and builds authorization URLs" {
     assert parsed.code == "abc" && parsed.state == "s1" && parsed.error == ""
 }
 
+test "OAuth.parse_userinfo decodes UTF-8 and escaped JSON strings" {
+    let literal: OAuthUser = OAuth.parse_userinfo("{\"sub\":\"u1\",\"name\":\"José 😀\",\"email_verified\": true}")
+    assert literal.name == "José 😀" && literal.email_verified
+    let escaped: OAuthUser = OAuth.parse_userinfo("{\n  \"sub\": \"u2\",\n  \"name\": \"Jos\\u00e9\",\n  \"email_verified\": false\n}")
+    assert escaped.subject == "u2" && escaped.name == "José" && !escaped.email_verified
+    let quoted: OAuthUser = OAuth.parse_userinfo("{\"name\":\"A \\\"quoted\\\" \\\\ name\",\"email_verified\":true}")
+    assert quoted.name == "A \"quoted\" \\ name" && quoted.email_verified
+    let malformed: OAuthUser = OAuth.parse_userinfo("not json")
+    assert malformed.subject == "" && malformed.name == "" && !malformed.email_verified
+}
+
 test "OAuth token exchange, refresh, userinfo, and OIDC helpers use HttpTransport" {
     provide { HttpTransport.Fake } {
         let provider: OAuthProvider = OAuthProvider.google("cid", "csecret", "https://app.test/cb")

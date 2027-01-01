@@ -278,51 +278,27 @@ pub fn OAuth.parse_userinfo(body: str) -> OAuthUser {
     let username: str = json_text_field(body, "login") ?? json_text_field(body, "preferred_username") ?? ""
     let email: str = json_text_field(body, "email") ?? ""
     let avatar_url: str = json_text_field(body, "picture") ?? json_text_field(body, "avatar_url") ?? ""
-    let verified: bool = body.contains("\"email_verified\":true") || body.contains("\"email_verified\": true")
+    let verified: bool = json_bool_field(body, "email_verified") ?? false
     OAuthUser { subject, email, name, username, avatar_url, email_verified: verified }
 }
 
-/// Best-effort top-level string/number field extraction used for provider-specific userinfo JSON.
+/// Best-effort top-level string field extraction using the JSON decoder (preserves UTF-8 and
+/// decodes escapes correctly).
 priv fn json_text_field(body: str, key: str) -> Option<str> {
-    let needle: str = "\"$key\""
-    let start: u64 = body.find(needle) ?? body.len()
-    if start >= body.len() { return .None }
-    let after: u64 = start + needle.len()
-    let colon: u64 = try { body[after..].find(":")? } catch { std.NotFound { .. } => return .None }
-    let pos: u64 = after + colon + 1
-    while pos < body.len() && is_ws(body.byte(pos)) { pos += 1 }
-    if pos >= body.len() { return .None }
-    let b: u8 = body.byte(pos)
-    if b == '"' {
-        pos += 1
-        let out: str = ""
-        while pos < body.len() {
-            let ch: u8 = body.byte(pos)
-            if ch == '\\' && pos + 1 < body.len() {
-                pos += 1
-                let esc: u8 = body.byte(pos)
-                if esc == 'n' { out.push("\n") } else if esc == 'r' { out.push("\r") } else if esc == 't' { out.push("\t") } else if esc == '"' || esc == '\\' || esc == '/' { out.push(std.text.from_utf8([esc]) ?? "") }
-                pos += 1
-                continue
-            }
-            if ch == '"' { return .Some(out) }
-            out.push(std.text.from_utf8([ch]) ?? "")
-            pos += 1
-        }
-        return .Some(out)
-    }
-    let out: str = ""
-    while pos < body.len() {
-        let ch: u8 = body.byte(pos)
-        if ch == ',' || ch == '}' || is_ws(ch) { break }
-        out.push(std.text.from_utf8([ch]) ?? "")
-        pos += 1
-    }
-    if out.len() > 0 { .Some(out) } else { .None }
+    let parsed: Option<str> = try {
+        let value: std.json.Cursor = std.json.Cursor.new(std.bytes.of_str(body.clone())).field(key)?
+        if value.kind()? is .Str { .Some(value.as_str()?) } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+    parsed
 }
 
-priv fn is_ws(b: u8) -> bool {
-    b == ' ' || b == '\n' || b == '\r' || b == '\t'
+/// Best-effort top-level boolean field extraction using the JSON decoder.
+priv fn json_bool_field(body: str, key: str) -> Option<bool> {
+    let parsed: Option<bool> = try {
+        let value: std.json.Cursor = std.json.Cursor.new(std.bytes.of_str(body.clone())).field(key)?
+        if value.kind()? is .Bool { .Some(value.as_bool()?) } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+    parsed
 }
 
 /// OpenID Connect discovery document subset.
