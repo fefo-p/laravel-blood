@@ -1,6 +1,6 @@
 Package {
     name: "laravel_frontend"
-    version: "0.46.0"
+    version: "0.46.1"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: [.Env]
     deps: [
