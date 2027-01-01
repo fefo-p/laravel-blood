@@ -354,6 +354,21 @@ test "SQL repository uses MySQL-compatible statements without RETURNING on a MyS
         }
         sql.RecorderCtrl.clear_calls()
 
+        // UPDATE reporting 0 affected rows for an unchanged existing row still returns the row.
+        sql.RecorderCtrl.push_exec(0)
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: columns.clone(), items: [sql.Record { vals: [sql.int(77), sql.text("MySQL edited"), sql.text("New body"), sql.bool(false), sql.int(4), sql.text("note")] }] })
+        let unchanged: Option<DbPost> = SqlRepository.update(repo, edited.clone())?
+        assert unchanged is .Some(_)
+        assert (unchanged ?? edited).title == "MySQL edited"
+        sql.RecorderCtrl.clear_calls()
+
+        // UPDATE reporting 0 affected rows for a missing row returns None.
+        sql.RecorderCtrl.push_exec(0)
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: columns.clone(), items: [] })
+        let missing: Option<DbPost> = SqlRepository.update(repo, edited)?
+        assert missing is .None
+        sql.RecorderCtrl.clear_calls()
+
         // Explicit-id insert and find use backticks and no RETURNING.
         sql.RecorderCtrl.push_exec(1)
         sql.RecorderCtrl.push_rows(sql.Rows { columns: columns.clone(), items: [sql.Record { vals: [sql.int(40), sql.text("Explicit MySQL"), sql.text("Body"), sql.bool(false), sql.int(0), sql.null()] }] })

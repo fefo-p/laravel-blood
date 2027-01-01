@@ -158,8 +158,7 @@ pub fn SqlRepository.update<T: sql.Row + std.Storable + std.Clone>(
     let dialect: sql.Dialect = sql.Db.dialect()
     if dialect is .Mysql {
         let statement: str = update_sql(repo, dialect, false)
-        let changed: i64 = sql.exec(statement, params.view_of())?
-        if changed == 0 { return .None }
+        let _: i64 = sql.exec(statement, params.view_of())?
         let found: Option<T> = SqlRepository.find(repo, id)?
         return found
     }
