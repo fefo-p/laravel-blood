@@ -21,6 +21,10 @@ priv fn lvl2_big(_req: Request, _state: ()) -> Response {
     Response.text(200, body)
 }
 
+priv fn lvl2_big_vary(req: Request, state: ()) -> Response {
+    lvl2_big(req, state).with_header("Vary", "Accept-Language")
+}
+
 test "problem details and SSE responses produce proper media types" {
     let res: Response = Response.problem(422, "Unprocessable Content", "email is invalid")
     assert res.status == 422
@@ -57,6 +61,9 @@ test "etag conditional GET and compression middleware transform responses" {
     assert accepts_gzip("br;q=1.0, gzip;q=0.8")
     assert !accepts_gzip("br")
     assert !accepts_gzip("gzip;q=0")
+    assert !accepts_gzip("gzip;q=0.0")
+    assert !accepts_gzip("gzip;q=0.00")
+    assert accepts_gzip("gzip;q=0.5")
     assert compressible_content_type("text/html; charset=utf-8")
     assert compressible_content_type("application/problem+json")
     assert !compressible_content_type("image/png")
@@ -66,6 +73,7 @@ test "etag conditional GET and compression middleware transform responses" {
         app.middleware(Middleware.Etag)
         app.middleware(Middleware.Compress(CompressConfig { min_bytes: 32 }))
         app.get("/big", lvl2_big)
+        app.get("/big-vary", lvl2_big_vary)
         app.get("/small", lvl2_hello)
         let plain: Response = app.handle(Request.get("/big"), ())
         assert plain.status == 200 && plain.body.len() > 32
@@ -78,6 +86,9 @@ test "etag conditional GET and compression middleware transform responses" {
         let decoded: Vec<u8> = std.compress.gzip.decompress(compressed.body.view_of(), 100_000)?
         let original: Vec<u8> = std.bytes.of_str("compress me 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 ")
         assert decoded == original
+        let varied: Response = app.handle(Request.get("/big-vary").with_header("Accept-Encoding", "gzip"), ())
+        assert varied.header("Content-Encoding") == .Some("gzip")
+        assert varied.header("Vary") == .Some("Accept-Language, Accept-Encoding")
         let small: Response = app.handle(Request.get("/small").with_header("Accept-Encoding", "gzip"), ())
         assert small.header("Content-Encoding") is .None
         assert small.text_body() == .Some("hello")

@@ -105,18 +105,57 @@ pub fn compressible_content_type(content_type: str) -> bool {
         || lower.starts_with("image/svg+xml")
 }
 
-/// Whether `accept_encoding` allows gzip.
+/// Whether `accept_encoding` allows gzip (honoring numeric q-values; q=0 or lower rejects).
 pub fn accepts_gzip(accept_encoding: str) -> bool {
     for part in accept_encoding.split(",") {
         let piece: str = part.trim().clone()
         let semi: u64 = piece.find(";") ?? piece.len()
         let name: str = piece[..semi].trim().clone()
         if name.eq_ignore_ascii_case("gzip") || name.eq_ignore_ascii_case("x-gzip") {
-            if piece.contains("q=0") && !piece.contains("q=0.") { continue }
+            let quality: f64 = 1.0
+            if semi < piece.len() {
+                let params: str = piece[semi + 1..].clone()
+                for param in params.split(";") {
+                    let p: str = param.trim().clone()
+                    let lower: str = std.text.ascii_lower_str(p)
+                    if lower.starts_with("q=") {
+                        let raw: str = p[2..].trim().clone()
+                        quality = std.num.parse_f64(raw) catch {
+                            std.Malformed { .. } => 1.0,
+                        }
+                    }
+                }
+            }
+            if quality <= 0.0 { continue }
             return true
         }
     }
     false
+}
+
+/// Adds `token` to the response's `Vary` header, merging existing comma-separated values and
+/// skipping duplicates case-insensitively.
+pub fn Response.with_vary(move r: Response, token: str) -> Response {
+    let wanted: str = token.trim().clone()
+    if wanted.len() == 0 { return r }
+    let existing: Vec<str> = r.header_values("Vary")
+    if existing.len() == 0 { return r.with_header("Vary", wanted) }
+    let combined: str = ""
+    let seen: bool = false
+    for value in existing {
+        for part in value.split(",") {
+            let item: str = part.trim().clone()
+            if item.len() == 0 { continue }
+            if item.eq_ignore_ascii_case(wanted) { seen = true }
+            if combined.len() > 0 { combined.push(", ") }
+            combined.push(item)
+        }
+    }
+    if seen { return r }
+    if combined.len() == 0 { return r.with_header("Vary", wanted) }
+    combined.push(", ")
+    combined.push(wanted)
+    r.with_header("Vary", combined)
 }
 
 /// Compresses `res` with gzip when the request accepts gzip, status is 200, no `Content-Encoding`
@@ -137,7 +176,7 @@ pub fn compress_response(req: Request, move res: Response, cfg: CompressConfig) 
     }
     let out: Response = Response { status: res.status, headers, body: compressed }
     out.with_header("Content-Encoding", "gzip")
-        .with_header("Vary", "Accept-Encoding")
+        .with_vary("Accept-Encoding")
 }
 
 /// Deterministic request id for `req`: the trimmed incoming `X-Request-Id` when present, otherwise

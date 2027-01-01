@@ -241,10 +241,12 @@ test "route group CORS decorates automatic preflight and 405 responses" {
     )
     assert denied.status == 204
     assert denied.header("Access-Control-Allow-Origin") is .None
+    assert denied.header("Vary") == .Some("Origin")
     assert denied.header("Permissions-Policy") is .Some(_)
     let simple: Response = app.handle(Request.get("/items").with_header("Origin", "https://app.test"), ())
     assert simple.status == 200
     assert simple.header("Access-Control-Allow-Origin") == .Some("https://app.test")
+    assert simple.header("Vary") == .Some("Origin")
     let wrong: Response = app.handle(Request.post("/items").with_header("Origin", "https://app.test"), ())
     assert wrong.status == 405
     assert wrong.header("Access-Control-Allow-Origin") == .Some("https://app.test")

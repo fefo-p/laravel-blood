@@ -203,17 +203,25 @@ pub fn cors_preflight(req: Request, cfg: CorsConfig) -> Option<Response> {
 }
 
 /// Adds CORS response headers for `req`'s `Origin` when `cfg` allows it; otherwise returns `res`
-/// unchanged.
+/// with `Vary: Origin` when an exact-origin allowlist is configured.
 pub fn apply_cors(req: Request, move res: Response, cfg: CorsConfig) -> Response {
     let .Some(origin) = req.header("Origin") else { return res }
-    let .Some(allowed) = allowed_origin(origin, cfg) else { return res }
-    let out: Response = res.with_header("Access-Control-Allow-Origin", allowed)
-    let out: Response = if allowed != "*" { vary_origin(move out) } else { out }
+    let base: Response = if cors_varies_by_origin(cfg) { res.with_vary("Origin") } else { res }
+    let .Some(allowed) = allowed_origin(origin, cfg) else { return base }
+    let out: Response = base.with_header("Access-Control-Allow-Origin", allowed)
+    let out: Response = if allowed != "*" { out.with_vary("Origin") } else { out }
     if cfg.allow_credentials && allowed != "*" {
         out.with_header("Access-Control-Allow-Credentials", "true")
     } else {
         out
     }
+}
+
+priv fn cors_varies_by_origin(cfg: CorsConfig) -> bool {
+    for candidate in cfg.allow_origins {
+        if candidate != "*" { return true }
+    }
+    false
 }
 
 priv fn allowed_origin(origin: str, cfg: CorsConfig) -> Option<str> {
@@ -228,20 +236,6 @@ priv fn allowed_origin(origin: str, cfg: CorsConfig) -> Option<str> {
         }
     }
     exact
-}
-
-priv fn vary_origin(move res: Response) -> Response {
-    match res.header("Vary") {
-        .Some(existing) => {
-            if existing.lower().contains("origin") {
-                res
-            } else {
-                let merged: str = "$existing, Origin"
-                res.with_header("Vary", merged)
-            }
-        },
-        .None => res.with_header("Vary", "Origin"),
-    }
 }
 
 /// Adds baseline hardening headers to `res` without overwriting values the handler already set.
