@@ -50,7 +50,20 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
 }
 ```
 
-`layout_template()` contiene el envoltorio HTML y los parciales `{{> header }}` / `{{> footer }}`; `base_partials()` en `resources/views/partials.blood` proporciona esos parciales. El pie de página muestra el nombre de la app y `APP_VERSION` (`{{ app_name }} v{{ app_version }} · {{ app_env }} · Built with Laravel Bloodline (v{{ framework_version }})`, por ejemplo `My App v1.0.0 · local · Built with Laravel Bloodline (v0.45.0)`), donde la versión del framework proviene de `vendor/laravel_bloodline/package.blood`. La plantilla de página sin procesar conserva las etiquetas `{{ ... }}` para el motor de vistas; `{{ page_title }}` dentro de la sección `title` se renderiza a partir de `data` y se convierte en `{{ section.title }}` en el `<title>` del layout (evitando la propia interpolación `$variable` de Blood, que de lo contrario convertiría un `$title` literal en texto de la pestaña del navegador).
+`layout_template()` contiene el envoltorio HTML y los parciales `{{> header }}` / `{{> footer }}`; `base_partials()` en `resources/views/partials.blood` proporciona esos parciales. El pie de página muestra el nombre de la app y `APP_VERSION` (`{{ app_name }} v{{ app_version }} · {{ app_env }} · Built with Laravel Bloodline (v{{ framework_version }})`, por ejemplo `My App v1.0.0 · local · Built with Laravel Bloodline (v0.46.0)`), donde la versión del framework proviene de `vendor/laravel_bloodline/package.blood`.
+
+### Estados de carga en botones de envío
+
+Todos los envíos de `<form>` muestran automáticamente un estado de carga: el botón de envío pulsado recibe la clase `.lb-loading` (spinner CSS, apariencia atenuada, `pointer-events: none`, `aria-busy="true"`, `aria-disabled="true"`), y se bloquea un segundo envío del mismo formulario mientras el primero sigue en curso. El comportamiento está definido por el script inline `LAYOUT_SCRIPT_SUBMIT_LOADING` en `layout.blood` (con hash para el CSP mediante `layout_script_bodies()`) y los estilos `.lb-loading` en `resources/css/app.css` / `compiled.blood`, y se restablece al volver mediante la caché de avance/retroceso del navegador.
+
+Para desactivarlo en un formulario o en un botón concreto, agrega `data-loading="false"`:
+
+```html
+<form method="post" action="/profile/password" data-loading="false">
+  ...
+  <button type="submit" data-loading="false">Save changes</button>
+</form>
+``` La plantilla de página sin procesar conserva las etiquetas `{{ ... }}` para el motor de vistas; `{{ page_title }}` dentro de la sección `title` se renderiza a partir de `data` y se convierte en `{{ section.title }}` en el `<title>` del layout (evitando la propia interpolación `$variable` de Blood, que de lo contrario convertiría un `$title` literal en texto de la pestaña del navegador).
 
 ## Paso a paso: añadir una vista Acerca de
 

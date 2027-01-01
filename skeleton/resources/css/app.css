@@ -137,3 +137,32 @@
     @apply border-b-0;
   }
 }
+
+/* Submit button loading state (see layout.blood LAYOUT_SCRIPT_SUBMIT_LOADING). */
+.lb-loading {
+  pointer-events: none;
+  opacity: 0.7;
+  cursor: wait;
+}
+.lb-loading::before {
+  content: "";
+  display: inline-block;
+  width: 0.9em;
+  height: 0.9em;
+  margin-right: 0.5em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 9999px;
+  vertical-align: -0.1em;
+  animation: lb-spin 0.7s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lb-loading::before {
+    animation: none;
+  }
+}
+@keyframes lb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

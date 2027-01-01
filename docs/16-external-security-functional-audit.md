@@ -213,7 +213,7 @@ curl -sS -D - -o /dev/null -X OPTIONS --max-time 5 "$BASE/api/health" | grep -iE
 curl -sSI --max-time 5 "$BASE/" | grep -iE '^(HTTP|content-security-policy|strict-transport-security|x-content-type-options|x-frame-options|referrer-policy|permissions-policy|cache-control|set-cookie)'
 ```
 
-**Expected on HTML:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` with camera/microphone/geolocation/payment disabled, `Cache-Control: no-store`, CSP with `default-src 'self'`, `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'`, and `sha256-...` hashes of the two inline scripts, `Strict-Transport-Security: max-age=31536000; includeSubDomains`.
+**Expected on HTML:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` with camera/microphone/geolocation/payment disabled, `Cache-Control: no-store`, CSP with `default-src 'self'`, `object-src 'none'`, `base-uri 'self'`, `frame-ancestors 'none'`, and `sha256-...` hashes of the three inline scripts, `Strict-Transport-Security: max-age=31536000; includeSubDomains`.
 
 Verify that the CSP hashes match the actual inline script content:
 

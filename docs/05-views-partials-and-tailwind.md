@@ -50,7 +50,20 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
 }
 ```
 
-`layout_template()` contains the HTML shell and `{{> header }}` / `{{> footer }}` partials; `base_partials()` in `resources/views/partials.blood` supplies those partials. The footer shows the app name and `APP_VERSION` (`{{ app_name }} v{{ app_version }} · {{ app_env }} · Built with Laravel Bloodline (v{{ framework_version }})`, for example `My App v1.0.0 · local · Built with Laravel Bloodline (v0.45.0)`), where the framework version comes from `vendor/laravel_bloodline/package.blood`. The raw page template keeps `{{ ... }}` tags for the View engine; `{{ page_title }}` inside the `title` section is rendered from `data` and becomes `{{ section.title }}` in the layout `<title>` (avoiding Blood's own `$variable` interpolation, which would otherwise turn a literal `$title` into browser tab text).
+`layout_template()` contains the HTML shell and `{{> header }}` / `{{> footer }}` partials; `base_partials()` in `resources/views/partials.blood` supplies those partials. The footer shows the app name and `APP_VERSION` (`{{ app_name }} v{{ app_version }} · {{ app_env }} · Built with Laravel Bloodline (v{{ framework_version }})`, for example `My App v1.0.0 · local · Built with Laravel Bloodline (v0.46.0)`), where the framework version comes from `vendor/laravel_bloodline/package.blood`. The raw page template keeps `{{ ... }}` tags for the View engine; `{{ page_title }}` inside the `title` section is rendered from `data` and becomes `{{ section.title }}` in the layout `<title>` (avoiding Blood's own `$variable` interpolation, which would otherwise turn a literal `$title` into browser tab text).
+
+### Submit button loading states
+
+All `<form>` submissions automatically show a loading state: the clicked submit button gets the `.lb-loading` class (a CSS spinner, dimmed appearance, `pointer-events: none`, `aria-busy="true"`, `aria-disabled="true"`), and a second submission from the same form is blocked while the first is still running. The behavior is defined by the `LAYOUT_SCRIPT_SUBMIT_LOADING` inline script in `layout.blood` (hashed for the CSP via `layout_script_bodies()`) and the `.lb-loading` styles in `resources/css/app.css` / `compiled.blood`, and resets when returning via the browser back/forward cache.
+
+To opt out for a form or a specific button, add `data-loading="false"`:
+
+```html
+<form method="post" action="/profile/password" data-loading="false">
+  ...
+  <button type="submit" data-loading="false">Save changes</button>
+</form>
+```
 
 ## Step-by-step: add an About view
 

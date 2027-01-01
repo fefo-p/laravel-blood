@@ -247,6 +247,10 @@ test "home, health, API health, and compiled CSS respond" {
         assert !home.see("action=\"/logout\"")
         assert home.see("<title>Home · Laravel Bloodline App</title>")
         assert !home.see(r#"$title"#)
+        assert laravel.layout_script_bodies().len() == 3
+        assert home.see("data-loading")
+        assert home.see("aria-busy")
+        assert home.see("lb-loading")
 
         let css: laravel.TestResponse = client.get(application, "/assets/app.css")
         assert css.status_is(200)
@@ -256,6 +260,8 @@ test "home, health, API health, and compiled CSS respond" {
         assert (css.text() ?? "").contains(".tok-keyword")
         assert (css.text() ?? "").contains(".language-nginx")
         assert (css.text() ?? "").contains(".language-apache")
+        assert (css.text() ?? "").contains(".lb-loading")
+        assert (css.text() ?? "").contains("@keyframes lb-spin")
 
         let health: laravel.TestResponse = client.get(application, "/health")
         assert health.status_is(200)

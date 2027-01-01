@@ -38,7 +38,7 @@ Mail defaults to `MAIL_MAILER=log` in `local`/`testing` (password reset and veri
 
 ## Documentation
 
-The landing page and header expose a **Sign in** action linking to `/login`; **Register** / **Create an account** links appear only when `ALLOW_REGISTRATION=true` (off by default). Signed-in users see **Profile** (`/profile`, where they can change their password and, unless they are an admin, delete their account) and **Sign out** instead. Admins also see a **Packages** link to `/admin/packages`. Auth pages include light and dark theme styles.
+The landing page and header expose a **Sign in** action linking to `/login`; **Register** / **Create an account** links appear only when `ALLOW_REGISTRATION=true` (off by default). Signed-in users see **Profile** (`/profile`, where they can change their password and, unless they are an admin, delete their account) and **Sign out** instead. Admins also see a **Packages** link to `/admin/packages`. Auth pages include light and dark theme styles. All form submissions automatically show a spinner/loading state on the clicked submit button, disable pointer events, and block duplicate submits; opt out per form or button with `data-loading="false"`.
 
 Install `laravel_docs` to add the guide viewer: in `local`/`testing`, `/docs` redirects to `/docs/README.md` and chapters render to styled HTML at `/docs/{file}` via `laravel_markdown`, with Spanish translations at `/docs/es/{file}`, syntax-highlighted code blocks, and interactive demo pages at `/docs/demo/{mail,event,queued-mail,notification}` (Spanish under `/docs/es/demo/*`). Outside `local`/`testing`, the docs routes are not registered and `/docs/*` returns `404`.
 

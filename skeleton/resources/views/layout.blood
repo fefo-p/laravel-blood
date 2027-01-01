@@ -22,9 +22,62 @@ pub const LAYOUT_SCRIPT_THEME_TOGGLE: str = r#"
     })();
   "#
 
+/// Exact inline submit-loading script body (including surrounding whitespace) for CSP hashing.
+/// Adds a spinner/loading state to the clicked submit button and blocks duplicate submits.
+pub const LAYOUT_SCRIPT_SUBMIT_LOADING: str = r#"
+    (function () {
+      function loadingAllowed(element) {
+        return !element || element.getAttribute('data-loading') !== 'false';
+      }
+      function startLoading(button) {
+        if (!button || !loadingAllowed(button)) return;
+        if (button.dataset.loading === '1') return;
+        button.dataset.loading = '1';
+        button.setAttribute('aria-busy', 'true');
+        button.setAttribute('aria-disabled', 'true');
+        button.classList.add('lb-loading');
+      }
+      function resetLoading() {
+        var elements = document.querySelectorAll('[data-loading="1"]');
+        for (var i = 0; i < elements.length; i++) {
+          var element = elements[i];
+          element.removeAttribute('data-loading');
+          element.removeAttribute('aria-busy');
+          element.removeAttribute('aria-disabled');
+          element.classList.remove('lb-loading');
+        }
+        var forms = document.querySelectorAll('form[data-submitting="1"]');
+        for (var j = 0; j < forms.length; j++) {
+          forms[j].dataset.submitting = '';
+        }
+      }
+      document.addEventListener('submit', function (event) {
+        var form = event.target;
+        if (!form || form.tagName !== 'FORM') return;
+        if (form.getAttribute('data-loading') === 'false') return;
+        var button = event.submitter || form.querySelector('button[type="submit"], button:not([type])');
+        if (button && !loadingAllowed(button)) return;
+        if (form.dataset.submitting === '1') {
+          event.preventDefault();
+          return;
+        }
+        form.dataset.submitting = '1';
+        if (button) {
+          startLoading(button);
+        } else {
+          var buttons = form.querySelectorAll('button[type="submit"]');
+          for (var i = 0; i < buttons.length; i++) startLoading(buttons[i]);
+        }
+      });
+      window.addEventListener('pageshow', function (event) {
+        if (event.persisted) resetLoading();
+      });
+    })();
+  "#
+
 /// Inline script bodies rendered by [[layout_template]], for building `script-src` hashes/nonces.
 pub fn layout_script_bodies() -> Vec<str> {
-    [LAYOUT_SCRIPT_THEME_INIT.clone(), LAYOUT_SCRIPT_THEME_TOGGLE.clone()]
+    [LAYOUT_SCRIPT_THEME_INIT.clone(), LAYOUT_SCRIPT_THEME_TOGGLE.clone(), LAYOUT_SCRIPT_SUBMIT_LOADING.clone()]
 }
 
 pub fn layout_template() -> str {
@@ -45,10 +98,12 @@ pub fn layout_template() -> str {
   </main>
   {{> footer }}
   <script>__LAYOUT_SCRIPT_THEME_TOGGLE__</script>
+  <script>__LAYOUT_SCRIPT_SUBMIT_LOADING__</script>
 </body>
 </html>"#
     template.replace("__LAYOUT_SCRIPT_THEME_INIT__", LAYOUT_SCRIPT_THEME_INIT)
         .replace("__LAYOUT_SCRIPT_THEME_TOGGLE__", LAYOUT_SCRIPT_THEME_TOGGLE)
+        .replace("__LAYOUT_SCRIPT_SUBMIT_LOADING__", LAYOUT_SCRIPT_SUBMIT_LOADING)
 }
 
 pub struct ShellPage {
@@ -74,7 +129,7 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
     data.set("is_admin", is_admin)
     let allow_registration: str = if settings.allow_registration { "1" } else { "" }
     data.set("allow_registration", allow_registration)
-    data.set("css_url", Asset.versioned(Asset.url("/assets", "app.css"), "0.2.0"))
+    data.set("css_url", Asset.versioned(Asset.url("/assets", "app.css"), "0.3.0"))
     let template: str = r#"{{#section title}}{{ page_title }}{{/section}}{{{ content }}}"#
     data.set("page_title", page.title)
     data.set("content", page.content)
