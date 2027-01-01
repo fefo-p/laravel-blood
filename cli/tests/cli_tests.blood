@@ -279,7 +279,7 @@ test "default installation derives APP_NAME and generates APP_KEY from .env.exam
         assert herd_text == "name: my-cool_app\nphp: '8.5'\napp_server:\n  command: blood run\n  env:\n    APP_HOST: 127.0.0.1\n    APP_PORT: \"{{port}}\"\n"
         let env_text: str = std.sys.Fs.read_text(env_path)?
         assert env_text.contains("APP_NAME=\"My Cool App\"")
-        assert env_text.contains("DB_DATABASE=database.db")
+        assert env_text.contains("DB_DATABASE=database/database.db")
         assert env_text.contains("APP_KEY=base64:")
         assert !env_text.contains("laravel-bloodline-dev-key-change-me")
         let key: str = find_app_key(env_text) ?? ""

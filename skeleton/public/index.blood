@@ -3,7 +3,7 @@ namespace laravel
 /// Loads `.env` on every start (real environment variables override listed keys), applies
 /// Laravel-style defaults for missing keys, and serves the application on `APP_HOST:APP_PORT`.
 ///
-/// `DB_CONNECTION` selects `sqlite` (default, file `DB_DATABASE` = `database.db`), `mysql`
+/// `DB_CONNECTION` selects `sqlite` (default, file `DB_DATABASE` = `database/database.db`), `mysql`
 /// (`laravel.Mysql`), or `pgsql` (`sql.pg` pool). Production layers are database-backed:
 /// `Sessions.Database`, `CacheStore.Database`, `Log.File("storage/logs/laravel.log")`,
 /// `Sms.Log`, `Mail.Configured` (SMTP or log based on `MAIL_MAILER`), `app.AppActions`, and

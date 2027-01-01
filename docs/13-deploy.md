@@ -68,7 +68,7 @@ sudo cp -r docs /srv/myapp/docs
 sudo chown -R myapp:myapp /srv/myapp
 ```
 
-You do not need to ship `app/`, `vendor/`, `resources/`, `tests/`, or `blood` sources: they are compiled into the binary. If you use SQLite, create and permission the database directory once (the app creates `database.db` itself with mode `0600`):
+You do not need to ship `app/`, `vendor/`, `resources/`, `tests/`, or `blood` sources: they are compiled into the binary. If you use SQLite, create and permission the database directory once (the app creates the database file itself with mode `0600`):
 
 ```bash
 sudo install -d -m 700 -o myapp -g myapp /var/lib/myapp
@@ -288,7 +288,7 @@ If Apache is behind an external load balancer, use `RequestHeader set X-Forwarde
 - **Docs and debug**: keep `APP_ENV=production` and `APP_DEBUG=false`; `/docs` routes are not registered in production and the landing page hides the docs button.
 - **Security headers**: the framework adds `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, and `Cache-Control: no-store` on HTML. The starter also adds a strict same-origin `Content-Security-Policy` (with hashes for its inline layout scripts) and `Strict-Transport-Security: max-age=31536000; includeSubDomains`; update `SecurityHeadersConfig` (`with_csp`, `with_script_hash`, `with_script_nonce`) when you add inline scripts or external origins. If Nginx/Apache also add HSTS/CSP, avoid duplicate headers by choosing one layer.
 - **Health checks and logs**: point liveness at `/health` (or `/api/health`) and readiness at `/ready` (or `/api/ready`); keep `storage/logs/` on a rotating volume or systemd journal since `Log.File` has no built-in rotation. Logs contain no session secrets, but treat them as operational data.
-- **Backups**: back up the SQLite file (or server database) and `.env`; to reset a local test database, delete `database.db*` after stopping the service.
+- **Backups**: back up the SQLite file (or server database) and `.env`; to reset a local test database, delete `database/database.db*` after stopping the service.
 - **Updates**: build the new binary with `blood build laravel.main -o myapp`, back up the database, stop the service, replace `/srv/myapp/myapp`, and start it again. Pending migrations run automatically on boot through `Migrator.up`; never edit released migration files because checksum drift fails boot with `sql.Error.MigrationMismatch`.
 - **Troubleshooting**: if the service exits immediately, run `journalctl -u myapp -n 50`; a placeholder, short, or trivially weak `APP_KEY` outside `local`/`testing` fails boot by design. If Nginx/Apache answers `502 Bad Gateway`, confirm `curl -fsS http://127.0.0.1:8080/health` works and check SELinux/firewall settings.
 

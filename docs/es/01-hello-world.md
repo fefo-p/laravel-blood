@@ -28,7 +28,7 @@ Banderas opcionales útiles:
 ./laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
 ./laravel-blood --with laravel_docs  # instalar paquetes opcionales al crear la app (repetible/lista con comas)
 ./laravel-blood --update         # desde la raíz de una app: actualiza framework base y paquetes instalados
-./laravel-blood --update 0.41.0  # desde la raíz de una app: actualiza a una versión específica
+./laravel-blood --update 0.42.0  # desde la raíz de una app: actualiza a una versión específica
 ./laravel-blood package:install laravel_docs  # desde la raíz de una app: instalar un paquete luego
 ```
 
@@ -70,7 +70,7 @@ Ambos devuelven JSON como `{"status":"ok"}`.
 
 La página de inicio del esqueleto tiene una acción **Iniciar sesión** (además de un enlace **Iniciar sesión** en la cabecera) que apunta a `/login`. El registro está deshabilitado por defecto; define `ALLOW_REGISTRATION=true` para mostrar los enlaces **Crear una cuenta** / **Registrarse** y habilitar `/register`. Una vez iniciada la sesión, la cabecera y la página de inicio cambian a **Profile** (`/profile`, con cambio de contraseña y eliminación de cuenta para no admins), **Sign out** y (para admins) **Packages**. La app base crea un administrador verificado al arrancar desde `ADMIN_NAME`/`ADMIN_EMAIL`/`ADMIN_PASSWORD` (por defecto `Admin`, `admin@example.test`, `password`); abre `/admin/packages` para instalar/actualizar paquetes o actualizar el framework. Instala el paquete opcional `laravel_docs` para agregar el botón **Read the docs** a `/docs` (redirige a `/docs/README.md`); los capítulos se sirven desde el directorio `docs/` del paquete en `/docs/{file}` y las traducciones en `/docs/es/{file}` como HTML con estilo renderizado por `laravel_markdown`, con bloques de código resaltados y demos interactivas en `/docs/demo/{kind}`. Sin `laravel_docs`, `/docs` devuelve `404` y la página de inicio oculta el enlace. Consulta el [Capítulo 18](18-paquetes-y-admin.md).
 
-`blood run` carga `.env` en cada inicio (si el archivo existe; de lo contrario se aplican los valores predeterminados), se niega a arrancar cuando `APP_KEY` falta, sigue siendo el marcador, tiene menos de 32 bytes o es trivialmente débil fuera de `local`/`testing` (genéralo con `laravel-blood -k .` u `openssl rand -base64 32`), selecciona la base de datos desde `DB_CONNECTION` (`sqlite` por defecto, archivo `database.db`), restringe los archivos de base de datos SQLite y sus archivos auxiliares a `0600`, ejecuta las migraciones pendientes, configura las sesiones y se enlaza a `APP_HOST:APP_PORT`. Detenlo con `Ctrl-C`.
+`blood run` carga `.env` en cada inicio (si el archivo existe; de lo contrario se aplican los valores predeterminados), se niega a arrancar cuando `APP_KEY` falta, sigue siendo el marcador, tiene menos de 32 bytes o es trivialmente débil fuera de `local`/`testing` (genéralo con `laravel-blood -k .` u `openssl rand -base64 32`), selecciona la base de datos desde `DB_CONNECTION` (`sqlite` por defecto, archivo `database/database.db`), restringe los archivos de base de datos SQLite y sus archivos auxiliares a `0600`, ejecuta las migraciones pendientes, configura las sesiones y se enlaza a `APP_HOST:APP_PORT`. Detenlo con `Ctrl-C`.
 
 ## Paso 4 — Cambiar la página de inicio
 
@@ -182,6 +182,6 @@ Nunca hagas commit de `.env`; está ignorado por `.gitignore`.
 - **`untyped_literal`** — anota la vinculación (`let n: u64 = 1`) o agrega un sufijo al literal (`1u64`).
 - **`moved_read_param`** — los parámetros son préstamos de solo lectura; agrega `mut`/`move` en la firma de la función y en el sitio de llamada, o usa `.clone()` cuando realmente se necesite un valor propio (consulta el [Capítulo 2](02-language-basics.md#propiedad-en-una-p-gina)).
 - **Proveedor faltante** — las pruebas y los helpers deben proporcionar cada capa de servicio que usan; los errores nombran el servicio faltante.
-- **Errores de base de datos** — restablece la base de datos inicial con `rm -f database.db*`.
+- **Errores de base de datos** — restablece la base de datos inicial con `rm -f database/database.db*`.
 
 Siguiente: [Capítulo 2 — Conceptos básicos del lenguaje Blood](02-language-basics.md).

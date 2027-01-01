@@ -111,7 +111,8 @@ test "home, health, API health, and compiled CSS respond" {
         app.Http(AppSettings.default()),
     } {
         assert db_connection(Config.from_pairs([])) == "sqlite"
-        assert db_database(Config.from_pairs([]), "sqlite") == "database.db"
+        assert db_database(Config.from_pairs([]), "sqlite") == "database/database.db"
+        assert db_database(Config.from_pairs([("DB_DATABASE", "./custom.db")]), "sqlite") == "./custom.db"
         assert debug_enabled("local", true) && debug_enabled("testing", true)
         assert !debug_enabled("production", true) && !debug_enabled("staging", true)
         let production: Config = Config.from_pairs([("APP_ENV", "production"), ("APP_DEBUG", "true")])
@@ -462,9 +463,11 @@ test "SQLite hardening restricts the database and sidecar permissions to owner-o
         let dir = std.r#test.TempDir.with_prefix("laravel-bloodline-db")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root: str = std.r#test.TempDir.path(dir)
-        let db_path: str = std.path.join(root, "nested/database.db")
+        let db_path: str = std.path.join(root, "database/database.db")
+        assert db_database(Config.from_pairs([]), "sqlite") == "database/database.db"
         harden_sqlite_database(db_path)?
         assert (std.sys.Fs.stat(db_path)?.mode & 0o777) == 0o600
+        assert std.sys.Fs.exists(std.path.join(root, "database"))?
         let existing: str = std.path.join(root, "existing.db")
         std.sys.write_text(existing, "x")?
         std.sys.write_text("$existing-wal", "wal")?

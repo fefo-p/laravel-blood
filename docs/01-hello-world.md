@@ -11,7 +11,7 @@ laravel-blood my-app
 cd my-app
 ```
 
-The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.41.0`), creates the base application skeleton, copies the framework into `vendor/laravel_bloodline/`, and adds `workspace.blood`, `package.blood`, `package.lock`, and `.env.example`. It refuses to overwrite a non-empty target directory. The `docs/` directory and `/docs` viewer come from the optional `laravel_docs` package (`laravel-blood my-app --with laravel_docs`, or install it later from `/admin/packages`).
+The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.42.0`), creates the base application skeleton, copies the framework into `vendor/laravel_bloodline/`, and adds `workspace.blood`, `package.blood`, `package.lock`, and `.env.example`. It refuses to overwrite a non-empty target directory. The `docs/` directory and `/docs` viewer come from the optional `laravel_docs` package (`laravel-blood my-app --with laravel_docs`, or install it later from `/admin/packages`).
 
 The installer automatically creates `.env` from `.env.example`:
 
@@ -28,7 +28,7 @@ laravel-blood -v               # print installer/framework version (same as --ve
 laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
 laravel-blood --with laravel_docs  # install optional packages at creation (repeatable/comma list)
 laravel-blood --update         # from an app root: update framework base and installed packages
-laravel-blood --update 0.41.0  # from an app root: update to a specific version
+laravel-blood --update 0.42.0  # from an app root: update to a specific version
 laravel-blood package:install laravel_docs  # from an app root: install a package later
 ```
 
@@ -39,7 +39,7 @@ From an existing app's root, `laravel-blood --update [version]` updates the base
 To test a fork or a local checkout, point the installer at another repository/tag or a local source tree:
 
 ```sh
-LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.41.0 laravel-blood /tmp/my-app
+LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.42.0 laravel-blood /tmp/my-app
 LARAVEL_BLOOD_SOURCE=/path/to/laravel-blood laravel-blood /tmp/my-app
 ```
 
@@ -70,7 +70,7 @@ Both return JSON such as `{"status":"ok"}`.
 
 The starter landing page has a **Sign in** action (plus a **Sign in** link in the header) pointing to `/login`. Registration is disabled by default; set `ALLOW_REGISTRATION=true` to show **Create an account** / **Register** links and enable `/register`. Once signed in, the header and landing page switch to **Profile** (`/profile`, with password change and non-admin account deletion), **Sign out**, and (for admins) **Packages**. The base app creates a verified admin user on boot from `ADMIN_NAME`/`ADMIN_EMAIL`/`ADMIN_PASSWORD` (defaults `Admin`, `admin@example.test`, `password`); open `/admin/packages` to install or update packages or update the framework. Install the optional `laravel_docs` package to add the **Read the docs** link to `/docs` (redirects to `/docs/README.md`); the guide chapters are served from the package's `docs/` directory at `/docs/{file}` and Spanish translations at `/docs/es/{file}` as styled HTML rendered by `laravel_markdown`, with syntax-highlighted code blocks and interactive demos at `/docs/demo/{kind}`. Without `laravel_docs`, `/docs` returns `404` and the home page hides the docs link. See [Chapter 18](18-packages-and-admin.md).
 
-`blood run` loads `.env` on every start (if the file exists; otherwise defaults apply), refuses to boot when `APP_KEY` is missing, still the placeholder, shorter than 32 bytes, or trivially weak outside `local`/`testing` (generate one with `laravel-blood -k .` or `openssl rand -base64 32`), selects the database from `DB_CONNECTION` (`sqlite` by default, file `database.db`), restricts SQLite database and sidecar files to `0600`, runs pending migrations, configures sessions, and binds `APP_HOST:APP_PORT`. Stop it with `Ctrl-C`.
+`blood run` loads `.env` on every start (if the file exists; otherwise defaults apply), refuses to boot when `APP_KEY` is missing, still the placeholder, shorter than 32 bytes, or trivially weak outside `local`/`testing` (generate one with `laravel-blood -k .` or `openssl rand -base64 32`), selects the database from `DB_CONNECTION` (`sqlite` by default, file `database/database.db`), restricts SQLite database and sidecar files to `0600`, runs pending migrations, configures sessions, and binds `APP_HOST:APP_PORT`. Stop it with `Ctrl-C`.
 
 ## Step 4 — Change the home page
 
@@ -182,6 +182,6 @@ Never commit `.env`; it is ignored by `.gitignore`.
 - **`untyped_literal`** — annotate the binding (`let n: u64 = 1`) or suffix the literal (`1u64`).
 - **`moved_read_param`** — parameters are read borrows; add `mut`/`move` at the function signature and call site, or use `.clone()` when an owned value is truly needed (see [Chapter 2](02-language-basics.md#ownership-in-one-page)).
 - **Missing provider** — tests and helpers must provide every service layer they use; errors name the missing service.
-- **Database errors** — reset the starter database with `rm -f database.db*`.
+- **Database errors** — reset the starter database with `rm -f database/database.db*`.
 
 Next: [Chapter 2 — Blood language basics](02-language-basics.md).

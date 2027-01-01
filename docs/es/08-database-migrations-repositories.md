@@ -9,7 +9,7 @@ Laravel Bloodline se comunica con SQL a través del servicio `sql.Db` del paquet
 provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } { ... }
 
 // SQLite file: std.sys.Host supplies Fs/Clock/Random.
-provide { std.sys.Host, sql.sqlite.Open("database.db", .{}) } { ... }
+provide { std.sys.Host, sql.sqlite.Open("database/database.db", .{}) } { ... }
 
 // PostgreSQL (URL or explicit config): Host supplies Net/Dns/Random; sql.pg also needs
 // crypto.Crypto and tls.Tls (crypto.Unaudited/tls.Unaudited here; tls.Disabled fails closed).
@@ -28,7 +28,7 @@ provide { std.sys.Host, laravel.Mysql(mysql) } { ... }
 
 El adaptador MySQL incluido (`laravel.Mysql`) habla TCP en texto plano con `mysql_native_password` (y `caching_sha2_password` solo para cuentas con contraseña vacía, que envían una respuesta de autenticación vacía; sin TLS). `MysqlConfig.host` acepta literales IPv4/IPv6, `localhost` o nombres de host resueltos mediante `std.sys.Dns` (por ejemplo un sitio de Laravel Herd como `testing.test`). Mantén el listener de MySQL privado o termina TLS en un proxy de confianza; no lo expongas directamente a redes no confiables.
 
-El `public/index.blood` del starter selecciona la capa según `DB_CONNECTION` (`sqlite`, `mysql`, `pgsql`/`postgres`). `.env.example` documenta todas las claves. `DB_DATABASE` usa `database.db` por defecto para SQLite y `laravel_bloodline` para MySQL/PostgreSQL. Para SQLite, `main` llama a `harden_sqlite_database(db_path)` antes de `sql.sqlite.Open`: si falta el archivo de base de datos se crea previamente con `0600`, la base de datos existente y los archivos `-wal`/`-shm`/`-journal` reciben `chmod` a `0600`, y SQLite deriva del archivo principal el mismo modo restringido para los nuevos archivos auxiliares.
+El `public/index.blood` del starter selecciona la capa según `DB_CONNECTION` (`sqlite`, `mysql`, `pgsql`/`postgres`). `.env.example` documenta todas las claves. `DB_DATABASE` usa `database/database.db` por defecto para SQLite y `laravel_bloodline` para MySQL/PostgreSQL. Para SQLite, `main` llama a `harden_sqlite_database(db_path)` antes de `sql.sqlite.Open`: si falta el archivo de base de datos se crea previamente con `0600`, la base de datos existente y los archivos `-wal`/`-shm`/`-journal` reciben `chmod` a `0600`, y SQLite deriva del archivo principal el mismo modo restringido para los nuevos archivos auxiliares.
 
 Transacciones: envuelve el trabajo en `sql.tx_write(|mut tx: sql.Tx| -> () { provide { sql.InTx(tx.id()) } { ... } })?`. Los fallos revierten y las violaciones de unicidad/claves foráneas se manifiestan como valores `sql.Error` tipados.
 
@@ -192,6 +192,6 @@ let has_title: bool = laravel.Schema.has_column("notes", "title")?
 3. Ejecuta `blood run` (el arranque aplica la migración v1) o `blood test` (el arranque la aplica a la BD en memoria). Comprueba la tabla con `curl` si añades más adelante una ruta `/api/schema`.
 4. Añade `app/Models/Note.blood` (o pon el modelo y las funciones de repositorio en `app/Services/AppService.blood` mientras aprendes) y crea acciones/controladores para listar/crear/eliminar usando `note_repository()`.
 5. Añade pruebas con `provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, ... AppActions }`; inserta/encuentra/elimina a través del repositorio o de los endpoints HTTP.
-6. Restablece los datos locales en cualquier momento con `rm -f database.db*`.
+6. Restablece los datos locales en cualquier momento con `rm -f database/database.db*`.
 
 Siguiente: [Capítulo 9 — Constructor de consultas y relaciones](09-query-builder-relationships.md).

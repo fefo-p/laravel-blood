@@ -27,7 +27,7 @@ En una copia descartable de `testing` se ejecutaron:
 | Rotación de sesión al login | La cookie vieja deja de autenticar (`user:0`); la nueva devuelve `user:7` |
 | Throttle en ruta de laboratorio | 3 respuestas 200 y la 4.ª 429 con `Retry-After: 60`, `X-RateLimit-Limit: 3`, `X-RateLimit-Remaining: 0` |
 | `APP_KEY` débil en producción | Clave vacía, placeholder, corta, repetitiva, base64 inválida o de baja entropía: el binario sale con código 1 y `laravel.ConfigError` |
-| SQLite | `database.db`, `-wal` y `-shm` con permisos `0600` |
+| SQLite | `database/database.db`, `-wal` y `-shm` con permisos `0600` |
 | `/docs` en producción | 404 y sin enlace en la home |
 | CORS | Allowlist vacía no devuelve `Access-Control-Allow-Origin`; con `https://spa.test` devuelve origen exacto, `Vary: Origin` y `Access-Control-Allow-Credentials: true`; orígenes no listados quedan sin cabeceras CORS |
 
@@ -138,7 +138,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 APPSRC=/Users/fefo/Developer/Sites/testing
 LAB=/tmp/testing-audit-$(date +%s)
 cp -R "$APPSRC" "$LAB"
-rm -f "$LAB"/database.db* "$LAB"/.env.swp
+rm -f "$LAB"/database/database.db* "$LAB"/.env.swp
 cd "$LAB"
 
 blood --version
@@ -280,7 +280,7 @@ for u in \
   '/docs/../.env' '/docs/..%2f.env' '/docs/%2e%2e%2f.env' \
   '/docs/README.md%00.txt' '/docs/.env.md' '/docs/README.MD' \
   '/docs/..%252f.env' '/docs/es/../.env' \
-  '/.env' '/../.env' '/database.db' '/storage/logs/laravel.log' \
+  '/.env' '/../.env' '/database/database.db' '/storage/logs/laravel.log' \
   '/docs/missing.md' '/docs/es/missing.md'; do
   code=$(curl -sS --path-as-is -o /tmp/audit_trav.html -w '%{http_code}' --max-time 5 "$BASE$u")
   leak=$(grep -cE 'APP_KEY|DB_PASSWORD|MAIL_PASSWORD|SECRET' /tmp/audit_trav.html || true)
@@ -314,7 +314,7 @@ Perfil con SQLite:
 
 ```sh
 stat -f '%Lp %N' audit.db audit.db-wal audit.db-shm 2>/dev/null || stat -c '%a %n' audit.db audit.db-wal audit.db-shm
-curl -sS --path-as-is -o /dev/null -w 'GET /database.db -> %{http_code}\n' --max-time 5 "$BASE/database.db"
+curl -sS --path-as-is -o /dev/null -w 'GET /database/database.db -> %{http_code}\n' --max-time 5 "$BASE/database/database.db"
 ```
 
 **Esperado:** permisos `600` para DB y sidecars; GET 404. Borrar `audit.db*` con el servidor detenido, reiniciar y comprobar que recrea esquema/sesiones y vuelve a funcionar. Probar DB no disponible (por ejemplo perfil MySQL con puerto cerrado o `DB_CONNECTION=mysql DB_PORT=1`): el proceso debe fallar al arrancar o devolver 5xx genérico sin credenciales/stack trace, nunca servir datos con una conexión caída. Si se usa MySQL/PostgreSQL, probar además credenciales inválidas, red privada/TLS y concurrencia.
@@ -417,7 +417,7 @@ curl -sS -D - --max-time 5 "$BASE/missing" | head -20
 
 - Verificar `package.lock` con `blood pkg fetch`/revisión de commits y hashes; no hay aún `blood audit`/SBOM/firma de releases, así que documentar la revisión manual y verificar `SHASUMS256.txt` del release instalado (`grep` + `shasum -a 256`).
 - `npx --yes @redocly/cli@latest lint openapi.yaml` (0 errores/avisos) y contrastar `openapi.yaml` con las rutas realmente registradas; hoy la emisión OpenAPI es mínima y el contrato es manual.
-- Buscar secretos accidentalmente versionados (`git grep -nE 'APP_KEY=|DB_PASSWORD=|SECRET='`), revisar permisos de `.env` (`600`) y que `.gitignore` excluya `.env` y `database.db*`.
+- Buscar secretos accidentalmente versionados (`git grep -nE 'APP_KEY=|DB_PASSWORD=|SECRET='`), revisar permisos de `.env` (`600`) y que `.gitignore` excluya `.env` y `database/*.db*`.
 
 ---
 

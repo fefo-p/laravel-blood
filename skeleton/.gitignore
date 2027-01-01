@@ -7,7 +7,7 @@
 *.o
 *.obj
 
-database.db*
+database/*.db*
 .env
 .idea/
 editors/

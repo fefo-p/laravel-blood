@@ -68,7 +68,7 @@ sudo cp -r docs /srv/myapp/docs
 sudo chown -R myapp:myapp /srv/myapp
 ```
 
-No necesitas enviar `app/`, `vendor/`, `resources/`, `tests/` ni las fuentes de `blood`: se compilan dentro del binario. Si usas SQLite, crea y da permisos al directorio de la base de datos una sola vez (la app crea `database.db` por sí misma con modo `0600`):
+No necesitas enviar `app/`, `vendor/`, `resources/`, `tests/` ni las fuentes de `blood`: se compilan dentro del binario. Si usas SQLite, crea y da permisos al directorio de la base de datos una sola vez (la app crea el archivo de base de datos por sí misma con modo `0600`):
 
 ```bash
 sudo install -d -m 700 -o myapp -g myapp /var/lib/myapp
@@ -288,7 +288,7 @@ Si Apache está detrás de un balanceador de carga externo, usa `RequestHeader s
 - **Documentación y depuración**: mantén `APP_ENV=production` y `APP_DEBUG=false`; las rutas `/docs` no se registran en producción y la página de inicio oculta el botón de documentación.
 - **Cabeceras de seguridad**: el framework añade `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy` y `Cache-Control: no-store` en HTML. El starter añade también una `Content-Security-Policy` estricta del mismo origen (con hashes para sus scripts en línea del layout) y `Strict-Transport-Security: max-age=31536000; includeSubDomains`; actualiza `SecurityHeadersConfig` (`with_csp`, `with_script_hash`, `with_script_nonce`) al añadir scripts en línea u orígenes externos. Si Nginx/Apache también añaden HSTS/CSP, evita cabeceras duplicadas eligiendo una sola capa.
 - **Comprobaciones de estado y registros**: apunta tu monitor de disponibilidad a `/health` (o `/api/health`); mantén `storage/logs/` en un volumen con rotación o en el journal de systemd, ya que `Log.File` no tiene rotación integrada. Los registros no contienen secretos de sesión, pero trátalos como datos operativos.
-- **Copias de seguridad**: haz copias de seguridad del archivo SQLite (o de la base de datos del servidor) y de `.env`; para restablecer una base de datos local de prueba, elimina `database.db*` después de detener el servicio.
+- **Copias de seguridad**: haz copias de seguridad del archivo SQLite (o de la base de datos del servidor) y de `.env`; para restablecer una base de datos local de prueba, elimina `database/database.db*` después de detener el servicio.
 - **Actualizaciones**: compila el nuevo binario con `blood build laravel.main -o myapp`, haz una copia de seguridad de la base de datos, detén el servicio, sustituye `/srv/myapp/myapp` e inícialo de nuevo. Las migraciones pendientes se ejecutan automáticamente al arrancar mediante `Migrator.up`; nunca edites archivos de migración ya publicados porque una deriva de checksum hace fallar el arranque con `sql.Error.MigrationMismatch`.
 - **Solución de problemas**: si el servicio sale inmediatamente, ejecuta `journalctl -u myapp -n 50`; un `APP_KEY` de marcador de posición, corto o trivialmente débil fuera de `local`/`testing` hace fallar el arranque por diseño. Si Nginx/Apache responde `502 Bad Gateway`, confirma que `curl -fsS http://127.0.0.1:8080/health` funcione y revisa la configuración de SELinux/firewall.
 

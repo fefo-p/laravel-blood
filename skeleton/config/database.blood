@@ -5,11 +5,11 @@ pub fn db_connection(cfg: laravel.Config) -> str {
     cfg.get("DB_CONNECTION", "sqlite").trim().lower()
 }
 
-/// Database name or SQLite file path. Defaults to `database.db` for SQLite and `laravel_bloodline` for
+/// Database name or SQLite file path. Defaults to `database/database.db` for SQLite and `laravel_bloodline` for
 /// server databases.
 pub fn db_database(cfg: laravel.Config, connection: str) -> str {
     if connection == "sqlite" {
-        cfg.get("DB_DATABASE", "database.db")
+        cfg.get("DB_DATABASE", "database/database.db")
     } else {
         cfg.get("DB_DATABASE", "laravel_bloodline")
     }

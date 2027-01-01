@@ -9,7 +9,7 @@ Laravel Bloodline talks to SQL through the `sql.Db` service from the `sql` packa
 provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } { ... }
 
 // SQLite file: std.sys.Host supplies Fs/Clock/Random.
-provide { std.sys.Host, sql.sqlite.Open("database.db", .{}) } { ... }
+provide { std.sys.Host, sql.sqlite.Open("database/database.db", .{}) } { ... }
 
 // PostgreSQL (URL or explicit config): Host supplies Net/Dns/Random; sql.pg also needs
 // crypto.Crypto and tls.Tls (crypto.Unaudited/tls.Unaudited here; tls.Disabled fails closed).
@@ -28,7 +28,7 @@ provide { std.sys.Host, laravel.Mysql(mysql) } { ... }
 
 The bundled MySQL adapter (`laravel.Mysql`) speaks plaintext TCP with `mysql_native_password` (and `caching_sha2_password` only for blank-password accounts, which send an empty auth response; no TLS). `MysqlConfig.host` accepts IPv4/IPv6 literals, `localhost`, or hostnames resolved through `std.sys.Dns` (for example a Laravel Herd site such as `testing.test`). Keep the MySQL listener private or terminate TLS at a trusted proxy; do not expose it directly to untrusted networks.
 
-The starter `public/index.blood` selects the layer from `DB_CONNECTION` (`sqlite`, `mysql`, `pgsql`/`postgres`). `.env.example` documents all keys. `DB_DATABASE` defaults to `database.db` for SQLite and `laravel_bloodline` for MySQL/PostgreSQL. For SQLite, `main` calls `harden_sqlite_database(db_path)` before `sql.sqlite.Open`: a missing database file is pre-created with `0600`, existing database and `-wal`/`-shm`/`-journal` files are `chmod`ed to `0600`, and SQLite derives the same restricted mode for new sidecars from the main file.
+The starter `public/index.blood` selects the layer from `DB_CONNECTION` (`sqlite`, `mysql`, `pgsql`/`postgres`). `.env.example` documents all keys. `DB_DATABASE` defaults to `database/database.db` for SQLite and `laravel_bloodline` for MySQL/PostgreSQL. For SQLite, `main` calls `harden_sqlite_database(db_path)` before `sql.sqlite.Open`: a missing database file is pre-created with `0600`, existing database and `-wal`/`-shm`/`-journal` files are `chmod`ed to `0600`, and SQLite derives the same restricted mode for new sidecars from the main file.
 
 Transactions: wrap work in `sql.tx_write(|mut tx: sql.Tx| -> () { provide { sql.InTx(tx.id()) } { ... } })?`. Failures roll back and unique/foreign-key violations surface as typed `sql.Error` values.
 
@@ -192,6 +192,6 @@ let has_title: bool = laravel.Schema.has_column("notes", "title")?
 3. Run `blood run` (boot applies migration v1) or `blood test` (boot applies it to the in-memory DB). Check the table with `curl` if you add a `/api/schema` route later.
 4. Add `app/Models/Note.blood` (or put the model + repository functions in `app/Services/AppService.blood` while learning) and create actions/controllers for list/create/delete using `note_repository()`.
 5. Add tests with `provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, ... AppActions }`; insert/find/delete through the repository or through HTTP endpoints.
-6. Reset local data anytime with `rm -f database.db*`.
+6. Reset local data anytime with `rm -f database/database.db*`.
 
 Next: [Chapter 9 — Query builder and relationships](09-query-builder-relationships.md).
