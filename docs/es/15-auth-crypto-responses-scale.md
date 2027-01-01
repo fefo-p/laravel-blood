@@ -270,7 +270,7 @@ let queue: RedisQueue<Job> = RedisQueue.open(redis, "jobs")
 let _: WorkReport = queue.work_with(now_ms, handle_job)?
 ```
 
-`CacheStore.Redis` implementa `SET`/`GET`/`DEL`/`INCRBY`/`DBSIZE` y conserva los métodos avanzados (`remember`, bloqueos, etiquetas) del servicio. `Sessions.Redis` guarda sesiones en `laravel_session:<id>` con TTL y cifrado opcional. `RedisQueue<J>` persiste sobres JSON en listas `<prefijo>:jobs`/`:failed` y ofrece `dispatch`, `later`, `dispatch_priority`, `dispatch_unique`, `work`, `pending`, `failed`, `retry_failed` y `clear`.
+`CacheStore.Redis` guarda las claves de caché bajo el prefijo `laravel:cache:` con `SET`/`GET`/`DEL`/`INCRBY`; `flush`/`len` solo afectan ese prefijo y conserva los métodos avanzados (`remember`, bloqueos, etiquetas) del servicio. `Sessions.Redis` guarda sesiones en `laravel_session:<id>` con TTL y cifrado opcional. `RedisQueue<J>` persiste sobres JSON en listas `<prefijo>:jobs`/`:failed` y ofrece `dispatch`, `later`, `dispatch_priority`, `dispatch_unique`, `work`, `pending`, `failed`, `retry_failed` y `clear`.
 
 **S3:** `S3Config` + `S3Disk.new(config)` implementan almacenamiento de objetos compatible con S3. Las operaciones `put`/`put_text`, `get`/`get_text`, `exists`, `delete`, `public_url` y `presigned_get` usan `HttpTransport` (`Fake` en pruebas, `Live` en producción) con firma AWS SigV4 (`aws_sign_v4`, `aws_presign_v4`, `aws_uri_encode`, `aws_canonical_query`, `aws_dates`):
 

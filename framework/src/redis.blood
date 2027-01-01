@@ -443,7 +443,34 @@ priv fn redis_reply_bulk_opt(move reply: RedisReply) -> Result<Option<str>, sql.
     }
 }
 
-/// `CacheStore` layer backed by Redis (`SET`/`GET`/`DEL`/`INCRBY`/`DBSIZE`). Redis expires entries
+/// Redis key prefix isolating cache entries from sessions, queues, rate limits, and other data.
+pub const REDIS_CACHE_PREFIX: str = "laravel:cache:"
+
+/// Builds the Redis key under which `CacheStore.Redis` stores `key`.
+pub fn redis_cache_key(key: str) -> str {
+    "$REDIS_CACHE_PREFIX$key"
+}
+
+priv fn redis_cache_strings(reply: RedisReply) -> Result<Vec<str>, sql.Error> {
+    match reply {
+        .Array(items) => {
+            let out: Vec<str> = []
+            for item in items {
+                match item {
+                    .Bulk(.Some(text)) => out.push(text.clone()),
+                    .Simple(text) => out.push(text.clone()),
+                    _ => (),
+                }
+            }
+            .Ok(out)
+        },
+        .Error { .. } => .Err(sql.Error.Usage),
+        _ => .Ok([]),
+    }
+}
+
+/// `CacheStore` layer backed by Redis (`SET`/`GET`/`DEL`/`INCRBY`). All keys are prefixed with
+/// [[REDIS_CACHE_PREFIX]]; `flush` and `len` only affect cache entries. Redis expires entries
 /// natively; the service's default `remember`/`add`/lock/tag methods compose over these primitives.
 pub layer CacheStore.Redis(config: RedisConfig): CacheStore needs {
     std.sys.Net,
@@ -455,13 +482,14 @@ pub layer CacheStore.Redis(config: RedisConfig): CacheStore needs {
     tls.Tls,
 } {
     fn put(key: str, value: str, ttl_ms: Option<u64>, _now_ms: u64) fails { sql.Error } {
+        let full_key: str = redis_cache_key(key.clone())
         let args: Vec<str> = match ttl_ms {
             .Some(ms) => {
                 let px: str = ""
                 px.push_u64(ms)
-                ["SET", key.clone(), value.clone(), "PX", px]
+                ["SET", full_key, value.clone(), "PX", px]
             },
-            .None => ["SET", key.clone(), value.clone()],
+            .None => ["SET", full_key, value.clone()],
         }
         let reply: RedisReply = Redis.command(config, args) catch { err => fail redis_sql_error(err) }
         match redis_reply_ok(reply) {
@@ -471,7 +499,7 @@ pub layer CacheStore.Redis(config: RedisConfig): CacheStore needs {
     }
 
     fn forever(key: str, value: str) fails { sql.Error } {
-        let reply: RedisReply = Redis.command(config, ["SET", key.clone(), value.clone()]) catch { err => fail redis_sql_error(err) }
+        let reply: RedisReply = Redis.command(config, ["SET", redis_cache_key(key.clone()), value.clone()]) catch { err => fail redis_sql_error(err) }
         match redis_reply_ok(reply) {
             .Ok(_) => (),
             .Err(err) => fail err,
@@ -479,7 +507,7 @@ pub layer CacheStore.Redis(config: RedisConfig): CacheStore needs {
     }
 
     fn get(key: str, _now_ms: u64) -> Option<str> fails { sql.Error } {
-        let reply: RedisReply = Redis.command(config, ["GET", key.clone()]) catch { err => fail redis_sql_error(err) }
+        let reply: RedisReply = Redis.command(config, ["GET", redis_cache_key(key.clone())]) catch { err => fail redis_sql_error(err) }
         match redis_reply_bulk_opt(reply) {
             .Ok(value) => value,
             .Err(err) => fail err,
@@ -487,7 +515,7 @@ pub layer CacheStore.Redis(config: RedisConfig): CacheStore needs {
     }
 
     fn has(key: str, _now_ms: u64) -> bool fails { sql.Error } {
-        let reply: RedisReply = Redis.command(config, ["EXISTS", key.clone()]) catch { err => fail redis_sql_error(err) }
+        let reply: RedisReply = Redis.command(config, ["EXISTS", redis_cache_key(key.clone())]) catch { err => fail redis_sql_error(err) }
         match redis_reply_integer(reply) {
             .Ok(n) => n > 0,
             .Err(err) => fail err,
@@ -495,7 +523,7 @@ pub layer CacheStore.Redis(config: RedisConfig): CacheStore needs {
     }
 
     fn forget(key: str) -> bool fails { sql.Error } {
-        let reply: RedisReply = Redis.command(config, ["DEL", key.clone()]) catch { err => fail redis_sql_error(err) }
+        let reply: RedisReply = Redis.command(config, ["DEL", redis_cache_key(key.clone())]) catch { err => fail redis_sql_error(err) }
         match redis_reply_integer(reply) {
             .Ok(n) => n > 0,
             .Err(err) => fail err,
@@ -503,17 +531,29 @@ pub layer CacheStore.Redis(config: RedisConfig): CacheStore needs {
     }
 
     fn flush() fails { sql.Error } {
-        let reply: RedisReply = Redis.command(config, ["FLUSHDB"]) catch { err => fail redis_sql_error(err) }
-        match redis_reply_ok(reply) {
+        let pattern: str = "${REDIS_CACHE_PREFIX}*"
+        let reply: RedisReply = Redis.command(config, ["KEYS", pattern]) catch { err => fail redis_sql_error(err) }
+        let keys: Vec<str> = match redis_cache_strings(reply) {
+            .Ok(found) => found,
+            .Err(err) => fail err,
+        }
+        if keys.len() == 0 { return }
+        let args: Vec<str> = ["DEL"]
+        for key in keys {
+            args.push(key.clone())
+        }
+        let deleted: RedisReply = Redis.command(config, args) catch { err => fail redis_sql_error(err) }
+        match redis_reply_ok(deleted) {
             .Ok(_) => (),
             .Err(err) => fail err,
         }
     }
 
     fn len() -> u64 fails { sql.Error } {
-        let reply: RedisReply = Redis.command(config, ["DBSIZE"]) catch { err => fail redis_sql_error(err) }
-        match redis_reply_integer(reply) {
-            .Ok(n) => if n < 0 { 0 } else { n.to_u64() },
+        let pattern: str = "${REDIS_CACHE_PREFIX}*"
+        let reply: RedisReply = Redis.command(config, ["KEYS", pattern]) catch { err => fail redis_sql_error(err) }
+        match redis_cache_strings(reply) {
+            .Ok(keys) => keys.len(),
             .Err(err) => fail err,
         }
     }
@@ -525,7 +565,7 @@ pub layer CacheStore.Redis(config: RedisConfig): CacheStore needs {
     fn increment(key: str, delta: i64, _now_ms: u64) -> i64 fails { sql.Error } {
         let delta_text: str = ""
         delta_text.push_i64(delta)
-        let reply: RedisReply = Redis.command(config, ["INCRBY", key.clone(), delta_text]) catch { err => fail redis_sql_error(err) }
+        let reply: RedisReply = Redis.command(config, ["INCRBY", redis_cache_key(key.clone()), delta_text]) catch { err => fail redis_sql_error(err) }
         match redis_reply_integer(reply) {
             .Ok(n) => n,
             .Err(err) => fail err,

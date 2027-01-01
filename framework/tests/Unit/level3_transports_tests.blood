@@ -49,6 +49,8 @@ test "smtp helpers render envelopes, dot-stuffing, auth, and replies" {
 }
 
 test "RESP encoding and decoding round-trip values and nested arrays" {
+    assert redis_cache_key("user:1") == "laravel:cache:user:1"
+    assert REDIS_CACHE_PREFIX == "laravel:cache:"
     let encoded: Vec<u8> = redis_encode_command(["SET", "key", "value"])
     let text: str = std.bytes.to_str(encoded.view_of())?
     assert text == "*3\r\n$3\r\nSET\r\n$3\r\nkey\r\n$5\r\nvalue\r\n"
