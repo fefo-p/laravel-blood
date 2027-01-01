@@ -197,7 +197,10 @@ pueden:
 
 - instalar un paquete disponible (resolviendo dependencias);
 - actualizar un paquete instalado o todos los paquetes;
-- actualizar el framework base (`vendor/laravel_bloodline/`).
+- actualizar el framework base (`vendor/laravel_bloodline/`) **y** los archivos del esqueleto
+  (`config/`, `public/`, `resources/views/`, `routes/`, etc.), preservando `.env`, `package.lock`,
+  los hooks generados en `app/InstalledPackages.blood` y las dependencias de paquetes instalados en
+  el manifiesto. Reinicia `blood run` luego de actualizar.
 
 Cada acción está protegida por CSRF y se registra en el log como línea de auditoría
 `info`/`warning`. Los invitados se redirigen a `/login` (401 para JSON) y los usuarios no-admin

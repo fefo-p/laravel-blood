@@ -1,6 +1,6 @@
 Package {
     name: "laravel_openapi"
-    version: "0.44.0"
+    version: "0.45.0"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: [.Env]
     deps: [

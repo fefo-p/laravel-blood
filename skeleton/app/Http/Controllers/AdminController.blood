@@ -284,7 +284,7 @@ pub fn admin_update_framework(req: laravel.Request, settings: laravel.AppSetting
             }
             laravel.release_source(source)
             match outcome {
-                .Ok(result) => message = "Updated framework to ${result.version} (${result.files_written} files written). Restart `blood run` to load changes.",
+                .Ok(result) => message = "Updated framework to ${result.version} (${result.files_written} files written, including app template files). Restart `blood run` to load changes.",
                 .Err(detail) => message = "Could not update framework: $detail",
             }
         },

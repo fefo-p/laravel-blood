@@ -193,7 +193,10 @@ packages table also shows the source **Version** when reachable. Admins can:
 
 - install an available package (resolving dependencies);
 - update one installed package or all installed packages;
-- update the framework base (`vendor/laravel_bloodline/`).
+- update the framework base (`vendor/laravel_bloodline/`) **and** scaffolded skeleton files
+  (`config/`, `public/`, `resources/views/`, `routes/`, etc.), preserving `.env`, `package.lock`,
+  generated `app/InstalledPackages.blood` hooks, and installed package manifest dependencies.
+  Restart `blood run` after updating.
 
 Every action is CSRF-protected and written to the application log as an `info`/`warning` audit
 line. Guests are redirected to `/login` (401 for JSON requests) and non-admin users receive `403`.
