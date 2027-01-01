@@ -65,6 +65,7 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
     data.set("app_name", settings.app_name)
     data.set("app_env", settings.app_env)
     data.set("app_version", settings.app_version)
+    data.set("framework_version", settings.framework_version)
     data.set("flash", page.flash)
     data.set("csrf_token", page.csrf)
     let authenticated: str = if page.authenticated { "1" } else { "" }

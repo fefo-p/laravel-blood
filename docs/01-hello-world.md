@@ -11,7 +11,7 @@ laravel-blood my-app
 cd my-app
 ```
 
-The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.43.0`), creates the base application skeleton, copies the framework into `vendor/laravel_bloodline/`, and adds `workspace.blood`, `package.blood`, `package.lock`, and `.env.example`. It refuses to overwrite a non-empty target directory. The `docs/` directory and `/docs` viewer come from the optional `laravel_docs` package (`laravel-blood my-app --with laravel_docs`, or install it later from `/admin/packages`).
+The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.44.0`), creates the base application skeleton, copies the framework into `vendor/laravel_bloodline/`, and adds `workspace.blood`, `package.blood`, `package.lock`, and `.env.example`. It refuses to overwrite a non-empty target directory. The `docs/` directory and `/docs` viewer come from the optional `laravel_docs` package (`laravel-blood my-app --with laravel_docs`, or install it later from `/admin/packages`).
 
 The installer automatically creates `.env` from `.env.example`:
 
@@ -28,7 +28,7 @@ laravel-blood -v               # print installer/framework version (same as --ve
 laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
 laravel-blood --with laravel_docs  # install optional packages at creation (repeatable/comma list)
 laravel-blood --update         # from an app root: update framework base and installed packages
-laravel-blood --update 0.43.0  # from an app root: update to a specific version
+laravel-blood --update 0.44.0  # from an app root: update to a specific version
 laravel-blood package:install laravel_docs  # from an app root: install a package later
 ```
 
@@ -39,7 +39,7 @@ From an existing app's root, `laravel-blood --update [version]` updates the base
 To test a fork or a local checkout, point the installer at another repository/tag or a local source tree:
 
 ```sh
-LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.43.0 laravel-blood /tmp/my-app
+LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.44.0 laravel-blood /tmp/my-app
 LARAVEL_BLOOD_SOURCE=/path/to/laravel-blood laravel-blood /tmp/my-app
 ```
 

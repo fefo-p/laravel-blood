@@ -28,7 +28,7 @@ Banderas opcionales útiles:
 ./laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
 ./laravel-blood --with laravel_docs  # instalar paquetes opcionales al crear la app (repetible/lista con comas)
 ./laravel-blood --update         # desde la raíz de una app: actualiza framework base y paquetes instalados
-./laravel-blood --update 0.43.0  # desde la raíz de una app: actualiza a una versión específica
+./laravel-blood --update 0.44.0  # desde la raíz de una app: actualiza a una versión específica
 ./laravel-blood package:install laravel_docs  # desde la raíz de una app: instalar un paquete luego
 ```
 

@@ -127,7 +127,8 @@ pub const APP_KEY_PLACEHOLDER: str = "laravel-bloodline-dev-key-change-me"
 pub struct AppSettings {
     pub app_name: str = "Laravel Bloodline App",
     pub app_env: str = "local",
-    pub app_version: str = "",
+    pub app_version: str = "1.0.0",
+    pub framework_version: str = "unknown",
     pub debug: bool = false,
     pub app_key: str = APP_KEY_PLACEHOLDER,
     pub session_cookie: str = "laravel_session",
@@ -144,12 +145,12 @@ let base_config: laravel.Config = laravel.Config.load(".env", config_keys())?
 let env_name: str = base_config.get("APP_ENV", "local")
 let config: laravel.Config = laravel.Config.load_cascade(".env", env_name, config_keys())?
 let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
-settings.app_version = load_app_version()
+settings.framework_version = load_framework_version()
 laravel.validate_app_settings(settings)?
 harden_sqlite_database(db_path)?
 ```
 
-`app_version` no es una clave de entorno: `load_app_version()` lee el campo `version` del manifiesto `package.blood` de la aplicación (`parse_package_version` / `package_version_at`), de modo que el pie de página muestra la versión actual de la aplicación sin duplicarla. `config_keys()` lista todas las claves de entorno que lee la app inicial (aplicación, sesión, rate limiting, base de datos, correo, Redis, AWS y broadcast); consulta `.env.example`. Las claves faltantes usan los valores predeterminados en `config/app.blood` y `config/database.blood`; los valores inválidos vuelven de forma segura a los predeterminados desde los getters tipados. Fuera de `local`/`testing` el arranque también exige `SESSION_SECURE=true` y un `SESSION_SAME_SITE` válido (`Strict`, `Lax` o `None`).
+`APP_VERSION` define la versión de la app que se muestra junto al nombre en el pie de página y usa `1.0.0` por defecto cuando falta o está vacía; `framework_version` se carga al arrancar con `load_framework_version()` desde `vendor/laravel_bloodline/package.blood`, así el pie de página muestra la versión instalada del framework. `config_keys()` lista todas las claves de entorno que lee la app inicial (aplicación, sesión, rate limiting, base de datos, correo, Redis, AWS y broadcast); consulta `.env.example`. Las claves faltantes usan los valores predeterminados en `config/app.blood` y `config/database.blood`; los valores inválidos vuelven de forma segura a los predeterminados desde los getters tipados. Fuera de `local`/`testing` el arranque también exige `SESSION_SECURE=true` y un `SESSION_SAME_SITE` válido (`Strict`, `Lax` o `None`).
 
 `APP_DEBUG` solo se respeta cuando `APP_ENV` es `local` o `testing` (`debug_enabled` en `config/app.blood`); cualquier otro entorno fuerza el modo de depuración desactivado, y `build_app_with` aplica la misma restricción al construir la aplicación.
 

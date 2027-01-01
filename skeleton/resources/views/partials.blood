@@ -26,7 +26,7 @@ pub fn header_template() -> str {
 
 pub fn footer_template() -> str {
     r#"<footer class="mt-16 border-t border-slate-200/80 py-8 text-center text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400">
-  <p>{{ app_name }} · {{ app_env }} · Built with Laravel Bloodline{{#if app_version}} (v{{ app_version }}){{/if}}</p>
+  <p>{{ app_name }} v{{ app_version }} · {{ app_env }} · Built with Laravel Bloodline (v{{ framework_version }})</p>
 </footer>"#
 }
 

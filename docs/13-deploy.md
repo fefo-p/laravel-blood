@@ -19,7 +19,7 @@ The `myapp` binary reads these files relative to its **working directory** on ev
 | --- | --- | --- |
 | `myapp` | yes | Compiled application server (`public/index.blood` entrypoint). |
 | `.env` | yes | Runtime configuration; keep it `0600` and out of version control. |
-| `package.blood` | recommended | Supplies the app version shown in the footer (`load_app_version`). |
+| `package.blood` | recommended | Defines the app package and entry; the footer app version comes from `APP_VERSION` in `.env`. |
 | `docs/` | no | Only read by the `/docs` viewer in `local`/`testing`; production returns `404` anyway. |
 | `storage/logs/` | yes | Writable directory for `storage/logs/laravel.log` (created on demand if the parent is writable). |
 | SQLite database / sidecars | if `DB_CONNECTION=sqlite` | Example: `/var/lib/myapp/database.db` plus `-wal`/`-shm`; the app creates and `chmod`s them `0600` on boot. |

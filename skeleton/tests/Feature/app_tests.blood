@@ -135,6 +135,10 @@ test "home, health, API health, and compiled CSS respond" {
         assert !AppSettings.default().allow_registration
         assert AppSettings.from_config(Config.from_pairs([("ALLOW_REGISTRATION", "true")])).allow_registration
         assert !AppSettings.from_config(Config.from_pairs([("ALLOW_REGISTRATION", "false")])).allow_registration
+        assert AppSettings.default().app_version == "1.0.0"
+        assert AppSettings.from_config(Config.from_pairs([("APP_VERSION", "2.5.0")])).app_version == "2.5.0"
+        assert AppSettings.from_config(Config.from_pairs([("APP_VERSION", "  ")])).app_version == "1.0.0"
+        assert load_framework_version() == (package_version_at("vendor/laravel_bloodline/package.blood") ?? "unknown")
         let mail_config: Config = Config.from_pairs([
             ("MAIL_MAILER", " SMTP "),
             ("MAIL_HOST", "smtp.demo.test"),
@@ -425,6 +429,7 @@ test "production settings hide docs and require a real APP_KEY" {
     let production: AppSettings = AppSettings {
         app_env: "production",
         app_version: "1.2.3",
+        framework_version: "9.8.7",
         app_key: "base64:MDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3BxcnN0dXY=",
         session_secure: true,
     }
@@ -451,7 +456,7 @@ test "production settings hide docs and require a real APP_KEY" {
         let home: laravel.TestResponse = client.get(application, "/")
         assert home.status_is(200)
         assert home.see("Hello, world.")
-        assert home.see("Laravel Bloodline App · production · Built with Laravel Bloodline (v1.2.3)")
+        assert home.see("Laravel Bloodline App v1.2.3 · production · Built with Laravel Bloodline (v9.8.7)")
         assert !home.see("href=\"/docs\"")
         assert home.has_header_value("Cache-Control", "no-store")
         assert home.has_header_value("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")

@@ -39,6 +39,7 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
     data.set("app_name", settings.app_name)
     data.set("app_env", settings.app_env)
     data.set("app_version", settings.app_version)
+    data.set("framework_version", settings.framework_version)
     data.set("flash", page.flash)
     data.set("csrf_token", page.csrf)
     data.set("css_url", Asset.versioned(Asset.url("/assets", "app.css"), "0.1.14"))
@@ -49,7 +50,7 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
 }
 ```
 
-`layout_template()` contiene el envoltorio HTML y los parciales `{{> header }}` / `{{> footer }}`; `base_partials()` en `resources/views/partials.blood` proporciona esos parciales. La leyenda del pie de página termina con la versión de la app entre paréntesis (`Built with Laravel Bloodline (v0.1.14)`), tomada de `package.blood` de la app al arrancar. La plantilla de página sin procesar conserva las etiquetas `{{ ... }}` para el motor de vistas; `{{ page_title }}` dentro de la sección `title` se renderiza a partir de `data` y se convierte en `{{ section.title }}` en el `<title>` del layout (evitando la propia interpolación `$variable` de Blood, que de lo contrario convertiría un `$title` literal en texto de la pestaña del navegador).
+`layout_template()` contiene el envoltorio HTML y los parciales `{{> header }}` / `{{> footer }}`; `base_partials()` en `resources/views/partials.blood` proporciona esos parciales. El pie de página muestra el nombre de la app y `APP_VERSION` (`{{ app_name }} v{{ app_version }} · {{ app_env }} · Built with Laravel Bloodline (v{{ framework_version }})`, por ejemplo `My App v1.0.0 · local · Built with Laravel Bloodline (v0.44.0)`), donde la versión del framework proviene de `vendor/laravel_bloodline/package.blood`. La plantilla de página sin procesar conserva las etiquetas `{{ ... }}` para el motor de vistas; `{{ page_title }}` dentro de la sección `title` se renderiza a partir de `data` y se convierte en `{{ section.title }}` en el `<title>` del layout (evitando la propia interpolación `$variable` de Blood, que de lo contrario convertiría un `$title` literal en texto de la pestaña del navegador).
 
 ## Paso a paso: añadir una vista Acerca de
 

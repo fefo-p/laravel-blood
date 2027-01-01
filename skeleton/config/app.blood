@@ -8,7 +8,8 @@ pub const APP_KEY_PLACEHOLDER: str = "laravel-bloodline-dev-key-change-me"
 pub struct AppSettings {
     pub app_name: str = "Laravel Bloodline App",
     pub app_env: str = "local",
-    pub app_version: str = "",
+    pub app_version: str = "1.0.0",
+    pub framework_version: str = "unknown",
     pub debug: bool = false,
     pub app_key: str = APP_KEY_PLACEHOLDER,
     pub session_cookie: str = "laravel_session",
@@ -78,6 +79,11 @@ pub fn package_version_at(path: str) -> Option<str> needs { std.sys.Fs } {
 /// Reads the app version from the current package's `package.blood` manifest.
 pub fn load_app_version() -> str needs { std.sys.Fs } {
     package_version_at("package.blood") ?? ""
+}
+
+/// Reads the installed framework version from `vendor/laravel_bloodline/package.blood`.
+pub fn load_framework_version() -> str needs { std.sys.Fs } {
+    package_version_at("vendor/laravel_bloodline/package.blood") ?? "unknown"
 }
 
 /// Debug output is only allowed in `local` and `testing`; every other `APP_ENV` forces it off.
@@ -229,9 +235,12 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
     } else {
         parse_notification_channels("mail,database")
     }
+    let raw_app_version: str = cfg.get("APP_VERSION", "1.0.0")
+    let app_version: str = if raw_app_version.trim().len() == 0 { "1.0.0".clone() } else { raw_app_version.trim().clone() }
     AppSettings {
         app_name: cfg.get("APP_NAME", "Laravel Bloodline App"),
         app_env: app_env,
+        app_version: app_version,
         debug: debug,
         app_key: cfg.get("APP_KEY", APP_KEY_PLACEHOLDER),
         session_cookie: cfg.get("SESSION_COOKIE", "laravel_session"),
@@ -261,9 +270,10 @@ pub fn AppSettings.from_config(cfg: laravel.Config) -> AppSettings {
 }
 
 /// Every configuration key the application reads; listed keys can be overridden by real process env vars.
-pub fn config_keys() -> [str; 72] {
+pub fn config_keys() -> [str; 73] {
     [
         "APP_NAME",
+        "APP_VERSION",
         "APP_ENV",
         "APP_DEBUG",
         "APP_KEY",

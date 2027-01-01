@@ -127,7 +127,8 @@ pub const APP_KEY_PLACEHOLDER: str = "laravel-bloodline-dev-key-change-me"
 pub struct AppSettings {
     pub app_name: str = "Laravel Bloodline App",
     pub app_env: str = "local",
-    pub app_version: str = "",
+    pub app_version: str = "1.0.0",
+    pub framework_version: str = "unknown",
     pub debug: bool = false,
     pub app_key: str = APP_KEY_PLACEHOLDER,
     pub session_cookie: str = "laravel_session",
@@ -144,12 +145,12 @@ let base_config: laravel.Config = laravel.Config.load(".env", config_keys())?
 let env_name: str = base_config.get("APP_ENV", "local")
 let config: laravel.Config = laravel.Config.load_cascade(".env", env_name, config_keys())?
 let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
-settings.app_version = load_app_version()
+settings.framework_version = load_framework_version()
 laravel.validate_app_settings(settings)?
 harden_sqlite_database(db_path)?
 ```
 
-`app_version` is not an environment key: `load_app_version()` reads the `version` field from the app's `package.blood` manifest (`parse_package_version` / `package_version_at`), so the footer shows the current app version without duplicating it. `config_keys()` lists every environment key the starter reads (app, session, rate limiting, database, mail, Redis, AWS, and broadcast settings); see `.env.example`. Missing keys use the defaults in `config/app.blood` and `config/database.blood`; invalid values fall back safely from typed getters. Outside `local`/`testing` boot also requires `SESSION_SECURE=true` and a valid `SESSION_SAME_SITE` (`Strict`, `Lax`, or `None`).
+`APP_VERSION` sets the app version shown next to the app name in the footer and defaults to `1.0.0` when missing or empty; `framework_version` is loaded at boot by `load_framework_version()` from `vendor/laravel_bloodline/package.blood` so the footer shows the installed framework version. `config_keys()` lists every environment key the starter reads (app, session, rate limiting, database, mail, Redis, AWS, and broadcast settings); see `.env.example`. Missing keys use the defaults in `config/app.blood` and `config/database.blood`; invalid values fall back safely from typed getters. Outside `local`/`testing` boot also requires `SESSION_SECURE=true` and a valid `SESSION_SAME_SITE` (`Strict`, `Lax`, or `None`).
 
 `APP_DEBUG` is only honored when `APP_ENV` is `local` or `testing` (`debug_enabled` in `config/app.blood`); every other environment forces debug mode off, and `build_app_with` applies the same gate when constructing the application.
 

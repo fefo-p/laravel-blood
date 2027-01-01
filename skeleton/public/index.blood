@@ -24,7 +24,7 @@ pub fn main() -> u8 fails { sql.Error, std.sys.IoError, laravel.ConfigError, std
         let env_name: str = base_config.get("APP_ENV", "local")
         let config: laravel.Config = laravel.Config.load_cascade(".env", env_name, config_keys())?
         let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
-        settings.app_version = load_app_version()
+        settings.framework_version = load_framework_version()
         validate_app_settings(settings)?
         let connection: str = db_connection(config)
         if connection == "mysql" {
