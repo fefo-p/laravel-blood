@@ -50,7 +50,7 @@ fi
 "$blood_bin" "${build_args[@]}"
 chmod 0755 "dist/${asset}"
 
-tar -czf "dist/${payload}" framework markdown skeleton docs package.lock
+tar -czf "dist/${payload}" framework packages skeleton docs package.lock
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then

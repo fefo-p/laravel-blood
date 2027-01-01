@@ -39,11 +39,6 @@ Package {
             source: .Path { path: "./vendor/laravel_bloodline" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
-        Dep {
-            name: "laravel_markdown"
-            source: .Path { path: "./vendor/laravel_markdown" }
-            caps: []
-        }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
@@ -62,7 +57,7 @@ Package {
 - `package.lock` fija esas dependencias externas (14 con `crypto`). Mantenlo en el control de versiones y ejecuta `blood pkg lock` después de cambiar los manifiestos.
 - `sql.sqlite.Memory`/`sql.sqlite.Open` necesitan `std.sys.Random` (lo proporciona `std.sys.Host` en tiempo de ejecución; agrega `std.sys.Random.Fixed` a los ámbitos de prueba con SQLite). El pool `sql.pg` de PostgreSQL necesita `crypto.Crypto` y `tls.Tls`: `public/index.blood` envuelve `main` en `provide { std.sys.Host, crypto.Unaudited, tls.Unaudited }` (puedes cambiar a capas auditadas o `tls.Disabled` para fallar cerrado).
 
-El framework vive en `vendor/laravel_bloodline/`:
+El framework base vive en `vendor/laravel_bloodline/`:
 
 ```text
 vendor/
@@ -72,14 +67,12 @@ vendor/
       application.blood  # Application, Actions, HandlerError
       routing.blood      # Router, resources, redirects
       http.blood         # Request, Response, Input, Cookie
+      packages.blood     # catálogo y gestor de paquetes
+      package_source.blood # proveedor de fuente de release (Git/Directory/None)
       ...
-  laravel_markdown/
-    package.blood        # name: "laravel_markdown", namespace markdown sources
-    src/
-      markdown.blood     # Markdown -> HTML document renderer for /docs
 ```
 
-La aplicación generada instala `laravel_markdown` por defecto y depende de él en `package.blood` (entrada `Dep` mostrada arriba). Mencionar un paquete en el código sin una entrada en `deps`/`test_deps` hace fallar `blood check` con `rejected undeclared_dep`.
+La aplicación base generada instala solo `laravel_bloodline`; los paquetes opcionales first-party se instalan bajo demanda en `vendor/<paquete>/` (por ejemplo `laravel_docs` con su dependencia `laravel_markdown`, `laravel_ai`, `laravel_graphql`, `laravel_aws`, ...). El gestor de paquetes agrega la dependencia `.Path` correspondiente a `package.blood`, aplica los archivos `overlay/` del paquete, copia docs cuando está declarado y regenera `app/InstalledPackages.blood`. Mencionar un paquete en el código sin una entrada en `deps`/`test_deps` hace fallar `blood check` con `rejected undeclared_dep`. Consulta el [Capítulo 18](18-paquetes-y-admin.md) para el catálogo y los flujos admin/CLI.
 
 ### Agregar un paquete futuro
 

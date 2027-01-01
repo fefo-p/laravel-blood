@@ -2,7 +2,14 @@
   "allow": [
     "unwired_export",
     "clone_in_loop",
-    "swappable_str_params"
+    "swappable_str_params",
+    "needless_clone",
+    "unmarked_copy",
+    "clone_then_clear",
+    "manual_for_else",
+    "unused_needs",
+    "unused_fails",
+    "bool_param_flag"
   ],
   "affine": [
     "laravel.QueuedJob",

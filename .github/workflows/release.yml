@@ -77,7 +77,7 @@ jobs:
         run: |
           VERSION="$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' cli/src/main.blood)"
           TAG="v${VERSION}"
-          tar -czf "dist/laravel-bloodline-v${VERSION}.tar.gz" framework markdown skeleton docs package.lock
+          tar -czf "dist/laravel-bloodline-v${VERSION}.tar.gz" framework packages skeleton docs package.lock
           (
             cd dist
             sha256sum laravel-blood-* "laravel-bloodline-v${VERSION}.tar.gz" > SHASUMS256.txt

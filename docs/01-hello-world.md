@@ -11,7 +11,7 @@ laravel-blood my-app
 cd my-app
 ```
 
-The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.37.0`), creates a complete application skeleton, copies the framework into `vendor/laravel_bloodline/` and the Markdown viewer into `vendor/laravel_markdown/`, and adds `workspace.blood`, `package.blood`, `package.lock`, `.env.example`, and this `docs/` directory. It refuses to overwrite a non-empty target directory.
+The scaffolder downloads the matching release source from the public [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) repository (version tag `v0.38.0`), creates the base application skeleton, copies the framework into `vendor/laravel_bloodline/`, and adds `workspace.blood`, `package.blood`, `package.lock`, and `.env.example`. It refuses to overwrite a non-empty target directory. The `docs/` directory and `/docs` viewer come from the optional `laravel_docs` package (`laravel-blood my-app --with laravel_docs`, or install it later from `/admin/packages`).
 
 The installer automatically creates `.env` from `.env.example`:
 
@@ -26,18 +26,21 @@ Useful optional flags:
 ```sh
 laravel-blood -v               # print installer/framework version (same as --version)
 laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
-laravel-blood --update         # from an app root: update all app files to the latest version
-laravel-blood --update 0.37.0  # from an app root: update to a specific version
+laravel-blood --with laravel_docs  # install optional packages at creation (repeatable/comma list)
+laravel-blood --update         # from an app root: update framework base and installed packages
+laravel-blood --update 0.38.0  # from an app root: update to a specific version
+laravel-blood package:install laravel_docs  # from an app root: install a package later
 ```
 
 `-k`/`--generate-key` generates 32 random bytes encoded as `APP_KEY=base64:...`. On a fresh install the placeholder key in `.env.example` is replaced automatically. If an existing app's `.env` already has a real `APP_KEY`, running `laravel-blood -k <existing-app-dir>` prints a warning with the current value and asks whether to replace it (`[y/N]`); answer `y` or `yes` to replace, otherwise it keeps the existing value and does not rewrite source files.
 
-From an existing app's root, `laravel-blood --update [version]` updates every scaffolded file (application skeleton, vendored framework and Markdown viewer, `docs/`, `.env.example`, and `package.lock`) to the latest release, or to `version` when a valid `X.Y.Z` (or `vX.Y.Z`) is passed. If any existing file would be overwritten with different contents, it prints the list of changed files and asks `Overwrite these files and update? [y/N]` before writing anything; answer `y`/`yes` to proceed or anything else to cancel. `.env` is preserved.
+From an existing app's root, `laravel-blood --update [version]` updates the base framework (`vendor/laravel_bloodline/`) and scaffolded skeleton files (except the generated `app/InstalledPackages.blood`) plus installed packages to the latest release, or to `version` when a valid `X.Y.Z` (or `vX.Y.Z`) is passed. If any existing base file would be overwritten with different contents, it prints the list of changed files and asks `Overwrite these files and update? [y/N]` before writing anything; answer `y`/`yes` to proceed or anything else to cancel. `.env` and modified package overlays/docs are preserved. The admin package center at `/admin/packages` can also install/update packages and update the framework.
 
-To test a fork or a local checkout, point the installer at another repository or tag:
+To test a fork or a local checkout, point the installer at another repository/tag or a local source tree:
 
 ```sh
-LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.37.0 laravel-blood /tmp/my-app
+LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.38.0 laravel-blood /tmp/my-app
+LARAVEL_BLOOD_SOURCE=/path/to/laravel-blood laravel-blood /tmp/my-app
 ```
 
 ## Step 2 — Run the checks
@@ -65,7 +68,7 @@ curl -s http://127.0.0.1:8080/api/health
 
 Both return JSON such as `{"status":"ok"}`.
 
-The starter landing page also has **Sign in** and **Create an account** actions (plus **Sign in** and **Register** links in the header) pointing to the starter auth forms at `/login` and `/register`; once signed in, the header and landing page switch to **Account** and **Sign out**. It also has a **Read the docs** button in `local` and `testing`. That button links to `/docs`, which redirects to `/docs/README.md`; the guide chapters are served from the bundled `docs/` directory at `/docs/{file}` (for example `/docs/01-hello-world.md`) and Spanish translations at `/docs/es/{file}` as styled HTML rendered by the default `laravel_markdown` viewer package (`vendor/laravel_markdown/`, `namespace markdown`). Markdown links between chapters (`01-hello-world.md`, `02-language-basics.md`, ...) work in the browser, the viewer bar switches between English and Español, headings get anchor ids for fragment links, and fenced Blood, bash/sh, env, config, nginx, apache, JSON, and XML code blocks are syntax-highlighted with token colours so examples stand out in the viewer. Link URLs are scheme-checked (`http:`, `https:`, `mailto:`, or relative paths/fragments; unsafe schemes are rendered as plain text). Outside `local`/`testing` the `/docs` routes are not registered, the viewer answers `404`, and the landing page hides the docs link.
+The starter landing page also has **Sign in** and **Create an account** actions (plus **Sign in** and **Register** links in the header) pointing to the starter auth forms at `/login` and `/register`; once signed in, the header and landing page switch to **Account**, **Sign out**, and (for admins) **Packages**. The base app creates a verified admin user on boot from `ADMIN_NAME`/`ADMIN_EMAIL`/`ADMIN_PASSWORD` (defaults `Admin`, `admin@example.test`, `password`); open `/admin/packages` to install or update packages or update the framework. Install the optional `laravel_docs` package to add the **Read the docs** link to `/docs` (redirects to `/docs/README.md`); the guide chapters are served from the package's `docs/` directory at `/docs/{file}` and Spanish translations at `/docs/es/{file}` as styled HTML rendered by `laravel_markdown`, with syntax-highlighted code blocks and interactive demos at `/docs/demo/{kind}`. Without `laravel_docs`, `/docs` returns `404` and the home page hides the docs link. See [Chapter 18](18-packages-and-admin.md).
 
 `blood run` loads `.env` on every start (if the file exists; otherwise defaults apply), refuses to boot when `APP_KEY` is missing, still the placeholder, shorter than 32 bytes, or trivially weak outside `local`/`testing` (generate one with `laravel-blood -k .` or `openssl rand -base64 32`), selects the database from `DB_CONNECTION` (`sqlite` by default, file `database.db`), restricts SQLite database and sidecar files to `0600`, runs pending migrations, configures sessions, and binds `APP_HOST:APP_PORT`. Stop it with `Ctrl-C`.
 
@@ -94,7 +97,7 @@ pub fn register_web_routes(mut application: laravel.Application<()>, settings: A
         web.name("health")
         web.get_action("/assets/app.css", app.ACTION_ASSET_CSS)
         web.name("assets.css")
-        // The starter registers /docs and /docs/{file} only when docs_enabled(settings.app_env).
+        // The optional laravel_docs package registers /docs and /docs/{file} when installed.
 
         // Add a plain handler route:
         web.get("/hello/{name?}", hello_name)

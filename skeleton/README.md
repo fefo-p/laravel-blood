@@ -11,14 +11,35 @@ blood lint
 blood run          # http://127.0.0.1:8080/
 ```
 
-The `laravel-blood` installer fetched this app's skeleton and vendored packages from https://github.com/fefo-p/laravel-blood at the matching version tag, wrote `.env` from `.env.example`, set `APP_NAME` from the installation directory name, and generated a fresh `APP_KEY=base64:...`. It also wrote `herd.yml` with `name` set to the installation directory, so Laravel Herd with app-server support can serve the app at `http://<directory-name>.test` and start/stop `blood run` on demand (`APP_HOST`/`APP_PORT` come from Herd's assigned port). The installer supports `laravel-blood -v` (version) and `laravel-blood -k <dir>` (`--generate-key`: rotate the key on an existing app, prompting before replacing a real existing key). From this app's root, `laravel-blood --update [version]` updates all scaffolded files to the latest release (or a specific `X.Y.Z` version), listing changed files and asking `[y/N]` before overwriting them.
+The `laravel-blood` installer fetched this app's base skeleton and the `laravel_bloodline` framework package from https://github.com/fefo-p/laravel-blood at the matching version tag, wrote `.env` from `.env.example`, set `APP_NAME` from the installation directory name, and generated a fresh `APP_KEY=base64:...`. It also wrote `herd.yml` with `name` set to the installation directory, so Laravel Herd with app-server support can serve the app at `http://<directory-name>.test` and start/stop `blood run` on demand (`APP_HOST`/`APP_PORT` come from Herd's assigned port).
 
-Edit `.env` and restart `blood run` to change branding, session settings, `CORS_ALLOWED_ORIGINS` (comma-separated API origins; empty denies all), or the database driver. The placeholder `APP_KEY` is accepted only in `local`/`testing`; elsewhere boot requires at least 32 bytes of strong random key material (generate with `laravel-blood -k .` or `openssl rand -base64 32`, optionally prefixed with `base64:`).
+This base application includes local authentication and creates a verified administrator on boot, idempotently, from `.env`:
+
+```sh
+ADMIN_NAME="Admin"
+ADMIN_EMAIL=admin@example.test
+ADMIN_PASSWORD=password
+```
+
+Change `ADMIN_PASSWORD` before deploying (outside `local`/`testing` a warning is logged while the development default is in use). Sign in and open `/admin/packages` to list, install, and update optional packages, or to update the framework. You can also use the CLI from this app root:
+
+```sh
+laravel-blood package:list
+laravel-blood package:install laravel_docs
+laravel-blood package:update [pkg]
+laravel-blood --update [version]
+```
+
+Optional packages are not copied into the base app. Installing one adds `vendor/<package>/`, applies its `overlay/` files (for example the docs viewer routes/controllers/tests), copies docs assets when declared, adds `.path` dependencies to `package.blood`, and regenerates `app/InstalledPackages.blood`. Restart `blood run` after changing packages. The bundled English/Spanish guide, viewer at `/docs`, and interactive demos are available after installing the optional `laravel_docs` package (`laravel-blood package:install laravel_docs`).
+
+Edit `.env` and restart `blood run` to change branding, admin credentials, session settings, `CORS_ALLOWED_ORIGINS` (comma-separated API origins; empty denies all), or the database driver. The placeholder `APP_KEY` is accepted only in `local`/`testing`; elsewhere boot requires at least 32 bytes of strong random key material (generate with `laravel-blood -k .` or `openssl rand -base64 32`, optionally prefixed with `base64:`).
 The default SQLite file is `database.db` (gitignored; delete `database.db*` to reset); it and its sidecars are restricted to `0600`.
 Mail defaults to `MAIL_MAILER=log` in `local`/`testing` (password reset and verification emails are rendered to `storage/logs/laravel.log`) and to SMTP elsewhere; set `MAIL_MAILER=smtp` with real SMTP settings for delivered email. Registration sends an email-verification link; set `REQUIRE_EMAIL_VERIFICATION=true` to block sign-in and authenticated access (including existing unverified sessions) until verified, and use `/email/verify/resend` to issue a fresh verification link.
 
 ## Documentation
 
-The landing page and header expose **Sign in** and **Register** actions linking to the starter auth forms at `/login` and `/register`; signed-in users see **Account** and **Sign out** instead. Auth pages include light and dark theme styles. In `local`/`testing`, the landing page includes a **Read the docs** link to `/docs` (redirects to `/docs/README.md`); the markdown chapters are rendered to styled HTML at `/docs/{file}` by the default `laravel_markdown` package (`vendor/laravel_markdown/`, `namespace markdown`), with syntax-highlighted Blood, bash/sh, env, config, nginx, apache, JSON, and XML code blocks. Spanish translations are served at `/docs/es/{file}` (for example `/docs/es/README.md`) and the viewer bar switches between English and Español. Outside `local`/`testing` the docs routes are not registered and `/docs/*` returns `404`. In `local`/`testing` the docs also include interactive demo pages at `/docs/demo/mail`, `/docs/demo/event`, `/docs/demo/queued-mail`, and `/docs/demo/notification` (Spanish under `/docs/es/demo/*`): each page displays the effective mail/queue/log configuration, renders a CSRF-protected form or button, and logs the action (`info` for mail/event/queued-mail; the notification demo logs at the submitted notification level, with `success` mapped to `info`). Request logs and application console errors (`laravel-blood migrate`, `route:list`, `config:validate`, `make:*`) are written as JSON lines to `storage/logs/laravel.log` (and mirrored to stderr) by `laravel.Log.File`, filtered by `LOG_LEVEL`. Read the chapter-by-chapter guide in [`docs/README.md`](docs/README.md) or [`docs/es/README.md`](docs/es/README.md), starting with
-[`docs/01-hello-world.md`](docs/01-hello-world.md) and progressing from routes and views to SQL,
-auth, relationships, queues, testing, and deployment in [`docs/13-deploy.md`](docs/13-deploy.md).
+The landing page and header expose **Sign in** and **Register** actions linking to the starter auth forms at `/login` and `/register`; signed-in users see **Account** and **Sign out** instead. Admins also see a **Packages** link to `/admin/packages`. Auth pages include light and dark theme styles.
+
+Install `laravel_docs` to add the guide viewer: in `local`/`testing`, `/docs` redirects to `/docs/README.md` and chapters render to styled HTML at `/docs/{file}` via `laravel_markdown`, with Spanish translations at `/docs/es/{file}`, syntax-highlighted code blocks, and interactive demo pages at `/docs/demo/{mail,event,queued-mail,notification}` (Spanish under `/docs/es/demo/*`). Outside `local`/`testing`, the docs routes are not registered and `/docs/*` returns `404`.
+
+Request logs and application console errors (`laravel-blood migrate`, `route:list`, `config:validate`, `make:*`) are written as JSON lines to `storage/logs/laravel.log` (and mirrored to stderr) by `laravel.Log.File`, filtered by `LOG_LEVEL`. The admin package center also writes an audit log line for install/update actions.

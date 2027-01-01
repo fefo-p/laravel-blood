@@ -11,7 +11,7 @@ Desde un directorio donde el ejecutable `laravel-blood` esté disponible:
 cd my-app
 ```
 
-El generador crea un esqueleto de aplicación completo, copia el framework en `vendor/laravel_bloodline/` y el visor Markdown en `vendor/laravel_markdown/`, agrega `workspace.blood`, `package.blood`, `.env.example` y este directorio `docs/`. Se niega a sobrescribir un directorio de destino no vacío.
+El generador crea el esqueleto de la aplicación base, copia el framework en `vendor/laravel_bloodline/` y agrega `workspace.blood`, `package.blood`, `package.lock` y `.env.example`. Se niega a sobrescribir un directorio de destino no vacío. El directorio `docs/` y el visor `/docs` provienen del paquete opcional `laravel_docs` (`laravel-blood my-app --with laravel_docs`, o instálalo luego desde `/admin/packages`).
 
 El instalador crea automáticamente `.env` a partir de `.env.example`:
 
@@ -26,13 +26,15 @@ Banderas opcionales útiles:
 ```sh
 ./laravel-blood -v               # print installer/framework version (same as --version)
 ./laravel-blood -k my-app        # accepted on install; also used to rotate keys on existing apps
-./laravel-blood --update         # from an app root: update all app files to the latest version
-./laravel-blood --update 0.37.0  # from an app root: update to a specific version
+./laravel-blood --with laravel_docs  # instalar paquetes opcionales al crear la app (repetible/lista con comas)
+./laravel-blood --update         # desde la raíz de una app: actualiza framework base y paquetes instalados
+./laravel-blood --update 0.38.0  # desde la raíz de una app: actualiza a una versión específica
+./laravel-blood package:install laravel_docs  # desde la raíz de una app: instalar un paquete luego
 ```
 
 `-k`/`--generate-key` genera 32 bytes aleatorios codificados como `APP_KEY=base64:...`. En una instalación nueva, la clave de marcador de `.env.example` se reemplaza automáticamente. Si el `.env` de una aplicación existente ya tiene una `APP_KEY` real, ejecutar `laravel-blood -k <existing-app-dir>` muestra una advertencia con el valor actual y pregunta si se debe reemplazar (`[y/N]`); responde `y` o `yes` para reemplazarla; de lo contrario, conserva el valor existente y no reescribe los archivos fuente.
 
-Desde la raíz de una aplicación existente, `laravel-blood --update [version]` actualiza cada archivo generado (esqueleto de la aplicación, framework y visor Markdown incluidos en vendor, `docs/`, `.env.example` y `package.lock`) a la última versión, o a `version` cuando se pasa una `X.Y.Z` válida (o `vX.Y.Z`). Si algún archivo existente se fuera a sobrescribir con contenidos diferentes, imprime la lista de archivos modificados y pregunta `Overwrite these files and update? [y/N]` antes de escribir nada; responde `y`/`yes` para continuar o cualquier otra cosa para cancelar. `.env` se conserva.
+Desde la raíz de una aplicación existente, `laravel-blood --update [version]` actualiza el framework base (`vendor/laravel_bloodline/`), los archivos del esqueleto (excepto el generado `app/InstalledPackages.blood`) y los paquetes instalados a la última versión, o a `version` cuando se pasa una `X.Y.Z` válida (o `vX.Y.Z`). Si algún archivo base existente se fuera a sobrescribir con contenidos diferentes, imprime la lista de archivos modificados y pregunta `Overwrite these files and update? [y/N]` antes de escribir nada; responde `y`/`yes` para continuar o cualquier otra cosa para cancelar. `.env` y los overlays/docs de paquetes modificados se conservan. El centro de paquetes admin en `/admin/packages` también puede instalar/actualizar paquetes y actualizar el framework.
 
 Si trabajas desde el propio repositorio de Laravel Bloodline, compila el ejecutable una vez:
 
@@ -66,7 +68,7 @@ curl -s http://127.0.0.1:8080/api/health
 
 Ambos devuelven JSON como `{"status":"ok"}`.
 
-La página de inicio del esqueleto también tiene acciones **Iniciar sesión** y **Crear una cuenta** (además de enlaces **Iniciar sesión** y **Registrarse** en la cabecera) que apuntan a los formularios de autenticación del starter en `/login` y `/register`; una vez iniciada la sesión, la cabecera y la página de inicio cambian a **Account** y **Sign out**. También tiene un botón **Read the docs** en `local` y `testing`. Este botón enlaza a `/docs`, que redirige a `/docs/README.md`; los capítulos de la guía se sirven desde el directorio `docs/` incluido en `/docs/{file}` (por ejemplo `/docs/01-hello-world.md`) y las traducciones al español en `/docs/es/{file}` como HTML con estilo renderizado por el paquete visor `laravel_markdown` predeterminado (`vendor/laravel_markdown/`, `namespace markdown`). Los enlaces Markdown entre capítulos (`01-hello-world.md`, `02-language-basics.md`, ...) funcionan en el navegador, la barra del visor cambia entre English y Español, los encabezados reciben ids de ancla para enlaces de fragmento, y los bloques de código cercados de Blood, bash/sh, env, config, nginx, apache, JSON y XML se resaltan con colores de tokens para que los ejemplos destaquen en el visor. Las URL de los enlaces se comprueban por esquema (`http:`, `https:`, `mailto:` o rutas/fragmentos relativos; los esquemas inseguros se muestran como texto plano). Fuera de `local`/`testing` las rutas `/docs` no se registran, el visor responde `404` y la página de inicio oculta el enlace a la documentación.
+La página de inicio del esqueleto también tiene acciones **Iniciar sesión** y **Crear una cuenta** (además de enlaces **Iniciar sesión** y **Registrarse** en la cabecera) que apuntan a los formularios de autenticación del starter en `/login` y `/register`; una vez iniciada la sesión, la cabecera y la página de inicio cambian a **Account**, **Sign out** y (para admins) **Packages**. La app base crea un administrador verificado al arrancar desde `ADMIN_NAME`/`ADMIN_EMAIL`/`ADMIN_PASSWORD` (por defecto `Admin`, `admin@example.test`, `password`); abre `/admin/packages` para instalar/actualizar paquetes o actualizar el framework. Instala el paquete opcional `laravel_docs` para agregar el botón **Read the docs** a `/docs` (redirige a `/docs/README.md`); los capítulos se sirven desde el directorio `docs/` del paquete en `/docs/{file}` y las traducciones en `/docs/es/{file}` como HTML con estilo renderizado por `laravel_markdown`, con bloques de código resaltados y demos interactivas en `/docs/demo/{kind}`. Sin `laravel_docs`, `/docs` devuelve `404` y la página de inicio oculta el enlace. Consulta el [Capítulo 18](18-paquetes-y-admin.md).
 
 `blood run` carga `.env` en cada inicio (si el archivo existe; de lo contrario se aplican los valores predeterminados), se niega a arrancar cuando `APP_KEY` falta, sigue siendo el marcador, tiene menos de 32 bytes o es trivialmente débil fuera de `local`/`testing` (genéralo con `laravel-blood -k .` u `openssl rand -base64 32`), selecciona la base de datos desde `DB_CONNECTION` (`sqlite` por defecto, archivo `database.db`), restringe los archivos de base de datos SQLite y sus archivos auxiliares a `0600`, ejecuta las migraciones pendientes, configura las sesiones y se enlaza a `APP_HOST:APP_PORT`. Detenlo con `Ctrl-C`.
 
@@ -95,7 +97,7 @@ pub fn register_web_routes(mut application: laravel.Application<()>, settings: A
         web.name("health")
         web.get_action("/assets/app.css", app.ACTION_ASSET_CSS)
         web.name("assets.css")
-        // The starter registers /docs and /docs/{file} only when docs_enabled(settings.app_env).
+        // El paquete opcional laravel_docs registra /docs y /docs/{file} cuando está instalado.
 
         // Add a plain handler route:
         web.get("/hello/{name?}", hello_name)

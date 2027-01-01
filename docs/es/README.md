@@ -2,44 +2,56 @@
 
 Este directorio es la guía capítulo por capítulo para crear aplicaciones web con **Laravel Bloodline** y el [lenguaje de programación Blood](https://blood-lang.org/). Comienza con una aplicación "Hola, mundo" en funcionamiento y avanza hasta SQL, relaciones, autenticación, colas, eventos y despliegue en producción.
 
-El mismo directorio `docs/` se distribuye dentro de cada proyecto creado por el generador `laravel-blood`, así que puedes leerla sin conexión junto a tu código. La versión en inglés está en [`../README.md`](../README.md).
+Esta guía se distribuye con el paquete opcional `laravel_docs`. Instálalo para copiar el directorio `docs/` a tu aplicación y servir `/docs` en `local` y `testing` (deshabilitado en producción, `404`). La versión en inglés está en [`../README.md`](../README.md).
 
-El visor de documentación está disponible en `/docs` en `local` y `testing`; en producción está deshabilitado (`404`).
+## Primera instalación
 
-## Crear un proyecto
+Instala primero el ejecutable `laravel-blood` (ver el README del repositorio) y luego crea la aplicación base:
 
 ```sh
-# From the directory containing the built laravel-blood executable:
-./laravel-blood my-app
-cd my-app
+# Aplicación base mínima (auth local + centro de paquetes admin)
+laravel-blood my-app
 
+# O incluir paquetes opcionales al crearla
+laravel-blood my-docs-app --with laravel_docs
+laravel-blood my-full-app --with laravel_docs,laravel_ai
+
+cd my-app
 blood check
 blood test
+blood lint
 blood run     # http://127.0.0.1:8080/
 ```
+
+El instalador descarga el esqueleto de la aplicación, el framework base `laravel_bloodline` y el lockfile desde el repositorio público [`fefo-p/laravel-blood`](https://github.com/fefo-p/laravel-blood) en el tag de versión correspondiente (`v<VERSION>`). Los paquetes opcionales (`packages/`) solo se instalan con `--with`, con `laravel-blood package:install <nombre>` o desde el centro de paquetes admin. Solo el ejecutable `laravel-blood` se distribuye por separado.
 
 Qué crea la instalación:
 
 - `.env` copiado de `.env.example`, con `APP_NAME` actualizado a partir del nombre del directorio de destino (`my-app` → `APP_NAME="My App"`, `my_cool_app` → `APP_NAME="My Cool App"`; `.`/`..`/la raíz usan `Laravel Bloodline App` como valor de respaldo).
 - Una nueva `APP_KEY=base64:...` (32 bytes aleatorios, base64 estándar) escrita automáticamente durante la instalación, incluso sin `-k`.
 - `herd.yml` en la raíz del proyecto, con `name` igual al nombre del directorio, `php: '8.5'` y una sección `app_server` que ejecuta `blood run` en el puerto que asigne Laravel Herd (`APP_HOST`/`APP_PORT`). Herd con soporte de app-server puede servir la aplicación en `http://<nombre-del-directorio>.test` e iniciarla/detenerla bajo demanda.
+- Un usuario administrador verificado creado de forma idempotente al arrancar desde `ADMIN_NAME` / `ADMIN_EMAIL` / `ADMIN_PASSWORD` (por defecto `Admin`, `admin@example.test`, `password`). Puede abrir el centro de paquetes en `/admin/packages`. Cambia `ADMIN_PASSWORD` antes de desplegar.
 
 Opciones del instalador:
 
 ```sh
-./laravel-blood -v                  # or --version: laravel-blood 0.37.0 (Laravel Bloodline 0.37.0)
+./laravel-blood -v                  # or --version: laravel-blood 0.38.0 (Laravel Bloodline 0.38.0)
 ./laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 ./laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 ./laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
-./laravel-blood --update            # from an app root: update all app files to the latest release
-./laravel-blood --update 0.37.0     # from an app root: update to a specific version (v0.37.0 also accepted)
+./laravel-blood my-app --with laravel_docs # instalar paquetes opcionales al crear la app (repetible/lista con comas)
+./laravel-blood --update            # desde la raíz de una app: actualiza framework base + paquetes instalados
+./laravel-blood --update 0.38.0     # desde la raíz de una app: actualiza a una versión específica (v0.38.0 también aceptado)
+./laravel-blood package:list        # desde la raíz de una app: lista paquetes instalados y disponibles
+./laravel-blood package:install laravel_docs  # desde la raíz de una app: instala un paquete y sus dependencias
+./laravel-blood package:update [pkg] # desde la raíz de una app: actualiza un paquete o todos
 ./laravel-blood --help              # usage, options y comandos de la app
 ./laravel-blood migrate             # desde la raíz de la app: aplica migraciones pendientes
 ./laravel-blood migrate:status      # desde la raíz de la app: muestra el estado de migraciones
 ./laravel-blood make:model Post     # desde la raíz de la app: genera app/Models/Post.blood
 ```
 
-Desde la raíz de una aplicación existente, `laravel-blood --update` actualiza cada archivo generado (archivos del esqueleto de la aplicación, `vendor/laravel_bloodline/`, `vendor/laravel_markdown/`, `docs/`, `.env.example` y `package.lock`) a la última versión o a la versión pasada como argumento (`X.Y.Z`). Los archivos modificados se listan antes de escribir nada y el comando pregunta `Overwrite these files and update? [y/N]`; responde `y`/`yes` para aplicar la actualización, o cualquier otra cosa para cancelar sin cambiar archivos. `.env` queda intacto.
+Desde la raíz de una aplicación existente, `laravel-blood --update` actualiza el framework base (`vendor/laravel_bloodline/`) y los archivos del esqueleto (excepto el generado `app/InstalledPackages.blood`) y luego actualiza los paquetes instalados, a la última versión o a la versión pasada como argumento (`X.Y.Z`). Los archivos base modificados se listan antes de escribir nada y el comando pregunta `Overwrite these files and update? [y/N]`; responde `y`/`yes` para aplicar la actualización, o cualquier otra cosa para cancelar sin cambiar archivos. `.env` queda intacto; los overlays/docs de paquetes modificados localmente se preservan. El centro de paquetes admin en `/admin/packages` ofrece las mismas acciones de actualización de paquetes y framework.
 
 Si un `.env` existente ya contiene una `APP_KEY` real, rotarla con `-k` muestra una advertencia con el valor actual y pregunta `Replace existing APP_KEY with a newly generated value? [y/N]`; responde `y`/`yes` para reemplazarla o cualquier otra cosa/Enter/EOF para conservarla. Las claves de marcador iniciales (`laravel-bloodline-dev-key-change-me`) se reemplazan automáticamente durante una instalación nueva sin preguntar. Pasar `-k` contra un directorio de aplicación existente que tiene un `.env` actualiza solo la clave y no sobrescribe los archivos de la aplicación.
 
@@ -62,22 +74,21 @@ my-app/
   bootstrap/               # build_app / build_app_with
   config/                  # AppSettings and database helpers
   database/                # migrations, seeders
-  docs/                    # this guide
+  app/InstalledPackages.blood  # ganchos generados para paquetes instalados (no editar)
+  docs/                    # agregado por el paquete opcional laravel_docs; servido en /docs/{file}
   public/                  # entrypoint (laravel.main)
   resources/               # views and Tailwind CSS
   routes/                  # web and API action routes
   storage/                 # runtime placeholders
   tests/                   # feature tests
   vendor/
-    laravel_bloodline/     # framework package (namespace laravel)
+    laravel_bloodline/     # paquete framework base (namespace laravel)
       package.blood
       src/
-    laravel_markdown/      # Markdown document viewer package (namespace markdown)
-      package.blood
-      src/
+    <paquete-opcional>/    # agregado bajo demanda, p. ej. laravel_docs + laravel_markdown o laravel_ai
 ```
 
-Solo los archivos bajo `app/` usan `namespace app`. Los archivos del esqueleto (`config/`, `bootstrap/`, `routes/`, `resources/views/`, `public/`, `database/migrations/`, `tests/Feature/`) usan `namespace laravel` en la aplicación inicial, igual que el espacio de nombres del framework. El framework en sí vive en `vendor/laravel_bloodline/` con su propio manifiesto de paquete y su espacio de nombres (`namespace laravel`), y el visor Markdown predeterminado vive en `vendor/laravel_markdown/` (`namespace markdown`). Los paquetes futuros se pueden colocar en `vendor/<name>/` con su propio `package.blood` y su propio espacio de nombres; el workspace incluye `vendor/*` automáticamente y agregas una dependencia `.Path` en `package.blood` cuando quieres usar uno. Consulta el [Capítulo 3](03-project-layout-and-effects.md#paquetes-y-el-directorio-vendor).
+Solo los archivos bajo `app/` usan `namespace app`. Los archivos del esqueleto (`config/`, `bootstrap/`, `routes/`, `resources/views/`, `public/`, `database/migrations/`, `tests/Feature/`) usan `namespace laravel` en la aplicación inicial, igual que el espacio de nombres del framework. El framework en sí vive en `vendor/laravel_bloodline/` con su propio manifiesto de paquete y su espacio de nombres (`namespace laravel`). Los paquetes opcionales first-party se instalan en `vendor/<name>/` mediante el gestor de paquetes (centro admin o CLI), que agrega su dependencia `.Path` a `package.blood`, aplica sus archivos `overlay/` y regenera `app/InstalledPackages.blood`. Consulta el [Capítulo 3](03-project-layout-and-effects.md#paquetes-y-el-directorio-vendor) y el [Capítulo 18](18-paquetes-y-admin.md).
 
 ## Mapa de capítulos
 
@@ -99,7 +110,8 @@ Léelos en orden si eres nuevo en Blood o en el framework. Cada capítulo es lo 
 14. [Extras de la plataforma](14-platform-extras.md) — límite de peticiones, URLs firmadas, localización, tareas programadas, almacenamiento/subidas, cliente HTTP saliente y fakes, soft deletes, factorías/seeders, comandos de scaffolding y validación de configuración.
 15. [Autenticación, cifrado, respuestas resilientes y escala](15-auth-crypto-responses-scale.md) — cifrado AES-GCM y sesiones cifradas, rehash de contraseñas/tokens API/tokens de acción, problem+json/SSE/compresión/ETag/request-id/mantenimiento/páginas de error, métricas/salud, colas, bloqueos/etiquetas de caché, consultas CTE/subconsulta/full-text, route model binding, mailables y notificaciones.
 16. [Auditoría externa de seguridad y funcionalidad](16-auditoria-externa-seguridad-funcionalidad.md) — brechas frente a Laravel/Rust/Go y guía paso a paso de verificación externa.
-17. [Páginas de demostración interactivas](17-demo-playground.md) — formularios y botones que envían correo, encolan eventos/correos/notificaciones, muestran la configuración efectiva y registran cada acción en el log.
+17. [Páginas de demostración interactivas](17-demo-playground.md) — formularios y botones que envían correo, encolan eventos/correos/notificaciones, muestran la configuración efectiva y registran cada acción en el log (se instalan con `laravel_docs`).
+18. [Paquetes y administración](18-paquetes-y-admin.md) — framework base vs paquetes opcionales, catálogo/comandos CLI, el centro `/admin/packages`, usuario admin por defecto y actualización de paquetes y framework.
 
 English: [English](../README.md).
 

@@ -39,11 +39,6 @@ Package {
             source: .Path { path: "./vendor/laravel_bloodline" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
         }
-        Dep {
-            name: "laravel_markdown"
-            source: .Path { path: "./vendor/laravel_markdown" }
-            caps: []
-        }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
@@ -62,7 +57,7 @@ Package {
 - `package.lock` pins those external dependencies (14 with `crypto`). Keep it committed and run `blood pkg lock` after manifest changes.
 - `sql.sqlite.Memory`/`sql.sqlite.Open` need `std.sys.Random` (provided by `std.sys.Host` at runtime; add `std.sys.Random.Fixed` to SQLite test scopes). PostgreSQL's `sql.pg` pool needs `crypto.Crypto` and `tls.Tls`: `public/index.blood` wraps `main` in `provide { std.sys.Host, crypto.Unaudited, tls.Unaudited }` (swap in audited layers or `tls.Disabled` to fail closed).
 
-The framework lives in `vendor/laravel_bloodline/`:
+The base framework lives in `vendor/laravel_bloodline/`:
 
 ```text
 vendor/
@@ -72,14 +67,12 @@ vendor/
       application.blood  # Application, Actions, HandlerError
       routing.blood      # Router, resources, redirects
       http.blood         # Request, Response, Input, Cookie
+      packages.blood     # package catalog and package manager
+      package_source.blood # release source provider (Git/Directory/None)
       ...
-  laravel_markdown/
-    package.blood        # name: "laravel_markdown", namespace markdown sources
-    src/
-      markdown.blood     # Markdown -> HTML document renderer for /docs
 ```
 
-The generated app installs `laravel_markdown` by default and depends on it in `package.blood` (`Dep` entry shown above). Mentioning a package in code without a `deps`/`test_deps` entry fails `blood check` with `rejected undeclared_dep`.
+The generated base app installs only `laravel_bloodline`; optional first-party packages are installed on demand into `vendor/<package>/` (for example `laravel_docs` with its dependency `laravel_markdown`, `laravel_ai`, `laravel_graphql`, `laravel_aws`, ...). The package manager adds the matching `.Path` dep to `package.blood`, applies the package's `overlay/` files, copies docs when declared, and regenerates `app/InstalledPackages.blood`. Mentioning a package in code without a `deps`/`test_deps` entry fails `blood check` with `rejected undeclared_dep`. See [Chapter 18](18-packages-and-admin.md) for the catalog and admin/CLI workflows.
 
 ### Adding a future package
 
