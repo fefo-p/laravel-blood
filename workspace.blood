@@ -1,6 +1,6 @@
 Workspace {
     members: ["framework", "markdown", "cli"]
-    toolchain: "0.0.27"
+    toolchain: "0.0.30"
     grants: [
         Grant { via: ["sql.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
         Grant { via: ["sql.pg", "pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }

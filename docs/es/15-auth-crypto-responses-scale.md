@@ -204,7 +204,7 @@ let matches: Vec<Post> = QueryBuilder.table("posts").where_full_text(["title", "
 let delivered: u64 = QueryBuilder.table("posts").order_by_asc("id").chunk<Post>(100, { batch => true })?
 ```
 
-La búsqueda full-text usa `LIKE` en SQLite, `to_tsvector`/`plainto_tsquery` en PostgreSQL y `MATCH ... AGAINST` en MySQL. `chunk` pagina sin cargar todo y se detiene si el cuerpo devuelve `false`. Los predicados correlacionados comparan dos columnas citando cada segmento (`"posts"."user_id" = "users"."id"`); `bsqlite` 0.0.27 ejecuta correlaciones de igualdad en `EXISTS`/`IN`, mientras que las comparaciones correlacionadas con `<`/`>`/`<=`/`>=` se compilan para todos los dialectos y se ejecutan en PostgreSQL/MySQL (limitación conocida de `bsqlite`).
+La búsqueda full-text usa `LIKE` en SQLite, `to_tsvector`/`plainto_tsquery` en PostgreSQL y `MATCH ... AGAINST` en MySQL. `chunk` pagina sin cargar todo y se detiene si el cuerpo devuelve `false`. Los predicados correlacionados comparan dos columnas citando cada segmento (`"posts"."user_id" = "users"."id"`); `bsqlite` 0.0.30 ejecuta correlaciones de igualdad en `EXISTS`/`IN`, mientras que las comparaciones correlacionadas con `<`/`>`/`<=`/`>=` se compilan para todos los dialectos y se ejecutan en PostgreSQL/MySQL (limitación conocida de `bsqlite`).
 
 ## Route model binding
 
@@ -335,4 +335,4 @@ let presence: BroadcastAuth = Reverb.presence_auth(
 
 ## Límites conocidos
 
-Los bucles `work_loop`/`daemon` no incluyen un supervisor de procesos: ejecútalos bajo systemd/supervisor o un comando `blood run`. El hub local no abre sockets por sí solo (necesita una ruta `http.Exchange`/`StreamApp` con upgrade) y en SQLite/bsqlite 0.0.27 las correlaciones con `<`/`>` en subconsultas requieren PostgreSQL/MySQL para ejecutarse en vivo.
+Los bucles `work_loop`/`daemon` no incluyen un supervisor de procesos: ejecútalos bajo systemd/supervisor o un comando `blood run`. El hub local no abre sockets por sí solo (necesita una ruta `http.Exchange`/`StreamApp` con upgrade) y en SQLite/bsqlite 0.0.30 las correlaciones con `<`/`>` en subconsultas requieren PostgreSQL/MySQL para ejecutarse en vivo.

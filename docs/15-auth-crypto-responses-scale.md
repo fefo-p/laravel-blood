@@ -231,7 +231,7 @@ let matches: Vec<Post> = QueryBuilder.table("posts")
 let delivered: u64 = QueryBuilder.table("posts").order_by_asc("id").chunk<Post>(100, { batch => true })?
 ```
 
-CTEs render before `SELECT`/`count`/`exists` with their parameters first; subqueries are validated and bound in order. Correlated predicates compare two quoted columns (`"posts"."user_id" = "users"."id"`); bsqlite 0.0.27 executes equality correlations in `EXISTS`/`IN`, while correlated `<`/`>`/`<=`/`>=` comparisons compile for every dialect and execute on PostgreSQL/MySQL (a known bsqlite limitation).
+CTEs render before `SELECT`/`count`/`exists` with their parameters first; subqueries are validated and bound in order. Correlated predicates compare two quoted columns (`"posts"."user_id" = "users"."id"`); bsqlite 0.0.30 executes equality correlations in `EXISTS`/`IN`, while correlated `<`/`>`/`<=`/`>=` comparisons compile for every dialect and execute on PostgreSQL/MySQL (a known bsqlite limitation).
 
 ## Route model binding
 
@@ -382,4 +382,4 @@ let presence: BroadcastAuth = Reverb.presence_auth(
 
 ## Known limits
 
-`work_loop`/`daemon` loops do not include a process supervisor: run them under systemd/supervisor or a `blood run` command. The local hub opens no sockets itself (it needs an `http.Exchange`/`StreamApp` upgrade route), and on SQLite/bsqlite 0.0.27 `<`/`>` subquery correlations require PostgreSQL/MySQL for live execution.
+`work_loop`/`daemon` loops do not include a process supervisor: run them under systemd/supervisor or a `blood run` command. The local hub opens no sockets itself (it needs an `http.Exchange`/`StreamApp` upgrade route), and on SQLite/bsqlite 0.0.30 `<`/`>` subquery correlations require PostgreSQL/MySQL for live execution.

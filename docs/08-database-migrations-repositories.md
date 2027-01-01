@@ -167,7 +167,7 @@ let removed: bool = laravel.SqlRepository.delete(note_repository(), created.id.t
 let removed_count: u64 = laravel.SqlRepository.delete_where(note_repository(), "views", sql.int(0))?
 ```
 
-- Values are always bound (`?`, rewritten by `sql.pg`); identifiers come from trusted repository configuration and are quoted per dialect (`"` on SQLite/PostgreSQL, backticks on MySQL). On SQLite in Blood 0.0.27, missing schema objects (tables, columns, indexes, views, triggers) fail with `sql.Error.Usage`; `sql.Error.NotFound` is reserved for missing rows.
+- Values are always bound (`?`, rewritten by `sql.pg`); identifiers come from trusted repository configuration and are quoted per dialect (`"` on SQLite/PostgreSQL, backticks on MySQL). On SQLite in Blood 0.0.30, missing schema objects (tables, columns, indexes, views, triggers) fail with `sql.Error.Usage`; `sql.Error.NotFound` is reserved for missing rows.
 - SQLite/PostgreSQL use `INSERT/UPDATE ... RETURNING` for one-round-trip generated ids and stored rows. MySQL (no `RETURNING`) uses `LAST_INSERT_ID()` + re-select for inserts and re-select after updates.
 - `save(model)` updates by id when the row exists, otherwise inserts with that explicit id; a zero id inserts with a generated id. `insert_with_id` always uses the explicit id (and does not advance PostgreSQL identity sequences).
 - Misconfiguration (wrong value count, empty table/column, empty `IN`) fails `sql.Error.Usage`; database errors propagate as typed `sql.Error` values.

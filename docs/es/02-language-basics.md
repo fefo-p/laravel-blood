@@ -1,6 +1,6 @@
 # 02 — Conceptos básicos del lenguaje Blood
 
-Este capítulo es un recorrido rápido y práctico por Blood 0.0.27 orientado a escribir aplicaciones de Laravel Bloodline. La guía completa del lenguaje está disponible con `blood guide language`, `blood guide ownership` y `blood guide effects`.
+Este capítulo es un recorrido rápido y práctico por Blood 0.0.30 orientado a escribir aplicaciones de Laravel Bloodline. La guía completa del lenguaje está disponible con `blood guide language`, `blood guide ownership` y `blood guide effects`.
 
 ## Archivos, espacios de nombres y visibilidad
 
@@ -128,7 +128,7 @@ let total: u64 = evens.fold(0, { acc, n => acc + n })
 ```
 
 - Las closures se pasan directamente a las llamadas (`xs.filter { x => ... }`). Un puntero a función almacenado (`fn(T) -> U`) no puede capturar variables locales.
-- Las funciones genéricas declaran límites: `fn twice<T>(x: T, f: T -> T) -> T { f(f(x)) }`. En Blood 0.0.27, un simple `<T>` requiere `Discard`; usa `<T: ?Discard>` cuando se permiten valores lineales.
+- Las funciones genéricas declaran límites: `fn twice<T>(x: T, f: T -> T) -> T { f(f(x)) }`. En Blood 0.0.30, un simple `<T>` requiere `Discard`; usa `<T: ?Discard>` cuando se permiten valores lineales.
 - Los callbacks almacenados que devuelven valores propios desde argumentos prestados usan parámetros `move` y a menudo necesitan `.clone()` en el límite del llamador; el framework muestra este patrón en `Application.handle_owned` y `Queue.work`.
 
 ## Propiedad en una página
