@@ -98,11 +98,22 @@ pub fn report_migration_failure(
     report_error(message)
 }
 
+/// Loads configuration with the documented `.env.{APP_ENV}` cascade. The base `.env` supplies
+/// `APP_ENV` (unless overridden by the process environment), then `Config.load_cascade` overlays
+/// the environment-specific file.
+pub fn load_console_cascade(env_path: str) -> Result<laravel.Config, laravel.ConfigError>
+    needs { std.sys.Env, std.sys.Fs } {
+    let outcome: Result<laravel.Config, laravel.ConfigError> = try {
+        let base: laravel.Config = laravel.Config.load(env_path.clone(), laravel.config_keys())?
+        let env_name: str = base.get("APP_ENV", "local")
+        .Ok(laravel.Config.load_cascade(env_path, env_name, laravel.config_keys())?)
+    } catch { err => .Err(err) }
+    outcome
+}
+
 fn load_console_config(command: str) -> Option<laravel.Config>
     needs { std.sys.Env, std.sys.Fs, laravel.Log, std.sys.Stdio } {
-    let loaded: Result<laravel.Config, laravel.ConfigError> = try {
-        .Ok(laravel.Config.load(".env", laravel.config_keys())?)
-    } catch { err => .Err(err) }
+    let loaded: Result<laravel.Config, laravel.ConfigError> = laravel.console.load_console_cascade(".env")
     match loaded {
         .Ok(config) => .Some(config),
         .Err(err) => {
@@ -173,17 +184,7 @@ pub fn main() -> u8 {
             return 0
         }
         if command == "config:validate" {
-            let loaded: Result<laravel.Config, laravel.ConfigError> = try {
-                .Ok(laravel.Config.load_cascade(
-                    ".env",
-                    std.sys.Env.var("APP_ENV") ?? "local",
-                    laravel.config_keys(),
-                )?)
-            } catch { err => .Err(err) }
-            let config: laravel.Config = match loaded {
-                .Ok(config) => config,
-                .Err(err) => return report_error("console command `config:validate` failed: ${err.message}"),
-            }
+            let .Some(config) = load_console_config(command) else { return 1 }
             let settings: laravel.AppSettings = laravel.AppSettings.from_config(config)
             laravel.Log.set_min_level(settings.log_level)
             let problems: Vec<str> = config.check([

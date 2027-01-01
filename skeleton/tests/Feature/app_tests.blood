@@ -101,6 +101,19 @@ test "console migrate:rollback parses the post-command step argument" {
     assert laravel.console.parse_rollback_steps(["2", "ignored"]) == 2
 }
 
+test "console config cascade loads the APP_ENV-specific env file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("console-cascade")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env_path: str = std.path.join(std.r#test.TempDir.path(dir), ".env")
+        std.sys.write_text(env_path, "APP_ENV=staging\nAPP_NAME=Base\n")?
+        std.sys.write_text("$env_path.staging", "APP_NAME=Staging\nDB_DATABASE=staging.db\n")?
+        let config: laravel.Config = laravel.console.load_console_cascade(env_path)?
+        assert config.get("APP_NAME", "") == "Staging"
+        assert config.get("DB_DATABASE", "") == "staging.db"
+    }
+}
+
 test "home, health, API health, and compiled CSS respond" {
     provide {
         WallClock(1_798_649_897_123_456_789),
