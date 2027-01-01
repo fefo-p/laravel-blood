@@ -3,9 +3,9 @@ namespace app
 // Admin package center: only authenticated users with `is_admin` can list, install, and update
 // optional packages or update the base framework. Every action is audited to the application log.
 
-priv fn admin_flash_redirect(req: laravel.Request, settings: laravel.AppSettings, location: str, message: str) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+priv fn admin_flash_redirect(req: laravel.Request, settings: laravel.AppSettings, location: str, message: str) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let now: u64 = now_ms()
-    let session: laravel.Session = start_session(req, now)?
+    let session: laravel.Session = start_session(req, settings, now)?
     session.flash("flash", message)
     let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
     laravel.Response.see_other(location).with_cookie(cookie)
@@ -15,7 +15,7 @@ priv fn admin_flash_redirect(req: laravel.Request, settings: laravel.AppSettings
 /// authenticated non-admins receive 403.
 pub fn require_admin(req: laravel.Request, settings: laravel.AppSettings) -> Option<laravel.Response> needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let now: u64 = now_ms()
-    let session: laravel.Session = start_session(req, now)?
+    let session: laravel.Session = start_session(req, settings, now)?
     if !session_authenticated(session, settings)? {
         if req.wants_json() {
             return .Some(laravel.error_response(req, 401, "Unauthenticated"))
@@ -181,7 +181,7 @@ pub fn admin_packages_page(req: laravel.Request, settings: laravel.AppSettings) 
 
 pub fn admin_install_package(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock, std.sys.Fs, laravel.PackageSource, laravel.Log } fails { sql.Error } {
     if require_admin(req, settings)? is .Some(res) { return res }
-    let session: laravel.Session = start_session(req, now_ms())?
+    let session: laravel.Session = start_session(req, settings, now_ms())?
     let user_id: u64 = laravel.Auth.id(session) ?? 0
     let package_id: str = req.input_value("package") ?? ""
     if !laravel.is_known_package(package_id) {
@@ -220,7 +220,7 @@ pub fn admin_install_package(req: laravel.Request, settings: laravel.AppSettings
 
 pub fn admin_update_package(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock, std.sys.Fs, laravel.PackageSource, laravel.Log } fails { sql.Error } {
     if require_admin(req, settings)? is .Some(res) { return res }
-    let session: laravel.Session = start_session(req, now_ms())?
+    let session: laravel.Session = start_session(req, settings, now_ms())?
     let user_id: u64 = laravel.Auth.id(session) ?? 0
     let target: str = req.input_value("package") ?? "all"
     let update_all: bool = target.trim().len() == 0 || target.trim() == "all"
@@ -264,7 +264,7 @@ pub fn admin_update_package(req: laravel.Request, settings: laravel.AppSettings)
 
 pub fn admin_update_framework(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock, std.sys.Fs, laravel.PackageSource, laravel.Log } fails { sql.Error } {
     if require_admin(req, settings)? is .Some(res) { return res }
-    let session: laravel.Session = start_session(req, now_ms())?
+    let session: laravel.Session = start_session(req, settings, now_ms())?
     let user_id: u64 = laravel.Auth.id(session) ?? 0
     let acquired: Result<laravel.AcquiredSource, laravel.PackageSourceError> = try {
         .Ok(laravel.PackageSource.acquire()?)

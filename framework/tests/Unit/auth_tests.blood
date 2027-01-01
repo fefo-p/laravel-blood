@@ -71,6 +71,24 @@ test "auth remember flag and gates authorize authenticated users" {
     assert !Gate.check(gate, resumed, "missing", "post:1")
 }
 
+test "remember-me cookies bind user id to credential and expiry" {
+    let secret: str = "remember-secret"
+    let cookie: Cookie = Auth.remember_cookie(secret, 9, "hash-1", 1_000, 100, true)
+    assert cookie.name == "laravel_remember" && cookie.max_age == .Some(1) && cookie.secure && cookie.http_only
+    let req: Request = Request.get("/").with_cookie("laravel_remember", cookie.value.clone())
+    assert Auth.user_from_remember(req.clone(), secret, "hash-1", 1099) == .Some(9)
+    assert Auth.user_from_remember(req.clone(), secret, "hash-2", 1099) is .None
+    assert Auth.user_from_remember(req.clone(), secret, "hash-1", 1_100) is .None
+    assert Auth.user_from_remember(req.clone(), "other-secret", "hash-1", 1099) is .None
+    let .Some(subject) = Auth.remember_subject(req.clone(), secret, 1099) else { assert false; return }
+    assert subject.user_id == 9
+    assert Auth.remember_credential_matches(subject.clone(), "hash-1")
+    assert !Auth.remember_credential_matches(subject, "hash-2")
+    let legacy: Cookie = Cookie.new("laravel_remember", CookieSigner.new(secret).sign("9|1100")).max_age(1)
+    let legacy_req: Request = Request.get("/").with_cookie("laravel_remember", legacy.value)
+    assert Auth.user_from_remember(legacy_req, secret, "hash-1", 1099) is .None
+}
+
 test "password hasher derives and verifies salted PBKDF2 hashes" {
     let hasher: PasswordHasher = PasswordHasher.new().with_iterations(1_000)
     let encoded: str = hasher.hash("correct horse", "fixed-salt")?

@@ -258,28 +258,58 @@ pub fn Auth.require_guest(req: Request, now_ms: u64, redirect: str) -> Option<Re
     .Some(Response.redirect(redirect))
 }
 
-/// Resolves the authenticated user from a signed remember-me cookie when no session is present.
-pub fn Auth.user_from_remember(req: Request, secret: str, now_ms: u64) -> Option<u64> {
+/// Verified, unexpired remember-me payload: the user id plus the credential fingerprint bound
+/// into the cookie.
+@derive(Eq, Show)
+pub struct RememberSubject {
+    pub user_id: u64,
+    pub credential_fingerprint: str,
+}
+
+priv fn remember_fingerprint(credential: str) -> str {
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(credential))
+    std.enc.hex_str(digest)
+}
+
+/// Parses and verifies a signed, unexpired `laravel_remember` cookie without checking the user's
+/// current credential.
+pub fn Auth.remember_subject(req: Request, secret: str, now_ms: u64) -> Option<RememberSubject> {
     let .Some(raw) = req.signed_cookie(CookieSigner.new(secret), "laravel_remember") else { return .None }
-    let pipe: u64 = raw.find("|") ?? return .None
-    let id_text: str = raw[..pipe].clone()
-    let expires_text: str = raw[pipe + 1..].clone()
-    let user_id: u64 = std.num.parse_u64(id_text.trim()) catch {
+    let parts: Vec<str> = raw.split("|")
+    if parts.len() != 4 || parts[0].clone() != "v2" { return .None }
+    let user_id: u64 = std.num.parse_u64(parts[1].trim()) catch {
         std.Malformed { .. } => return .None,
         std.Overflow { .. } => return .None,
     }
-    let expires: u64 = std.num.parse_u64(expires_text.trim()) catch {
+    let expires: u64 = std.num.parse_u64(parts[2].trim()) catch {
         std.Malformed { .. } => return .None,
         std.Overflow { .. } => return .None,
     }
     if now_ms >= expires { return .None }
-    .Some(user_id)
+    let fingerprint: str = parts[3].trim().clone()
+    if fingerprint.len() != 64 { return .None }
+    .Some(RememberSubject { user_id, credential_fingerprint: fingerprint })
 }
 
-/// Creates a signed long-lived remember-me cookie (`laravel_remember`) carrying user id and expiry.
-pub fn Auth.remember_cookie(secret: str, user_id: u64, ttl_ms: u64, now_ms: u64, secure: bool) -> Cookie {
+/// Whether `subject`'s bound fingerprint matches the user's current credential (password hash or
+/// email), in constant time.
+pub fn Auth.remember_credential_matches(subject: RememberSubject, credential: str) -> bool {
+    constant_time_eq(subject.credential_fingerprint.trim().clone(), remember_fingerprint(credential))
+}
+
+/// Resolves the authenticated user from a signed remember-me cookie when the cookie is valid for
+/// `credential` (for example the user's current password hash) and unexpired at `now_ms`.
+pub fn Auth.user_from_remember(req: Request, secret: str, credential: str, now_ms: u64) -> Option<u64> {
+    let .Some(subject) = Auth.remember_subject(req, secret, now_ms) else { return .None }
+    if !Auth.remember_credential_matches(subject, credential) { return .None }
+    .Some(subject.user_id)
+}
+
+/// Creates a signed long-lived remember-me cookie (`laravel_remember`) carrying user id, expiry,
+/// and a fingerprint of `credential` (typically the user's current password hash).
+pub fn Auth.remember_cookie(secret: str, user_id: u64, credential: str, ttl_ms: u64, now_ms: u64, secure: bool) -> Cookie {
     let expires: u64 = if now_ms > std.u64.MAX - ttl_ms { std.u64.MAX } else { now_ms + ttl_ms }
-    let payload: str = "$user_id|$expires"
+    let payload: str = "v2|$user_id|$expires|${remember_fingerprint(credential)}"
     let signed: str = CookieSigner.new(secret).sign(payload)
     let cookie: Cookie = Cookie.new("laravel_remember", signed).max_age(ttl_ms / 1000)
     if secure { cookie.secure() } else { cookie }

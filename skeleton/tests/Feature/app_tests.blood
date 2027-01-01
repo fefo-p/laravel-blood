@@ -600,6 +600,13 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
         )
         assert logged_in.status_is(303) && logged_in.location() == .Some("/")
         assert fresh.cookie("laravel_remember") is .Some(_)
+        let remembered_value: str = fresh.cookie("laravel_remember") ?? ""
+        assert remembered_value.len() > 0
+        let remembered_client: laravel.TestClient = laravel.TestClient.new()
+        remembered_client.set_cookie("laravel_remember", remembered_value.clone())
+        let restored: laravel.TestResponse = remembered_client.get(application, "/account")
+        assert restored.status_is(200) && restored.see("ada@example.com")
+        assert remembered_client.cookie("laravel_session") is .Some(_)
         let account: laravel.TestResponse = fresh.get(application, "/account")
         assert account.status_is(200) && account.see("ada@example.com") && account.see("verified")
         let account_csrf: str = form_token(account.text() ?? "")
@@ -638,6 +645,10 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
             "_token=$reset_csrf&token=$reset_token&email=ada%40example.com&password=anotherpass123&password_confirmation=anotherpass123",
         )
         assert replay.status_is(303) && replay.location() == .Some("/password/forgot")
+        let stale_client: laravel.TestClient = laravel.TestClient.new()
+        stale_client.set_cookie("laravel_remember", remembered_value.clone())
+        let stale_account: laravel.TestResponse = stale_client.get(application, "/account")
+        assert stale_account.status_is(302) && stale_account.location() == .Some("/login")
         let login_csrf3: str = form_token(fresh.get(application, "/login").text() ?? "")
         let new_login: laravel.TestResponse = fresh.post_form(
             application,

@@ -16,10 +16,19 @@ pub struct WebContext {
 }
 
 /// Lazily reclaims expired sessions before beginning a new one, keeping the session table
-/// bounded without a separate scheduler.
-pub fn start_session(req: laravel.Request, now: u64) -> laravel.Session needs { laravel.Sessions } fails { sql.Error } {
+/// bounded without a separate scheduler. When the session is a guest and carries a valid
+/// `laravel_remember` cookie bound to the current password hash, the remembered user is logged in.
+pub fn start_session(req: laravel.Request, settings: laravel.AppSettings, now: u64) -> laravel.Session needs { sql.Db, laravel.Sessions } fails { sql.Error } {
     let _expired: u64 = laravel.Sessions.gc(now)?
-    laravel.Sessions.begin(req, now)?
+    let session: laravel.Session = laravel.Sessions.begin(req, now)?
+    if laravel.Auth.check(session) { return session }
+    let .Some(subject) = laravel.Auth.remember_subject(req, settings.app_key, now) else { return session }
+    let .Some(user) = user_by_id(subject.user_id.to_i64())? else { return session }
+    if !laravel.Auth.remember_credential_matches(subject.clone(), user.password_hash) { return session }
+    if settings.require_email_verification && user.email_verified_at_ms is .None { return session }
+    let remembered: laravel.Session = session
+    laravel.Auth.login_remember(mut remembered, subject.user_id)
+    remembered
 }
 
 /// Whether `session` belongs to an authenticated user allowed to access the app. When
@@ -37,7 +46,7 @@ pub fn session_authenticated(session: laravel.Session, settings: laravel.AppSett
 /// Like `Auth.require_user`, but also denies unverified accounts when email verification is
 /// required. Stale unverified sessions are cleared before redirecting to `redirect`.
 pub fn require_verified_user(req: laravel.Request, settings: laravel.AppSettings, now: u64, redirect: str) -> Option<laravel.Response> needs { sql.Db, laravel.Sessions } fails { sql.Error } {
-    let session: laravel.Session = start_session(req, now)?
+    let session: laravel.Session = start_session(req, settings, now)?
     if session_authenticated(session, settings)? { return .None }
     if laravel.Auth.check(session) {
         let cleared: laravel.Session = session
@@ -62,7 +71,7 @@ pub fn require_verified_user(req: laravel.Request, settings: laravel.AppSettings
 /// Like `Auth.require_guest`, but treats an unverified session as a guest when email verification
 /// is required so the user can still reach the login and registration pages.
 pub fn require_verified_guest(req: laravel.Request, settings: laravel.AppSettings, now: u64, redirect: str) -> Option<laravel.Response> needs { sql.Db, laravel.Sessions } fails { sql.Error } {
-    let session: laravel.Session = start_session(req, now)?
+    let session: laravel.Session = start_session(req, settings, now)?
     if !session_authenticated(session, settings)? { return .None }
     if req.wants_json() {
         return .Some(laravel.error_response(req, 403, "Already authenticated"))
@@ -74,7 +83,7 @@ pub fn require_verified_guest(req: laravel.Request, settings: laravel.AppSetting
 /// the CSRF token for forms.
 pub fn begin_web(req: laravel.Request, settings: laravel.AppSettings) -> WebContext needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let now: u64 = now_ms()
-    let session: laravel.Session = start_session(req, now)?
+    let session: laravel.Session = start_session(req, settings, now)?
     let flash: str = session.get("flash") ?? ""
     let authenticated: bool = session_authenticated(session, settings)?
     let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
