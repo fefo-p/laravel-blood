@@ -56,6 +56,43 @@ test "S3Disk signs requests and handles put, get, exists, delete, and presigned 
     }
 }
 
+test "S3 SigV4 canonical URI preserves existing percent-escapes" {
+    let creds: AwsCredentials = AwsCredentials.new("AKIAKEY", "SECRET")
+    let signed: AwsSigned = aws_sign_v4(
+        "GET",
+        "https://s3.example.test/assets/docs/a%20b%2fc.txt",
+        "s3",
+        "us-east-1",
+        [],
+        [],
+        creds.clone(),
+        1_369_353_600,
+    )
+    assert signed.canonical_request.contains("/assets/docs/a%20b%2Fc.txt")
+    assert !signed.canonical_request.contains("%2520")
+    let malformed: AwsSigned = aws_sign_v4(
+        "GET",
+        "https://s3.example.test/assets/docs/a%zz.txt",
+        "s3",
+        "us-east-1",
+        [],
+        [],
+        creds.clone(),
+        1_369_353_600,
+    )
+    assert malformed.canonical_request.contains("/assets/docs/a%25zz.txt")
+    let presigned: str = aws_presign_v4(
+        "GET",
+        "https://s3.example.test/assets/docs/a%20b.txt",
+        "s3",
+        "us-east-1",
+        60,
+        creds,
+        1_369_353_600,
+    )
+    assert presigned.contains("X-Amz-Signature=")
+}
+
 test "SQS client sends JSON protocol requests and SqsQueue drains jobs" {
     let config: SqsConfig = SqsConfig.new("https://sqs.example.test/123456789012/jobs", "us-east-1", "AKIAKEY", "SECRET")
     let from_conf: SqsConfig = SqsConfig.from_config(Config.from_pairs([
