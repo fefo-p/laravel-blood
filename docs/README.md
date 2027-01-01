@@ -35,13 +35,13 @@ What installation creates:
 Installer options:
 
 ```sh
-laravel-blood -v                  # or --version: laravel-blood 0.39.0 (Laravel Bloodline 0.39.0)
+laravel-blood -v                  # or --version: laravel-blood 0.40.0 (Laravel Bloodline 0.40.0)
 laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
 laravel-blood my-app --with laravel_docs  # install optional packages at creation (repeatable/comma list)
 laravel-blood --update            # from an app root: update framework base + installed packages
-laravel-blood --update 0.39.0     # from an app root: update to a specific version (v0.39.0 also accepted)
+laravel-blood --update 0.40.0     # from an app root: update to a specific version (v0.40.0 also accepted)
 laravel-blood package:list        # from an app root: list installed and available packages
 laravel-blood package:install laravel_docs  # from an app root: install a package and its dependencies
 laravel-blood package:update [pkg] # from an app root: update one package or all installed packages
@@ -107,7 +107,7 @@ Read in order if you are new to Blood or to the framework. Each chapter is self-
 15. [Auth, encryption, resilient responses, and scale](15-auth-crypto-responses-scale.md) — AES-GCM encryption and encrypted sessions, password rehash/API tokens/action tokens, problem+json/SSE/compression/ETag/request-id/maintenance/error pages, metrics/health, queues, cache locks/tags, CTE/subquery/full-text queries, route model binding, mailables, and notifications.
 16. [External security and functional audit](16-external-security-functional-audit.md) — parity gaps vs Laravel/Rust/Go and step-by-step external verification guide.
 17. [Interactive demo pages](17-demo-playground.md) — forms and buttons that send mail, queue events/emails/notifications, show the effective configuration, and log every action (installed with `laravel_docs`).
-18. [Packages and admin](18-packages-and-admin.md) — base framework vs optional packages, catalog/CLI commands, the `/admin/packages` center, default admin user, and updating packages and the framework.
+18. [Packages and admin](18-packages-and-admin.md) — base framework vs optional packages, catalog/CLI commands, creating custom packages, the `/admin/packages` center, default admin user, and updating packages and the framework.
 
 Spanish: [Guía de Laravel Bloodline](es/README.md).
 

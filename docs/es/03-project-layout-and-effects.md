@@ -76,7 +76,7 @@ La aplicación base generada instala solo `laravel_bloodline`; los paquetes opci
 
 ### Agregar un paquete futuro
 
-Para agregar un paquete (por ejemplo un paquete interno de facturación), crea `vendor/acme_billing/` con su propio `package.blood`:
+Para agregar un paquete (por ejemplo un paquete interno de facturación), crea `vendor/acme_billing/` con su propio `package.blood` (consulta el [Capítulo 18](18-paquetes-y-admin.md#crear-un-paquete-personalizado) para el recorrido completo de paquetes personalizados):
 
 ```blood
 // vendor/acme_billing/package.blood

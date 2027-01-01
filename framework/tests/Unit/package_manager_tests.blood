@@ -19,6 +19,14 @@ test "package catalog lists first-party packages and dependencies" {
     assert package_catalog().len() == 15
 }
 
+test "package_source_version reads manifests and tolerates missing packages" {
+    provide { std.sys.SystemFs } {
+        let root: str = repo_root()?
+        assert package_source_version(root, "laravel_docs") is .Some(_)
+        assert package_source_version(root, "does_not_exist") is .None
+    }
+}
+
 test "ensure_package_dep adds a .Path dependency once" {
     let manifest: str = "Package {\n    name: \"app\"\n    deps: [\n        Dep {\n            name: \"laravel_bloodline\"\n            source: .Path { path: \"./vendor/laravel_bloodline\" }\n            caps: []\n        }\n    ]\n}\n"
     let added: str = ensure_package_dep(manifest, "laravel_ai")
@@ -92,7 +100,7 @@ test "update_framework_from_source replaces vendor framework and preserves app e
         let root: str = std.r#test.TempDir.path(dir)
         std.sys.write_text(std.path.join(root, ".env"), "APP_KEY=keep-me\n")?
         let result: FrameworkUpdateResult = update_framework_from_source(root, repo_root())?
-        assert result.version == "0.39.0"
+        assert result.version == "0.40.0"
         assert result.files_written > 20
         assert std.sys.Fs.exists(std.path.join(root, "vendor/laravel_bloodline/package.blood"))?
         assert std.sys.Fs.exists(std.path.join(root, "vendor/laravel_bloodline/src/packages.blood"))?

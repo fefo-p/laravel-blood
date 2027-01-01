@@ -896,8 +896,19 @@ test "admin package center denies guests and non-admins and lists packages" {
         assert page.see("laravel_ai")
         assert page.see("Installed packages")
         assert page.see("Available packages")
+        assert page.see("Installed version")
+        assert page.see("Package source unavailable: package source is not configured")
         assert page.see("action=\"/admin/packages/install\"")
         assert page.see("action=\"/admin/framework/update\"")
+        let html: str = page.text() ?? ""
+        let framework_at: u64 = html.find("<h2 class=\"text-lg font-semibold\">Framework</h2>") ?? 0
+        let installed_at: u64 = html.find("<h2 class=\"text-lg font-semibold\">Installed packages</h2>") ?? 0
+        let available_at: u64 = html.find("<h2 class=\"text-lg font-semibold\">Available packages</h2>") ?? 0
+        assert framework_at > 0 && installed_at > framework_at && available_at > installed_at
+        let framework_action_at: u64 = html.find("action=\"/admin/framework/update\"") ?? 0
+        assert framework_action_at > framework_at && framework_action_at < installed_at
+        let after_installed: str = html[installed_at..].clone()
+        assert !after_installed.contains("action=\"/admin/framework/update\"")
     }
 }
 
@@ -963,7 +974,17 @@ test "admin package center installs and updates packages and reports source erro
             assert std.sys.Fs.read_text(hooks_path)?.contains("package_docs_installed")
             let after_install: laravel.TestResponse = client.get(application, "/admin/packages")
             assert after_install.see("Installed laravel_ai")
+            assert after_install.see("Up to date")
+            let after_install_html: str = after_install.text() ?? ""
+            assert !after_install_html.contains("<input type=\"hidden\" name=\"package\" value=\"laravel_ai\">")
             assert log_has("info", "admin package install: id=laravel_ai")
+
+            std.sys.write_text(std.path.join(pkg_dir, "package.blood"), "Package {\n    name: \"laravel_ai\"\n    version: \"9.9.10\"\n    caps: []\n}\n")?
+            let outdated: laravel.TestResponse = client.get(application, "/admin/packages")
+            assert outdated.see("9.9.10")
+            assert outdated.see("9.9.9")
+            let outdated_html: str = outdated.text() ?? ""
+            assert outdated_html.contains("<input type=\"hidden\" name=\"package\" value=\"laravel_ai\">")
 
             std.sys.write_text("vendor/laravel_ai/src/ai.blood", "namespace laravel\n\npub fn ai_marker() -> str { \"stale\" }\n")?
             let updated: laravel.TestResponse = client.post_form(
@@ -973,6 +994,7 @@ test "admin package center installs and updates packages and reports source erro
             )
             assert updated.status_is(303)
             assert std.sys.Fs.read_text("vendor/laravel_ai/src/ai.blood")?.contains("\"source\"")
+            assert std.sys.Fs.read_text("vendor/laravel_ai/package.blood")?.contains("9.9.10")
             assert log_has("info", "admin package update: target=laravel_ai")
 
             let unknown: laravel.TestResponse = client.post_form(

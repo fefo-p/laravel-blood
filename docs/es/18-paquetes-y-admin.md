@@ -79,6 +79,99 @@ overlay/docs modificados localmente. Para probar contra un checkout local en lug
 define `LARAVEL_BLOOD_SOURCE=/ruta/a/laravel-blood` (sirve para instalación, actualización, comandos
 CLI de paquetes y la fuente del centro admin).
 
+## Crear un paquete personalizado
+
+El catálogo en `laravel.package_catalog()` cubre los paquetes opcionales first-party administrados
+por la CLI y `/admin/packages`. También puedes crear tu propio paquete para una aplicación (por
+ejemplo un módulo interno de facturación o reportes). Los paquetes personalizados son miembros
+normales del workspace Blood ubicados en `vendor/<id>/` con su propio `package.blood` y namespace;
+el workspace inicial ya incluye `members: [".", "vendor/*"]`, así que no hace falta modificar el
+workspace.
+
+### 1. Crear el directorio y el manifiesto del paquete
+
+```text
+my-app/vendor/acme_billing/
+  package.blood
+  src/
+    ledger.blood
+  tests/
+    billing_tests.blood   # pruebas opcionales del paquete
+```
+
+```blood
+// vendor/acme_billing/package.blood
+Package {
+    name: "acme_billing"
+    version: "0.1.0"
+    caps: [.Clock, .Fs]
+}
+```
+
+Usa un nombre de paquete único en minúsculas, mantén las fuentes bajo `src/`, dale su propio
+namespace (por ejemplo `namespace acme.billing`) y declara solo las capacidades que necesita (`caps`).
+
+### 2. Agregar el código fuente del paquete
+
+```blood
+// vendor/acme_billing/src/ledger.blood
+namespace acme.billing
+
+pub fn total_label(cents: i64) -> str {
+    "Total: $cents cents"
+}
+```
+
+### 3. Agregar la dependencia al manifiesto de la aplicación
+
+Agrega una entrada de dependencia `.Path` dentro de `deps` en el `package.blood` de la app (usa la
+misma lista de capacidades que el manifiesto del paquete):
+
+```blood
+Dep {
+    name: "acme_billing"
+    source: .Path { path: "./vendor/acme_billing" }
+    caps: [.Clock, .Fs]
+}
+```
+
+Si el paquete depende de otros paquetes Blood, decláralos en su manifiesto y pasa las capacidades
+necesarias en la arista de dependencia. El código de la aplicación lo llama mediante su namespace
+completo (Blood no tiene imports):
+
+```blood
+// app/Http/Controllers/HomeController.blood
+let label: str = acme.billing.total_label(1200)
+```
+
+### 4. Verificar, probar y usar
+
+```sh
+blood check
+blood test
+blood lint
+```
+
+Las pruebas del paquete bajo `vendor/acme_billing/tests/` se ejecutan con las pruebas del workspace
+de la aplicación. Para compartir un paquete mediante un árbol de fuentes de release, replica el
+diseño de los paquetes first-party:
+
+```text
+packages/acme_billing/
+  package.blood
+  src/
+  overlay/          # archivos opcionales copiados a la raíz de la app al instalar/actualizar
+```
+
+`laravel.install_package_from_source` y los comandos CLI/admin de paquetes solo instalan ids
+declarados en `laravel.package_catalog()` (`is_known_package` rechaza ids desconocidos), así que los
+paquetes personalizados se cablean manualmente mediante `vendor/` y `package.blood` como se indica
+arriba. Si haces un fork de este framework y quieres un paquete personalizado en el catálogo
+admin/CLI, agrega un `PackageDefinition` en `framework/src/packages.blood` y envía
+`packages/<id>/` en tu árbol de fuentes de release; los archivos de `overlay` se copian preservando
+modificaciones locales y `docs/` se copia cuando la definición tiene `payload_docs: true`. Reinicia
+`blood run` luego de cambiar paquetes.
+
 ## Admin por defecto y `/admin/packages`
 
 La app base crea un administrador verificado de forma idempotente al arrancar:
@@ -90,8 +183,16 @@ ADMIN_PASSWORD=password
 ```
 
 Inicia sesión en `/login` y abre `/admin/packages` (también enlazado como **Packages** en la
-cabecera/account para admins). La página muestra la versión del framework, paquetes instalados y
-paquetes disponibles. Los admins pueden:
+cabecera/account para admins). La página muestra primero una sección **Framework** dedicada, luego
+**Installed packages** y después **Available packages**. La sección del framework muestra la
+versión instalada del framework (y la versión disponible cuando la fuente de paquetes es accesible)
+con la acción **Update framework**.
+
+Cada fila de paquete instalado muestra **Version** disponible (leída de la fuente de paquetes del
+release), la **Installed version** actual (de `vendor/<id>/package.blood`) y una acción. Cuando ambas
+versiones coinciden, la fila se marca **Up to date** y no se renderiza el botón Update. La tabla de
+paquetes disponibles también muestra la **Version** de la fuente cuando es accesible. Los admins
+pueden:
 
 - instalar un paquete disponible (resolviendo dependencias);
 - actualizar un paquete instalado o todos los paquetes;

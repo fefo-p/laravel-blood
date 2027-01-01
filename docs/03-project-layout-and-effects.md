@@ -76,7 +76,7 @@ The generated base app installs only `laravel_bloodline`; optional first-party p
 
 ### Adding a future package
 
-To add a package (for example an internal billing package), create `vendor/acme_billing/` with its own `package.blood`:
+To add a package (for example an internal billing package), create `vendor/acme_billing/` with its own `package.blood` (see [Chapter 18](18-packages-and-admin.md#creating-a-custom-package) for the full custom-package walkthrough):
 
 ```blood
 // vendor/acme_billing/package.blood

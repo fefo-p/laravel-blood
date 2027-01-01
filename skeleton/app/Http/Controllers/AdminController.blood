@@ -39,7 +39,7 @@ priv fn package_source_error(err: laravel.PackageSourceError) -> str {
     "Package source error: ${err.message}"
 }
 
-pub fn admin_packages_page(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+pub fn admin_packages_page(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock, std.sys.Fs, laravel.PackageSource } fails { sql.Error } {
     if require_admin(req, settings)? is .Some(res) { return res }
     let ctx: WebContext = begin_web(req, settings)?
     let installed: Vec<laravel.InstalledPackage> = try {
@@ -48,18 +48,53 @@ pub fn admin_packages_page(req: laravel.Request, settings: laravel.AppSettings) 
         std.sys.IoError { .. } => [],
         std.Malformed { .. } => [],
     }
+    let acquired: Result<laravel.AcquiredSource, laravel.PackageSourceError> = try {
+        .Ok(laravel.PackageSource.acquire()?)
+    } catch {
+        laravel.PackageSourceError { message } => .Err(laravel.PackageSourceError { message }),
+    }
+    let source_path: str = ""
+    let source_ok: bool = false
+    let source_notice: str = ""
+    let acquired_source: Option<laravel.AcquiredSource> = .None
+    match acquired {
+        .Ok(source) => {
+            source_path = source.path.clone()
+            source_ok = true
+            acquired_source = .Some(source)
+        },
+        .Err(err) => {
+            source_notice = "<p class=\"mt-2 text-xs text-amber-700 dark:text-amber-300\">Package source unavailable: ${laravel.escape_html(err.message)}</p>"
+        },
+    }
     let installed_ids: Vec<str> = []
     let installed_rows: str = ""
     for item in installed {
         installed_ids.push(item.id.clone())
         let name: str = laravel.escape_html(item.name.clone())
         let pkg_id: str = laravel.escape_html(item.id.clone())
-        let version: str = laravel.escape_html(item.version.clone())
+        let installed_version: str = laravel.escape_html(item.version.clone())
         let summary: str = laravel.escape_html(item.summary.clone())
-        installed_rows.push("<tr class=\"border-b border-slate-100 dark:border-slate-800\"><td class=\"px-3 py-2 font-mono text-xs\">$pkg_id</td><td class=\"px-3 py-2\">$name<div class=\"text-xs text-slate-500\">$summary</div></td><td class=\"px-3 py-2\">$version</td><td class=\"px-3 py-2\"><form method=\"post\" action=\"/admin/packages/update\" class=\"inline\"><input type=\"hidden\" name=\"_token\" value=\"${ctx.csrf}\"><input type=\"hidden\" name=\"package\" value=\"$pkg_id\"><button class=\"rounded-lg border border-slate-300 px-3 py-1 text-xs font-semibold dark:border-slate-700\" type=\"submit\">Update</button></form></td></tr>")
+        let available_raw: str = if source_ok {
+            laravel.package_source_version(source_path.clone(), item.id.clone()) ?? ""
+        } else {
+            "".clone()
+        }
+        let available_version: str = if available_raw.len() > 0 {
+            laravel.escape_html(available_raw.clone())
+        } else {
+            "—".clone()
+        }
+        let up_to_date: bool = source_ok && available_raw.len() > 0 && available_raw == item.version
+        let action: str = if up_to_date {
+            "<span class=\"text-xs text-slate-500\">Up to date</span>".clone()
+        } else {
+            "<form method=\"post\" action=\"/admin/packages/update\" class=\"inline\"><input type=\"hidden\" name=\"_token\" value=\"${ctx.csrf}\"><input type=\"hidden\" name=\"package\" value=\"$pkg_id\"><button class=\"rounded-lg border border-slate-300 px-3 py-1 text-xs font-semibold dark:border-slate-700\" type=\"submit\">Update</button></form>"
+        }
+        installed_rows.push("<tr class=\"border-b border-slate-100 dark:border-slate-800\"><td class=\"px-3 py-2 font-mono text-xs\">$pkg_id</td><td class=\"px-3 py-2\">$name<div class=\"text-xs text-slate-500\">$summary</div></td><td class=\"px-3 py-2\">$available_version</td><td class=\"px-3 py-2\">$installed_version</td><td class=\"px-3 py-2\">$action</td></tr>")
     }
     if installed_rows.len() == 0 {
-        installed_rows.push("<tr><td colspan=\"4\" class=\"px-3 py-4 text-sm text-slate-500\">No optional packages installed.</td></tr>")
+        installed_rows.push("<tr><td colspan=\"5\" class=\"px-3 py-4 text-sm text-slate-500\">No optional packages installed.</td></tr>")
     }
     let available_rows: str = ""
     for def in laravel.package_catalog() {
@@ -69,40 +104,64 @@ pub fn admin_packages_page(req: laravel.Request, settings: laravel.AppSettings) 
         let name: str = laravel.escape_html(def.name.clone())
         let pkg_id: str = laravel.escape_html(def.id.clone())
         let summary: str = laravel.escape_html(def.summary.clone())
+        let available_raw: str = if source_ok {
+            laravel.package_source_version(source_path.clone(), def.id.clone()) ?? ""
+        } else {
+            "".clone()
+        }
+        let available_version: str = if available_raw.len() > 0 {
+            laravel.escape_html(available_raw.clone())
+        } else {
+            "—".clone()
+        }
         let deps: str = if def.depends_on.len() > 0 {
             laravel.escape_html(std.text.join(def.depends_on, ", "))
         } else {
             "—".clone()
         }
-        available_rows.push("<tr class=\"border-b border-slate-100 dark:border-slate-800\"><td class=\"px-3 py-2 font-mono text-xs\">$pkg_id</td><td class=\"px-3 py-2\">$name<div class=\"text-xs text-slate-500\">$summary</div></td><td class=\"px-3 py-2 text-xs\">$deps</td><td class=\"px-3 py-2\"><form method=\"post\" action=\"/admin/packages/install\" class=\"inline\"><input type=\"hidden\" name=\"_token\" value=\"${ctx.csrf}\"><input type=\"hidden\" name=\"package\" value=\"$pkg_id\"><button class=\"rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white\" type=\"submit\">Install</button></form></td></tr>")
+        available_rows.push("<tr class=\"border-b border-slate-100 dark:border-slate-800\"><td class=\"px-3 py-2 font-mono text-xs\">$pkg_id</td><td class=\"px-3 py-2\">$name<div class=\"text-xs text-slate-500\">$summary</div></td><td class=\"px-3 py-2\">$available_version</td><td class=\"px-3 py-2 text-xs\">$deps</td><td class=\"px-3 py-2\"><form method=\"post\" action=\"/admin/packages/install\" class=\"inline\"><input type=\"hidden\" name=\"_token\" value=\"${ctx.csrf}\"><input type=\"hidden\" name=\"package\" value=\"$pkg_id\"><button class=\"rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white\" type=\"submit\">Install</button></form></td></tr>")
     }
     if available_rows.len() == 0 {
-        available_rows.push("<tr><td colspan=\"4\" class=\"px-3 py-4 text-sm text-slate-500\">All catalog packages are installed.</td></tr>")
+        available_rows.push("<tr><td colspan=\"5\" class=\"px-3 py-4 text-sm text-slate-500\">All catalog packages are installed.</td></tr>")
     }
     let framework_version: str = laravel.package_version_at("vendor/laravel_bloodline/package.blood") ?? "unknown"
+    let framework_available: str = if source_ok {
+        laravel.package_version_at("$source_path/framework/package.blood") ?? ""
+    } else {
+        "".clone()
+    }
     let content: str = r#"<section class="space-y-6">
 <h1 class="text-2xl font-bold text-slate-900 dark:text-white">Package center</h1>
-<p class="text-sm text-slate-600 dark:text-slate-300">Framework version: <span class="font-mono">{{ framework_version }}</span>. Optional packages are installed from the release source into <code>vendor/</code>; restart <code>blood run</code> after installing or updating.</p>
+<p class="text-sm text-slate-600 dark:text-slate-300">Optional packages are installed from the release source into <code>vendor/</code>; restart <code>blood run</code> after installing or updating.</p>
+{{{ source_notice }}}
+<div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+  <h2 class="text-lg font-semibold">Framework</h2>
+  <p class="mt-1 text-sm text-slate-600 dark:text-slate-300">Installed framework version: <span class="font-mono">{{ framework_version }}</span>{{#if framework_available}} · Available: <span class="font-mono">{{ framework_available }}</span>{{/if}}</p>
+  <form method="post" action="/admin/framework/update" class="mt-4"><input type="hidden" name="_token" value="{{ csrf_token }}"><button class="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-sm font-semibold text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300" type="submit">Update framework</button></form>
+</div>
 <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <h2 class="text-lg font-semibold">Installed packages</h2>
-    <div class="flex flex-wrap gap-2">
-      <form method="post" action="/admin/packages/update"><input type="hidden" name="_token" value="{{ csrf_token }}"><input type="hidden" name="package" value="all"><button class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-semibold dark:border-slate-700" type="submit">Update all packages</button></form>
-      <form method="post" action="/admin/framework/update"><input type="hidden" name="_token" value="{{ csrf_token }}"><button class="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-sm font-semibold text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300" type="submit">Update framework</button></form>
-    </div>
+    <form method="post" action="/admin/packages/update"><input type="hidden" name="_token" value="{{ csrf_token }}"><input type="hidden" name="package" value="all"><button class="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-semibold dark:border-slate-700" type="submit">Update all packages</button></form>
   </div>
-  <div class="mt-4 overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b border-slate-200 text-xs uppercase text-slate-500 dark:border-slate-700"><th class="px-3 py-2">Package</th><th class="px-3 py-2">Name</th><th class="px-3 py-2">Version</th><th class="px-3 py-2">Action</th></tr></thead><tbody>{{{ installed_rows }}}</tbody></table></div>
+  <div class="mt-4 overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b border-slate-200 text-xs uppercase text-slate-500 dark:border-slate-700"><th class="px-3 py-2">Package</th><th class="px-3 py-2">Name</th><th class="px-3 py-2">Version</th><th class="px-3 py-2">Installed version</th><th class="px-3 py-2">Action</th></tr></thead><tbody>{{{ installed_rows }}}</tbody></table></div>
 </div>
 <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
   <h2 class="text-lg font-semibold">Available packages</h2>
-  <div class="mt-4 overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b border-slate-200 text-xs uppercase text-slate-500 dark:border-slate-700"><th class="px-3 py-2">Package</th><th class="px-3 py-2">Name</th><th class="px-3 py-2">Requires</th><th class="px-3 py-2">Action</th></tr></thead><tbody>{{{ available_rows }}}</tbody></table></div>
+  <div class="mt-4 overflow-x-auto"><table class="w-full text-left text-sm"><thead><tr class="border-b border-slate-200 text-xs uppercase text-slate-500 dark:border-slate-700"><th class="px-3 py-2">Package</th><th class="px-3 py-2">Name</th><th class="px-3 py-2">Version</th><th class="px-3 py-2">Requires</th><th class="px-3 py-2">Action</th></tr></thead><tbody>{{{ available_rows }}}</tbody></table></div>
 </div>
 </section>"#
+    match acquired_source {
+        .Some(source) => laravel.release_source(source),
+        .None => (),
+    }
     let data: laravel.Input = laravel.Input.from_pairs([
         ("csrf_token", ctx.csrf.clone()),
         ("installed_rows", installed_rows),
         ("available_rows", available_rows),
         ("framework_version", framework_version),
+        ("framework_available", framework_available),
+        ("source_notice", source_notice),
     ])
     let rendered_content: str = laravel.View.render(content, data)
     let shell: laravel.ShellPage = laravel.ShellPage {

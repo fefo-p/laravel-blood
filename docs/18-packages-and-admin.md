@@ -79,6 +79,96 @@ To test against a local checkout instead of GitHub, set
 `LARAVEL_BLOOD_SOURCE=/path/to/laravel-blood` (works for install, update, CLI package commands, and
 the admin package source).
 
+## Creating a custom package
+
+The catalog in `laravel.package_catalog()` covers the first-party optional packages managed by the
+CLI and `/admin/packages`. You can also build your own package for an application (for example an
+internal billing or reporting module). Custom packages are ordinary Blood workspace members placed
+under `vendor/<id>/` with their own `package.blood` and namespace; the starter workspace already
+includes `members: [".", "vendor/*"]`, so no workspace change is needed.
+
+### 1. Create the package directory and manifest
+
+```text
+my-app/vendor/acme_billing/
+  package.blood
+  src/
+    ledger.blood
+  tests/
+    billing_tests.blood   # optional package tests
+```
+
+```blood
+// vendor/acme_billing/package.blood
+Package {
+    name: "acme_billing"
+    version: "0.1.0"
+    caps: [.Clock, .Fs]
+}
+```
+
+Use a unique lowercase package name, keep its sources under `src/`, give it its own namespace (for
+example `namespace acme.billing`), and declare only the capabilities it needs (`caps`).
+
+### 2. Add the package source
+
+```blood
+// vendor/acme_billing/src/ledger.blood
+namespace acme.billing
+
+pub fn total_label(cents: i64) -> str {
+    "Total: $cents cents"
+}
+```
+
+### 3. Add the dependency to the application manifest
+
+Add a `.Path` dependency entry inside `deps` in the app's `package.blood` (use the same capability
+list as the package manifest):
+
+```blood
+Dep {
+    name: "acme_billing"
+    source: .Path { path: "./vendor/acme_billing" }
+    caps: [.Clock, .Fs]
+}
+```
+
+If the package depends on other Blood packages, declare them in its manifest and pass the needed
+capabilities on the dependency edge. Application code calls it through its full namespace (Blood
+has no imports):
+
+```blood
+// app/Http/Controllers/HomeController.blood
+let label: str = acme.billing.total_label(1200)
+```
+
+### 4. Check, test, and use
+
+```sh
+blood check
+blood test
+blood lint
+```
+
+Package tests under `vendor/acme_billing/tests/` run with the application workspace tests. To share
+a package through a release source tree, mirror the layout used by first-party packages:
+
+```text
+packages/acme_billing/
+  package.blood
+  src/
+  overlay/          # optional files copied into the app root on install/update
+```
+
+`laravel.install_package_from_source` and the CLI/admin package commands only install ids declared
+in `laravel.package_catalog()` (`is_known_package` rejects unknown ids), so custom packages are wired
+manually through `vendor/` and `package.blood` as above. If you fork this framework and want a
+custom package in the admin/CLI catalog, add a `PackageDefinition` in
+`framework/src/packages.blood` and ship `packages/<id>/` in your release source tree; overlay files
+are copied preserving local modifications and `docs/` is copied when the definition sets
+`payload_docs: true`. Restart `blood run` after changing packages.
+
 ## Default admin and `/admin/packages`
 
 The base app creates a verified admin user idempotently on boot:
@@ -90,8 +180,14 @@ ADMIN_PASSWORD=password
 ```
 
 Sign in at `/login` and open `/admin/packages` (also linked as **Packages** in the header/account
-for admins). The page shows the framework version, installed packages, and available packages.
-Admins can:
+for admins). The page shows a dedicated **Framework** section first, then **Installed packages**,
+then **Available packages**. The framework section shows the installed framework version (and the
+available version when the package source is reachable) with the **Update framework** action.
+
+Each installed package row shows the available **Version** (read from the release package source),
+the currently **Installed version** (from `vendor/<id>/package.blood`), and an action. When the two
+versions match, the row is marked **Up to date** and no Update button is rendered. The available
+packages table also shows the source **Version** when reachable. Admins can:
 
 - install an available package (resolving dependencies);
 - update one installed package or all installed packages;
