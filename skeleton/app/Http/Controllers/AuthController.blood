@@ -160,6 +160,9 @@ pub fn login_submit(req: laravel.Request, settings: laravel.AppSettings) -> lara
     let email: str = result.string("email") ?? ""
     let password: str = result.string("password") ?? ""
     let .Some(user) = user_by_email(email)? else {
+        // Burn equivalent PBKDF2 work for unknown emails so response timing does not reveal
+        // whether an account exists.
+        let _dummy_hash: str = hash_password(password)
         return flash_redirect(req, settings, "/login", "Invalid email or password.")?
     }
     let hasher: laravel.PasswordHasher = laravel.PasswordHasher.new()
