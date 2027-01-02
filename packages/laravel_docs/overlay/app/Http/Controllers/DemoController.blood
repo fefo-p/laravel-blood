@@ -407,9 +407,9 @@ fn demo_page_content(settings: laravel.AppSettings, kind: str, spanish: bool, cs
     laravel.View.render(demo_page_template(), data)
 }
 
-fn demo_flash_redirect(req: laravel.Request, location: str, message: str) -> laravel.Response needs { laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+fn demo_flash_redirect(req: laravel.Request, settings: laravel.AppSettings, location: str, message: str) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let now: u64 = now_ms()
-    let session: laravel.Session = start_session(req, now)?
+    let session: laravel.Session = start_session(req, settings, now)?
     session.flash("flash", message)
     let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
     laravel.Response.see_other(location).with_cookie(cookie)
@@ -531,7 +531,7 @@ fn demo_handle_notification(req: laravel.Request, settings: laravel.AppSettings,
     let action_url: str = result.string("action_url") ?? ""
     let action_text: str = result.string("action_text") ?? ""
     let now: u64 = now_ms()
-    let session: laravel.Session = start_session(req, now)?
+    let session: laravel.Session = start_session(req, settings, now)?
     let user_id: i64 = if session_authenticated(session, settings)? {
         match laravel.Auth.id(session) {
             .Some(id) => id.to_i64(),
@@ -592,7 +592,7 @@ pub fn demo_dispatch(req: laravel.Request, settings: laravel.AppSettings) -> lar
             demo_handle_notification(req, settings, spanish)?
         }
         let location: str = if spanish { "/docs/es/demo/$kind" } else { "/docs/demo/$kind" }
-        return demo_flash_redirect(req, location, message)?
+        return demo_flash_redirect(req, settings, location, message)?
     }
     let ctx: WebContext = begin_web(req, settings)?
     let content: str = demo_page_content(settings, kind, spanish, ctx.csrf)
