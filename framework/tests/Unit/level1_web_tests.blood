@@ -170,6 +170,51 @@ test "multipart parser extracts text fields and uploaded files" {
     assert Multipart.parse_with(req, small_file) is .None
 }
 
+test "multipart parser matches exact disposition attributes and rejects overflow/truncation" {
+    let reordered: str = "--b\r\nContent-Disposition: form-data; filename=\"a.txt\"; name=\"file\"\r\nContent-Type: text/plain\r\n\r\nDATA\r\n--b--\r\n"
+    let reordered_req: Request = Request.post("/upload")
+        .with_header("Content-Type", "multipart/form-data; boundary=b")
+        .with_text(reordered)
+    let .Some(reordered_form) = Multipart.parse(reordered_req) else { assert false; return }
+    assert reordered_form.fields.is_empty()
+    assert reordered_form.files.len() == 1
+    assert reordered_form.files[0].field == "file"
+    assert reordered_form.files[0].filename == "a.txt"
+
+    let prefixed: str = "--b\r\nContent-Disposition: form-data; xname=\"evil\"; name=\"good\"\r\n\r\nVALUE\r\n--b--\r\n"
+    let prefixed_req: Request = Request.post("/upload")
+        .with_header("Content-Type", "multipart/form-data; boundary=b")
+        .with_text(prefixed)
+    let .Some(prefixed_form) = Multipart.parse(prefixed_req) else { assert false; return }
+    assert prefixed_form.field("good") == .Some("VALUE")
+    assert prefixed_form.field("evil") is .None
+
+    let two_parts: str = "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--b\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\n2\r\n--b--\r\n"
+    let two_req: Request = Request.post("/upload")
+        .with_header("Content-Type", "multipart/form-data; boundary=b")
+        .with_text(two_parts)
+    let one_part_limit: MultipartConfig = MultipartConfig {
+        max_body_bytes: 10_000,
+        max_file_bytes: 100,
+        max_field_bytes: 100,
+        max_parts: 1,
+    }
+    assert Multipart.parse_with(two_req, one_part_limit) is .None
+    let two_part_limit: MultipartConfig = MultipartConfig {
+        max_body_bytes: 10_000,
+        max_file_bytes: 100,
+        max_field_bytes: 100,
+        max_parts: 2,
+    }
+    assert Multipart.parse_with(two_req, two_part_limit) is .Some(_)
+
+    let truncated: str = "--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n"
+    let truncated_req: Request = Request.post("/upload")
+        .with_header("Content-Type", "multipart/form-data; boundary=b")
+        .with_text(truncated)
+    assert Multipart.parse(truncated_req) is .None
+}
+
 test "file responses support etag, conditional requests, single ranges, and attachments" {
     let data: Vec<u8> = std.bytes.of_str("0123456789")
     let req: Request = Request.get("/file.txt")

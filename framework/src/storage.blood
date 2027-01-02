@@ -192,17 +192,19 @@ priv fn multipart_parse_bytes(body: [u8], boundary: str, config: MultipartConfig
     let files: Vec<UploadedFile> = []
     let limit: u64 = config.max_parts
     let guard: u64 = 0
-    while pos < body.len() && guard < limit {
-        guard += 1
+    let closed: bool = false
+    while pos < body.len() {
+        if guard >= limit { return .None }
         let next: Option<u64> = find_bytes(body, crlf_delimiter.view_of(), pos)
-        let .Some(end) = next else { break }
+        let .Some(end) = next else { return .None }
         if end > pos {
             let part: Vec<u8> = body[pos..end].to_vec()
             multipart_add_part(mut fields, mut files, part.view_of(), config)?
         }
+        guard += 1
         let after: u64 = end + crlf_delimiter.len()
         if after + 2 <= body.len() && body[after] == '-' && body[after + 1] == '-' {
-            pos = body.len()
+            closed = true
             break
         }
         if after + 2 <= body.len() && body[after] == '\r' && body[after + 1] == '\n' {
@@ -210,9 +212,10 @@ priv fn multipart_parse_bytes(body: [u8], boundary: str, config: MultipartConfig
         } else if after < body.len() && body[after] == '\n' {
             pos = after + 1
         } else {
-            break
+            return .None
         }
     }
+    if !closed { return .None }
     .Some(MultipartForm { fields, files })
 }
 
@@ -272,17 +275,20 @@ priv fn multipart_add_part(mut fields: Input, mut files: Vec<UploadedFile>, part
 }
 
 priv fn header_param(header: str, key: str) -> Option<str> {
-    let needle: str = "$key="
-    let index: u64 = header.find(needle) ?? return .None
-    let rest: str = header[index + needle.len()..].trim().clone()
-    if rest.starts_with("\"") {
-        let inner: str = rest[1..].clone()
-        let close: u64 = inner.find("\"") ?? inner.len()
-        return .Some(inner[..close].clone())
+    for part in header.split(";") {
+        let piece: str = part.trim().clone()
+        let eq: u64 = std.text.find(piece, "=") ?? continue
+        let name: str = piece[..eq].trim().clone()
+        if !name.eq_ignore_ascii_case(key) { continue }
+        let rest: str = piece[eq + 1..].trim().clone()
+        if rest.starts_with("\"") {
+            let inner: str = rest[1..].clone()
+            let close: u64 = inner.find("\"") ?? inner.len()
+            return .Some(inner[..close].clone())
+        }
+        if rest.len() > 0 { return .Some(rest) }
     }
-    let semi: u64 = rest.find(";") ?? rest.len()
-    let value: str = rest[..semi].trim().clone()
-    if value.len() == 0 { .None } else { .Some(value) }
+    .None
 }
 
 /// Whether `path` is a safe relative storage key: non-empty, no leading `/` or `\\`, no `..` or
