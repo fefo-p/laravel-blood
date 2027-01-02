@@ -64,6 +64,16 @@ fn auth_mail_from(settings: laravel.AppSettings) -> str {
     if trimmed.len() == 0 { "app@example.test" } else { trimmed }
 }
 
+/// Builds a percent-encoded auth action link (`path?token=...&email=...`) so valid email local
+/// parts containing `+`, `&`, `=` and similar do not corrupt query parsing.
+fn auth_action_link(path: str, token: str, email: str) -> str {
+    let out: str = "$path?token="
+    std.url.encode_form(mut out, token)
+    out.push("&email=")
+    std.url.encode_form(mut out, email)
+    out
+}
+
 fn auth_mail(from: str, to: str, subject: str, body: str) -> Result<(), laravel.SmtpError> needs { laravel.Mail } {
     let outcome: Result<(), laravel.SmtpError> = try {
         laravel.Mail.try_send(laravel.MailMessage.new(from, to, subject).text(body))?
@@ -238,7 +248,7 @@ pub fn register_submit(req: laravel.Request, settings: laravel.AppSettings) -> l
             auth_mail_from(settings),
             email,
             "Verify your email",
-            "Verify your account: /email/verify?token=$token&email=$email",
+            "Verify your account: ${auth_action_link("/email/verify", token, email)}",
         ) {
             .Ok(_) => {}
             .Err(err) => {
@@ -411,7 +421,7 @@ pub fn forgot_submit(req: laravel.Request, settings: laravel.AppSettings) -> lar
                 auth_mail_from(settings),
                 email,
                 "Reset your password",
-                "Reset your password: /password/reset?token=$token&email=$email",
+                "Reset your password: ${auth_action_link("/password/reset", token, email)}",
             ) {
                 .Ok(_) => {}
                 .Err(err) => {
@@ -444,7 +454,7 @@ pub fn resend_submit(req: laravel.Request, settings: laravel.AppSettings) -> lar
                     auth_mail_from(settings),
                     email,
                     "Verify your email",
-                    "Verify your account: /email/verify?token=$token&email=$email",
+                    "Verify your account: ${auth_action_link("/email/verify", token, email)}",
                 ) {
                     .Ok(_) => {}
                     .Err(err) => {

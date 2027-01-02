@@ -678,6 +678,83 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
     }
 }
 
+test "auth email links encode reserved characters in valid addresses" {
+    let settings: AppSettings = AppSettings { app_env: "testing", allow_registration: true }
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Live,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        let application: laravel.Application<()> = build_app_with(settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        let register_page: laravel.TestResponse = client.get(application, "/register")
+        let register_csrf: str = form_token(register_page.text() ?? "")
+        let registered: laravel.TestResponse = client.post_form(
+            application,
+            "/register",
+            "_token=$register_csrf&name=Plus%20User&email=plus%2Btag%40example.test&password=password123&password_confirmation=password123",
+        )
+        assert registered.status_is(303) && registered.location() == .Some("/")
+        let verify_text: str = (Mail.last() ?? MailMessage.new("", "", "")).text_body ?? ""
+        assert verify_text.contains("email=plus%2Btag%40example.test")
+        let verify_token: str = extract_query_value(verify_text, "token")
+        let verified: laravel.TestResponse = client.get(
+            application,
+            "/email/verify?token=$verify_token&email=plus%2Btag%40example.test",
+        )
+        assert verified.status_is(303) && verified.location() == .Some("/login")
+        let .Some(user) = app.user_by_email("plus+tag@example.test")? else { assert false; return }
+        assert user.email_verified_at_ms is .Some(_)
+
+        let before_reset_mail: u64 = Mail.len()
+        let forgot_page: laravel.TestResponse = client.get(application, "/password/forgot")
+        let forgot_csrf: str = form_token(forgot_page.text() ?? "")
+        let forgot: laravel.TestResponse = client.post_form(
+            application,
+            "/password/forgot",
+            "_token=$forgot_csrf&email=plus%2Btag%40example.test",
+        )
+        assert forgot.status_is(303) && forgot.location() == .Some("/login")
+        assert Mail.len() == before_reset_mail + 1
+        let reset_text: str = (Mail.last() ?? MailMessage.new("", "", "")).text_body ?? ""
+        assert reset_text.contains("email=plus%2Btag%40example.test")
+        let reset_token: str = extract_query_value(reset_text, "token")
+        let reset_page: laravel.TestResponse = client.get(
+            application,
+            "/password/reset?token=$reset_token&email=plus%2Btag%40example.test",
+        )
+        assert reset_page.status_is(200)
+        let reset_csrf: str = form_token(reset_page.text() ?? "")
+        let reset: laravel.TestResponse = client.post_form(
+            application,
+            "/password/reset",
+            "_token=$reset_csrf&token=$reset_token&email=plus%2Btag%40example.test&password=newpassword123&password_confirmation=newpassword123",
+        )
+        assert reset.status_is(303) && reset.location() == .Some("/login")
+
+        let fresh: laravel.TestClient = laravel.TestClient.new()
+        let login_page: laravel.TestResponse = fresh.get(application, "/login")
+        let login_csrf: str = form_token(login_page.text() ?? "")
+        let logged_in: laravel.TestResponse = fresh.post_form(
+            application,
+            "/login",
+            "_token=$login_csrf&email=plus%2Btag%40example.test&password=newpassword123",
+        )
+        assert logged_in.status_is(303) && logged_in.location() == .Some("/")
+    }
+}
+
 test "auth mail failures are logged and reported instead of silently ignored" {
     provide {
         WallClock(1_798_649_897_123_456_789),
