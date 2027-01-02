@@ -184,6 +184,7 @@ pub fn login_submit(req: laravel.Request, settings: laravel.AppSettings) -> lara
     } else {
         laravel.Auth.login(mut session, user.id.to_u64())
     }
+    session.put("auth.credential", session_credential(user))
     session.flash("flash", "Welcome back, ${user.name}.")
     let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
     let res: laravel.Response = laravel.Response.see_other("/").with_cookie(cookie)
@@ -248,6 +249,7 @@ pub fn register_submit(req: laravel.Request, settings: laravel.AppSettings) -> l
     }
     let session: laravel.Session = start_session(req, settings, now)?
     laravel.Auth.login(mut session, user.id.to_u64())
+    session.put("auth.credential", session_credential(user))
     session.flash("flash", mail_notice)
     let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
     laravel.Response.see_other("/").with_cookie(cookie)
@@ -344,9 +346,13 @@ pub fn profile_password_submit(req: laravel.Request, settings: laravel.AppSettin
     if hash.len() == 0 {
         return flash_redirect(req, settings, "/profile", "Could not update the password. Try again.")?
     }
-    update_user_password(user.id, hash, now)?
+    update_user_password(user.id, hash.clone(), now)?
     let _ = laravel.ActionTokens.revoke_all(user.id, now)?
-    let response: laravel.Response = flash_redirect(req, settings, "/profile", "Password updated.")?
+    let _ = laravel.ApiTokens.revoke_all(user.id, now)?
+    session.put("auth.credential", session_credential_for_hash(hash))
+    session.flash("flash", "Password updated.")
+    let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
+    let response: laravel.Response = laravel.Response.see_other("/profile").with_cookie(cookie)
     response.with_cookie(laravel.Auth.clear_remember_cookie(settings.session_secure))
 }
 
@@ -373,6 +379,7 @@ pub fn profile_delete_submit(req: laravel.Request, settings: laravel.AppSettings
         return flash_redirect(req, settings, "/profile", "Current password is incorrect.")?
     }
     let _ = laravel.ActionTokens.revoke_all(user.id, now)?
+    let _ = laravel.ApiTokens.revoke_all(user.id, now)?
     delete_user(user.id)?
     laravel.Auth.logout(mut session)
     session.flash("flash", "Your account has been deleted.")
@@ -488,6 +495,7 @@ pub fn reset_submit(req: laravel.Request, settings: laravel.AppSettings) -> lara
     }
     update_user_password(user.id, hash, now)?
     let _ = laravel.ActionTokens.revoke_all(user.id, now)?
+    let _ = laravel.ApiTokens.revoke_all(user.id, now)?
     let response: laravel.Response = flash_redirect(req, settings, "/login", "Password updated. Sign in with your new password.")?
     response.with_cookie(laravel.Auth.clear_remember_cookie(settings.session_secure))
 }

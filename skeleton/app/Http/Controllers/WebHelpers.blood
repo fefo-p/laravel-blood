@@ -15,32 +15,67 @@ pub struct WebContext {
     pub is_admin: bool = false,
 }
 
+/// Fingerprint of the current password hash stored in an authenticated session.
+pub fn session_credential_for_hash(password_hash: str) -> str {
+    laravel.ActionTokens.credential_fingerprint(password_hash)
+}
+
+/// Fingerprint of `user`'s current password hash, bound into newly authenticated sessions.
+pub fn session_credential(user: User) -> str {
+    session_credential_for_hash(user.password_hash.clone())
+}
+
 /// Lazily reclaims expired sessions before beginning a new one, keeping the session table
-/// bounded without a separate scheduler. When the session is a guest and carries a valid
-/// `laravel_remember` cookie bound to the current password hash, the remembered user is logged in.
+/// bounded without a separate scheduler. Authenticated sessions are validated against the current
+/// user and password-hash fingerprint (stale/deleted-user sessions are cleared); legacy sessions
+/// without the fingerprint are bound on first use. When the session is a guest and carries a valid
+/// `laravel_remember` cookie bound to the current credential, the remembered user is logged in.
 pub fn start_session(req: laravel.Request, settings: laravel.AppSettings, now: u64) -> laravel.Session needs { sql.Db, laravel.Sessions } fails { sql.Error } {
     let _expired: u64 = laravel.Sessions.gc(now)?
     let session: laravel.Session = laravel.Sessions.begin(req, now)?
-    if laravel.Auth.check(session) { return session }
+    if laravel.Auth.check(session) {
+        let user_id: u64 = laravel.Auth.id(session) ?? 0
+        let .Some(user) = user_by_id(user_id.to_i64())? else {
+            let cleared: laravel.Session = session
+            laravel.Auth.logout(mut cleared)
+            return cleared
+        }
+        let current: str = session_credential(user)
+        match session.get("auth.credential") {
+            .Some(stored) => {
+                if stored == current { return session }
+                let cleared: laravel.Session = session
+                laravel.Auth.logout(mut cleared)
+                return cleared
+            },
+            .None => {
+                session.put("auth.credential", current)
+                return session
+            },
+        }
+    }
     let .Some(subject) = laravel.Auth.remember_subject(req, settings.app_key, now) else { return session }
     let .Some(user) = user_by_id(subject.user_id.to_i64())? else { return session }
     if !laravel.Auth.remember_credential_matches(subject.clone(), user_remember_credential(user)) { return session }
     if settings.require_email_verification && user.email_verified_at_ms is .None { return session }
     let remembered: laravel.Session = session
     laravel.Auth.login_remember(mut remembered, subject.user_id)
+    remembered.put("auth.credential", session_credential(user))
     remembered
 }
 
-/// Whether `session` belongs to an authenticated user allowed to access the app. When
+/// Whether `session` belongs to an existing user whose current password hash still matches the
+/// credential fingerprint stored at login, and who is allowed to access the app. When
 /// `REQUIRE_EMAIL_VERIFICATION` is enabled, unverified accounts are treated as guests.
 pub fn session_authenticated(session: laravel.Session, settings: laravel.AppSettings) -> bool needs { sql.Db } fails { sql.Error } {
     if !laravel.Auth.check(session) { return false }
-    if !settings.require_email_verification { return true }
     let user_id: u64 = laravel.Auth.id(session) ?? return false
-    match user_by_id(user_id.to_i64())? {
-        .Some(user) => user.email_verified_at_ms is .Some(_),
-        .None => false,
+    let .Some(user) = user_by_id(user_id.to_i64())? else { return false }
+    if session.get("auth.credential") is .Some(stored) {
+        if stored != session_credential(user) { return false }
     }
+    if settings.require_email_verification && user.email_verified_at_ms is .None { return false }
+    true
 }
 
 /// Like `Auth.require_user`, but also denies unverified accounts when email verification is

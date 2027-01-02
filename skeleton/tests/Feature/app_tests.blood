@@ -621,6 +621,17 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
         assert stale_after_logout.status_is(302) && stale_after_logout.location() == .Some("/login")
 
         // Password reset with a stateful single-use ActionToken.
+        let other_session: laravel.TestClient = laravel.TestClient.new()
+        let other_login_page: laravel.TestResponse = other_session.get(application, "/login")
+        let other_login_csrf: str = form_token(other_login_page.text() ?? "")
+        let other_logged_in: laravel.TestResponse = other_session.post_form(
+            application,
+            "/login",
+            "_token=$other_login_csrf&email=ada%40example.com&password=password123",
+        )
+        assert other_logged_in.status_is(303) && other_logged_in.location() == .Some("/")
+        let issued_reset_token: laravel.IssuedApiToken = laravel.ApiTokens.issue(user.id, "reset-test", ["*"], app.now_ms(), .None)?
+        assert laravel.ApiTokens.verify(issued_reset_token.token.clone(), app.now_ms())? is .Some(_)
         let before_mail: u64 = Mail.len()
         let forgot_page: laravel.TestResponse = fresh.get(application, "/password/forgot")
         let forgot_csrf: str = form_token(forgot_page.text() ?? "")
@@ -644,6 +655,9 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
             "_token=$reset_csrf&token=$reset_token&email=ada%40example.com&password=newpassword123&password_confirmation=newpassword123",
         )
         assert reset.status_is(303) && reset.location() == .Some("/login")
+        let other_after_reset: laravel.TestResponse = other_session.get(application, "/account")
+        assert other_after_reset.status_is(302) && other_after_reset.location() == .Some("/login")
+        assert laravel.ApiTokens.verify(issued_reset_token.token.clone(), app.now_ms())? is .None
         let replay: laravel.TestResponse = fresh.post_form(
             application,
             "/password/reset",
@@ -1152,6 +1166,19 @@ test "profile page changes password and non-admin can delete account" {
         )
         assert registered.status_is(303) && registered.location() == .Some("/")
 
+        let second: laravel.TestClient = laravel.TestClient.new()
+        let second_login_page: laravel.TestResponse = second.get(application, "/login")
+        let second_login_csrf: str = form_token(second_login_page.text() ?? "")
+        let second_logged_in: laravel.TestResponse = second.post_form(
+            application,
+            "/login",
+            "_token=$second_login_csrf&email=ada%40example.com&password=password123",
+        )
+        assert second_logged_in.status_is(303) && second_logged_in.location() == .Some("/")
+        let .Some(profile_user) = app.user_by_email("ada@example.com")? else { assert false; return }
+        let changed_token: laravel.IssuedApiToken = laravel.ApiTokens.issue(profile_user.id, "change-test", ["*"], app.now_ms(), .None)?
+        assert laravel.ApiTokens.verify(changed_token.token.clone(), app.now_ms())? is .Some(_)
+
         let profile: laravel.TestResponse = client.get(application, "/profile")
         assert profile.status_is(200)
         assert profile.see("Profile")
@@ -1188,6 +1215,9 @@ test "profile page changes password and non-admin can delete account" {
         assert changed.status_is(303) && changed.location() == .Some("/profile")
         let after_change: laravel.TestResponse = client.get(application, "/profile")
         assert after_change.see("Password updated.")
+        let second_after_change: laravel.TestResponse = second.get(application, "/profile")
+        assert second_after_change.status_is(302) && second_after_change.location() == .Some("/login")
+        assert laravel.ApiTokens.verify(changed_token.token.clone(), app.now_ms())? is .None
 
         let fresh: laravel.TestClient = laravel.TestClient.new()
         let login_page: laravel.TestResponse = fresh.get(application, "/login")
@@ -1205,6 +1235,18 @@ test "profile page changes password and non-admin can delete account" {
             "_token=$login_csrf2&email=ada%40example.com&password=newpassword123",
         )
         assert new_login.status_is(303) && new_login.location() == .Some("/")
+
+        let other_device: laravel.TestClient = laravel.TestClient.new()
+        let other_device_login_page: laravel.TestResponse = other_device.get(application, "/login")
+        let other_device_csrf: str = form_token(other_device_login_page.text() ?? "")
+        let other_device_logged_in: laravel.TestResponse = other_device.post_form(
+            application,
+            "/login",
+            "_token=$other_device_csrf&email=ada%40example.com&password=newpassword123",
+        )
+        assert other_device_logged_in.status_is(303) && other_device_logged_in.location() == .Some("/")
+        let delete_token: laravel.IssuedApiToken = laravel.ApiTokens.issue(profile_user.id, "delete-test", ["*"], app.now_ms(), .None)?
+        assert laravel.ApiTokens.verify(delete_token.token.clone(), app.now_ms())? is .Some(_)
 
         let del_page: laravel.TestResponse = fresh.get(application, "/profile")
         assert del_page.status_is(200) && del_page.see("action=\"/profile/delete\"")
@@ -1226,6 +1268,14 @@ test "profile page changes password and non-admin can delete account" {
         )
         assert deleted.status_is(303) && deleted.location() == .Some("/login")
         assert app.user_by_email("ada@example.com")? is .None
+        assert laravel.ApiTokens.verify(delete_token.token.clone(), app.now_ms())? is .None
+        let other_after_delete: laravel.TestResponse = other_device.get(application, "/")
+        assert other_after_delete.status_is(200)
+        assert !other_after_delete.see("href=\"/profile\"")
+        assert !other_after_delete.see("action=\"/logout\"")
+        assert other_after_delete.see("href=\"/login\"")
+        let other_after_delete_profile: laravel.TestResponse = other_device.get(application, "/profile")
+        assert other_after_delete_profile.status_is(302) && other_after_delete_profile.location() == .Some("/login")
         let after_delete: laravel.TestResponse = fresh.get(application, "/profile")
         assert after_delete.status_is(302) && after_delete.location() == .Some("/login")
     }
