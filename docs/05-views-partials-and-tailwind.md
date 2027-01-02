@@ -50,7 +50,7 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
 }
 ```
 
-`layout_template()` contains the HTML shell and `{{> header }}` / `{{> footer }}` partials; `base_partials()` in `resources/views/partials.blood` supplies those partials. The footer shows the app name and `APP_VERSION` (`{{ app_name }} v{{ app_version }} · {{ app_env }} · Built with Laravel Bloodline (v{{ framework_version }})`, for example `My App v1.0.0 · local · Built with Laravel Bloodline (v0.46.3)`), where the framework version comes from `vendor/laravel_bloodline/package.blood`. The raw page template keeps `{{ ... }}` tags for the View engine; `{{ page_title }}` inside the `title` section is rendered from `data` and becomes `{{ section.title }}` in the layout `<title>` (avoiding Blood's own `$variable` interpolation, which would otherwise turn a literal `$title` into browser tab text).
+`layout_template()` contains the HTML shell and `{{> header }}` / `{{> footer }}` partials; `base_partials()` in `resources/views/partials.blood` supplies those partials. The footer shows the app name and `APP_VERSION` (`{{ app_name }} v{{ app_version }} · {{ app_env }} · Built with Laravel Bloodline (v{{ framework_version }})`, for example `My App v1.0.0 · local · Built with Laravel Bloodline (v0.46.4)`), where the framework version comes from `vendor/laravel_bloodline/package.blood`. The raw page template keeps `{{ ... }}` tags for the View engine; `{{ page_title }}` inside the `title` section is rendered from `data` and becomes `{{ section.title }}` in the layout `<title>` (avoiding Blood's own `$variable` interpolation, which would otherwise turn a literal `$title` into browser tab text).
 
 ### Submit button loading states
 

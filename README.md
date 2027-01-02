@@ -11,7 +11,7 @@ Optional features are first-party packages installed on demand from `/admin/pack
 This public repository is both the **installer download page** and the **framework payload source**:
 
 - Only the `laravel-blood` executable is distributed. You install it once.
-- When you run `laravel-blood <directory>`, it fetches the matching source tag (`v0.46.3`) from this public repository with `git`, copies the application skeleton plus the vendored `laravel_bloodline` base package into the new app, writes `.env` with an `APP_NAME` derived from the directory name, generates a fresh `APP_KEY=base64:...`, and writes `herd.yml` (Laravel Herd app-server manifest with the directory as its `name`). Optional packages are installed only when requested with `--with <pkg>` or later from `/admin/packages`.
+- When you run `laravel-blood <directory>`, it fetches the matching source tag (`v0.46.4`) from this public repository with `git`, copies the application skeleton plus the vendored `laravel_bloodline` base package into the new app, writes `.env` with an `APP_NAME` derived from the directory name, generates a fresh `APP_KEY=base64:...`, and writes `herd.yml` (Laravel Herd app-server manifest with the directory as its `name`). Optional packages are installed only when requested with `--with <pkg>` or later from `/admin/packages`.
 - The complete user guide lives in [`docs/README.md`](docs/README.md). It is bundled by the optional `laravel_docs` package (which installs `laravel_markdown` and serves it at `/docs` in `local`/`testing`).
 
 ## First installation (quick steps)
@@ -78,8 +78,8 @@ export PATH="$HOME/.local/bin:$PATH"
 Useful overrides:
 
 ```sh
-# Install a specific version (maps to GitHub tag v0.46.3):
-LARAVEL_BLOOD_VERSION=0.46.3 curl -fsSL https://raw.githubusercontent.com/fefo-p/laravel-blood/main/scripts/install-laravel-blood.sh | sh
+# Install a specific version (maps to GitHub tag v0.46.4):
+LARAVEL_BLOOD_VERSION=0.46.4 curl -fsSL https://raw.githubusercontent.com/fefo-p/laravel-blood/main/scripts/install-laravel-blood.sh | sh
 
 # Install somewhere else:
 INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/fefo-p/laravel-blood/main/scripts/install-laravel-blood.sh | sh
@@ -109,7 +109,7 @@ INSTALL_DIR=/usr/local/bin curl -fsSL https://raw.githubusercontent.com/fefo-p/l
 
 ```sh
 laravel-blood -v
-# laravel-blood 0.46.3 (Laravel Bloodline 0.46.3)
+# laravel-blood 0.46.4 (Laravel Bloodline 0.46.4)
 ```
 
 ## Create an application
@@ -127,7 +127,7 @@ blood run          # http://127.0.0.1:8080/
 
 What `laravel-blood my-app` does:
 
-1. Fetches the source for this installer's version from `https://github.com/fefo-p/laravel-blood.git` at tag `v0.46.3` (depth 1) — or uses `LARAVEL_BLOOD_SOURCE=/path/to/local-tree` directly.
+1. Fetches the source for this installer's version from `https://github.com/fefo-p/laravel-blood.git` at tag `v0.46.4` (depth 1) — or uses `LARAVEL_BLOOD_SOURCE=/path/to/local-tree` directly.
 2. Copies `skeleton/` into `my-app/`, `framework/` into `my-app/vendor/laravel_bloodline/` (package source under `src/`), and the locked `package.lock`. The base install does **not** copy docs, markdown, or optional feature packages.
 3. For each `--with <pkg>` (repeatable, comma-separated also accepted), resolves dependencies and installs `packages/<pkg>/` into `vendor/<pkg>/`, applies its `overlay/` files, copies docs when the package declares it, adds `.Path` deps to `package.blood`, and regenerates `app/InstalledPackages.blood`.
 4. Creates `.env` from `.env.example`, sets `APP_NAME="My App"` from the target directory name, and replaces the starter placeholder with a fresh 32-byte `APP_KEY=base64:...` (standard base64). SQLite defaults to `database/database.db`.
@@ -144,7 +144,7 @@ laravel-blood my-app --with laravel_docs --with=laravel_ai  # install optional p
 laravel-blood -k my-app              # accepted on install; also used to rotate keys on existing apps
 laravel-blood -k my-existing-app     # updates only existing app's .env APP_KEY, prompting before replacing a real key
 laravel-blood --update               # from an app root: update framework base + installed packages
-laravel-blood --update 0.46.3        # from an app root: update to a specific version (v0.46.3 also accepted)
+laravel-blood --update 0.46.4        # from an app root: update to a specific version (v0.46.4 also accepted)
 laravel-blood package:list           # from an app root: list installed and available packages
 laravel-blood package:install laravel_docs  # install an optional package (resolves dependencies)
 laravel-blood package:update [pkg]   # update one package or all installed packages
@@ -161,7 +161,7 @@ From the root of an existing app, `laravel-blood --update [version]` updates the
 For testing a fork, local checkout, or offline updates:
 
 ```sh
-LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.46.3 laravel-blood /tmp/my-app
+LARAVEL_BLOOD_REPO=/path/to/laravel-blood LARAVEL_BLOOD_TAG=v0.46.4 laravel-blood /tmp/my-app
 LARAVEL_BLOOD_SOURCE=/path/to/laravel-blood laravel-blood /tmp/my-app
 ```
 
@@ -208,10 +208,10 @@ The base app includes local auth and creates a verified admin user on boot (`ADM
 
 ## Releases and the version contract
 
-- Installer `VERSION` (`0.46.3`) maps to Git tag `v0.46.3`.
+- Installer `VERSION` (`0.46.4`) maps to Git tag `v0.46.4`.
 - Release assets:
   - `laravel-blood-darwin-aarch64`, `laravel-blood-darwin-x86_64`, `laravel-blood-linux-aarch64`, `laravel-blood-linux-x86_64`
-  - `laravel-bloodline-v0.46.3.tar.gz` — packaged payload mirror (`framework/`, `packages/`, `skeleton/`, `docs/`, `package.lock`)
+  - `laravel-bloodline-v0.46.4.tar.gz` — packaged payload mirror (`framework/`, `packages/`, `skeleton/`, `docs/`, `package.lock`)
   - `SHASUMS256.txt` — SHA-256 checksums for all release assets
 - Pushing a `v*` tag runs `.github/workflows/release.yml`, builds the platform binaries with `blood build cli.main --release`, packages the payload, writes `SHASUMS256.txt`, and publishes the GitHub Release.
 

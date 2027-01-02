@@ -35,13 +35,13 @@ What installation creates:
 Installer options:
 
 ```sh
-laravel-blood -v                  # or --version: laravel-blood 0.46.3 (Laravel Bloodline 0.46.3)
+laravel-blood -v                  # or --version: laravel-blood 0.46.4 (Laravel Bloodline 0.46.4)
 laravel-blood my-app              # default install: creates app, .env (derived APP_NAME), generated APP_KEY
 laravel-blood -k my-app           # same default install (flag accepted; useful for key rotation on existing apps)
 laravel-blood -k my-existing-app  # updates/rotates APP_KEY in an existing app's .env (prompts before replacing)
 laravel-blood my-app --with laravel_docs  # install optional packages at creation (repeatable/comma list)
 laravel-blood --update            # from an app root: update framework base + installed packages
-laravel-blood --update 0.46.3     # from an app root: update to a specific version (v0.46.3 also accepted)
+laravel-blood --update 0.46.4     # from an app root: update to a specific version (v0.46.4 also accepted)
 laravel-blood package:list        # from an app root: list installed and available packages
 laravel-blood package:install laravel_docs  # from an app root: install a package and its dependencies
 laravel-blood package:update [pkg] # from an app root: update one package or all installed packages
