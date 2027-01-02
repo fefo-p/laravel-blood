@@ -614,6 +614,11 @@ test "auth scaffolding registers, verifies email, logs in/out, and resets passwo
         assert logged_out.status_is(303) && logged_out.location() == .Some("/login")
         let guarded: laravel.TestResponse = fresh.get(application, "/account")
         assert guarded.status_is(302) && guarded.location() == .Some("/login")
+        // Logout rotates the remember version, so a stolen copy of the old cookie is rejected.
+        let stolen_after_logout: laravel.TestClient = laravel.TestClient.new()
+        stolen_after_logout.set_cookie("laravel_remember", remembered_value.clone())
+        let stale_after_logout: laravel.TestResponse = stolen_after_logout.get(application, "/account")
+        assert stale_after_logout.status_is(302) && stale_after_logout.location() == .Some("/login")
 
         // Password reset with a stateful single-use ActionToken.
         let before_mail: u64 = Mail.len()

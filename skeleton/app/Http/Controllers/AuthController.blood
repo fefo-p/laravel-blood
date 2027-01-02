@@ -188,7 +188,7 @@ pub fn login_submit(req: laravel.Request, settings: laravel.AppSettings) -> lara
     let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?
     let res: laravel.Response = laravel.Response.see_other("/").with_cookie(cookie)
     if remember {
-        let remember_cookie: laravel.Cookie = laravel.Auth.remember_cookie(settings.app_key, user.id.to_u64(), user.password_hash.clone(), 2_592_000_000, now, settings.session_secure)
+        let remember_cookie: laravel.Cookie = laravel.Auth.remember_cookie(settings.app_key, user.id.to_u64(), user_remember_credential(user), 2_592_000_000, now, settings.session_secure)
         return res.with_cookie(remember_cookie)
     }
     res.with_cookie(laravel.Auth.clear_remember_cookie(settings.session_secure))
@@ -256,6 +256,9 @@ pub fn register_submit(req: laravel.Request, settings: laravel.AppSettings) -> l
 pub fn logout_submit(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let now: u64 = now_ms()
     let session: laravel.Session = start_session(req, settings, now)?
+    if laravel.Auth.id(session) is .Some(user_id) {
+        let _ = bump_remember_version(user_id.to_i64(), now)?
+    }
     laravel.Auth.logout(mut session)
     session.flash("flash", "You have been signed out.")
     let cookie: laravel.Cookie = laravel.Sessions.commit(session, now)?

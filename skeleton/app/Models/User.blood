@@ -11,6 +11,7 @@ pub struct User {
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub is_admin: bool,
+    pub remember_version: i64,
 }
 
 /// Users table migration (application version `100001`).
@@ -30,6 +31,11 @@ pub fn user_migrations() -> Vec<laravel.Migration> {
         }).down_table("users", |mut t: laravel.TableBuilder| {
             t.drop_column("is_admin")
         }),
+        laravel.Migration.new(100003, "add_remember_version_to_users").table("users", |mut t: laravel.TableBuilder| {
+            t.big_integer("remember_version", default: "0")
+        }).down_table("users", |mut t: laravel.TableBuilder| {
+            t.drop_column("remember_version")
+        }),
     ]
 }
 
@@ -40,7 +46,7 @@ pub fn normalize_email(email: str) -> str {
 pub fn user_by_email(email: str) -> Option<User> needs { sql.Db } fails { sql.Error } {
     let normalized: str = normalize_email(email)
     let found: Option<User> = sql.query_opt<User>(
-        "SELECT id, name, email, password_hash, email_verified_at_ms, created_at_ms, updated_at_ms, is_admin FROM users WHERE email = ? LIMIT 1",
+        "SELECT id, name, email, password_hash, email_verified_at_ms, created_at_ms, updated_at_ms, is_admin, remember_version FROM users WHERE email = ? LIMIT 1",
         [sql.text(normalized)],
     )?
     found
@@ -48,7 +54,7 @@ pub fn user_by_email(email: str) -> Option<User> needs { sql.Db } fails { sql.Er
 
 pub fn user_by_id(user_id: i64) -> Option<User> needs { sql.Db } fails { sql.Error } {
     let found: Option<User> = sql.query_opt<User>(
-        "SELECT id, name, email, password_hash, email_verified_at_ms, created_at_ms, updated_at_ms, is_admin FROM users WHERE id = ? LIMIT 1",
+        "SELECT id, name, email, password_hash, email_verified_at_ms, created_at_ms, updated_at_ms, is_admin, remember_version FROM users WHERE id = ? LIMIT 1",
         [sql.int(user_id)],
     )?
     found
@@ -58,7 +64,7 @@ pub fn create_user(name: str, email: str, password_hash: str, now_ms: u64) -> Op
     let normalized: str = normalize_email(email)
     let stamp: i64 = stamp_i64(now_ms)
     let _ = sql.exec(
-        "INSERT INTO users (name, email, password_hash, email_verified_at_ms, created_at_ms, updated_at_ms, is_admin) VALUES (?, ?, ?, NULL, ?, ?, ?)",
+        "INSERT INTO users (name, email, password_hash, email_verified_at_ms, created_at_ms, updated_at_ms, is_admin, remember_version) VALUES (?, ?, ?, NULL, ?, ?, ?, 0)",
         [sql.text(name.trim().clone()), sql.text(normalized), sql.text(password_hash), sql.int(stamp), sql.int(stamp), sql.bool(false)],
     )?
     user_by_email(normalized)?
@@ -105,7 +111,7 @@ pub fn ensure_default_admin(settings: laravel.AppSettings) -> bool needs { sql.D
                 return false
             }
             let _ = sql.exec(
-                "INSERT INTO users (name, email, password_hash, email_verified_at_ms, created_at_ms, updated_at_ms, is_admin) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO users (name, email, password_hash, email_verified_at_ms, created_at_ms, updated_at_ms, is_admin, remember_version) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
                 [sql.text(display_name), sql.text(email), sql.text(hash), sql.int(stamp), sql.int(stamp), sql.int(stamp), sql.bool(true)],
             )?
             true
@@ -122,6 +128,20 @@ pub fn update_user_password(user_id: i64, password_hash: str, now_ms: u64) -> ()
 
 pub fn delete_user(user_id: i64) -> () needs { sql.Db } fails { sql.Error } {
     let _ = sql.exec("DELETE FROM users WHERE id = ?", [sql.int(user_id)])?
+}
+
+/// Rotates the user's remember-me version so previously issued remember cookies stop verifying.
+pub fn bump_remember_version(user_id: i64, now_ms: u64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec(
+        "UPDATE users SET remember_version = remember_version + 1, updated_at_ms = ? WHERE id = ?",
+        [sql.int(stamp_i64(now_ms)), sql.int(user_id)],
+    )?
+}
+
+/// Credential value bound into the remember cookie: password hash plus the per-user remember
+/// version (rotated on logout).
+pub fn user_remember_credential(user: User) -> str {
+    "${user.password_hash}|${user.remember_version}"
 }
 
 pub fn mark_email_verified(user_id: i64, now_ms: u64) -> () needs { sql.Db } fails { sql.Error } {

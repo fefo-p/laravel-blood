@@ -24,7 +24,7 @@ pub fn start_session(req: laravel.Request, settings: laravel.AppSettings, now: u
     if laravel.Auth.check(session) { return session }
     let .Some(subject) = laravel.Auth.remember_subject(req, settings.app_key, now) else { return session }
     let .Some(user) = user_by_id(subject.user_id.to_i64())? else { return session }
-    if !laravel.Auth.remember_credential_matches(subject.clone(), user.password_hash) { return session }
+    if !laravel.Auth.remember_credential_matches(subject.clone(), user_remember_credential(user)) { return session }
     if settings.require_email_verification && user.email_verified_at_ms is .None { return session }
     let remembered: laravel.Session = session
     laravel.Auth.login_remember(mut remembered, subject.user_id)
