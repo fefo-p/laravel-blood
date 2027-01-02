@@ -1,0 +1,3 @@
+/// SQLite persistence for the calendar domain, built on the generic `sql.Db` service so the
+/// same repositories work with any SQL adapter. Schema lives in `migrations.blood`.
+namespace calendar_store

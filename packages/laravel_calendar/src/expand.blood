@@ -1,0 +1,353 @@
+/// Occurrence expansion for Level 1 recurrence rules with per-date exceptions/overrides.
+namespace calendar_core
+
+const MAX_GENERATED: u64 = 1_000_000u64
+
+/// Generates the original local dates of an event's series in chronological order, up to and
+/// including `max_date`, respecting interval, weekday/monthly anchors, `until` and `count`.
+/// A non-recurring event yields its start date regardless of `max_date`.
+pub fn collect_occurrence_dates(event: Event, max_date: std.time.Date) -> Vec<std.time.Date> {
+    let dates: Vec<std.time.Date> = Vec.new()
+    let start_date: std.time.Date = event.start.date
+    let .Some(rule) = event.recurrence else {
+        dates.push(start_date)
+        return dates
+    }
+    if !rule.is_valid() {
+        return dates
+    }
+    let interval: i64 = rule.step().to_i64()
+    let count_limited: bool = match rule.end {
+        .Count { .. } => true,
+        _ => false,
+    }
+    let count_limit: u64 = match rule.end {
+        .Count { count } => count.to_u64(),
+        _ => 0u64,
+    }
+    if count_limited && count_limit == 0u64 {
+        return dates
+    }
+    let until_date: Option<std.time.Date> = match rule.end {
+        .Until { date } => .Some(date),
+        _ => .None,
+    }
+    let cap_date: std.time.Date = match until_date {
+        .Some(u) => if u < max_date { u } else { max_date },
+        .None => max_date,
+    }
+    if cap_date < start_date {
+        return dates
+    }
+
+    match rule.frequency {
+        .Daily => {
+            let i: u64 = 0u64
+            while i < MAX_GENERATED {
+                let offset: i64 = i.to_i64() * interval
+                let .Some(current) = std.time.add_days_checked(start_date, offset) else { break }
+                if current > cap_date { break }
+                if rule.weekdays.is_empty() || rule.weekdays.contains(std.time.weekday(current)) {
+                    dates.push(current)
+                    if count_limited && dates.len() >= count_limit { break }
+                }
+                i += 1u64
+            }
+        }
+        .Weekly => {
+            let start_weekday: u8 = weekday_index(std.time.weekday(start_date))
+            let .Some(week_base) = std.time.add_days_checked(start_date, -start_weekday.to_i64()) else { return dates }
+            let mask: Weekdays = if rule.weekdays.is_empty() {
+                Weekdays.none().with(std.time.weekday(start_date))
+            } else {
+                rule.weekdays
+            }
+            let week: u64 = 0u64
+            let stop: bool = false
+            while week < MAX_GENERATED && !stop {
+                let shift: i64 = week.to_i64() * interval * 7i64
+                let .Some(week_start) = std.time.add_days_checked(week_base, shift) else { break }
+                if week_start > cap_date { break }
+                let day_index: u8 = 0u8
+                while day_index < 7u8 {
+                    let date_opt: Option<std.time.Date> = std.time.add_days_checked(week_start, day_index.to_i64())
+                    let .Some(date) = date_opt else { break }
+                    if date > cap_date { stop = true; break }
+                    let wd = weekday_from_index(day_index) ?? .Mon
+                    if date >= start_date && mask.contains(wd) {
+                        dates.push(date)
+                        if count_limited && dates.len() >= count_limit { stop = true; break }
+                    }
+                    day_index += 1u8
+                }
+                week += 1u64
+            }
+        }
+        .Monthly => {
+            let start_month: i64 = start_date.year.to_i64() * 12i64 + start_date.month.to_i64() - 1i64
+            let k: u64 = 0u64
+            while k < MAX_GENERATED {
+                let total: i64 = start_month + k.to_i64() * interval
+                let year64: i64 = std.i64.div_floor(total, 12i64)
+                if year64 > 3000i64 || year64 < -200000i64 { break }
+                let year: i32 = year64.to_i32()
+                let month: u8 = (total - year64 * 12i64 + 1i64).to_u8()
+                let anchor_day: Option<u8> = match rule.monthly {
+                    .None => {
+                        let start_day: u8 = start_date.day.to_u64().to_u8()
+                        let dim: u8 = std.time.days_in_month(year, std.time.Month(month))
+                        if start_day <= dim { .Some(start_day) } else { .None }
+                    }
+                    .Some(anchor) => monthly_anchor_day(year, month, anchor),
+                }
+                let candidate: Option<std.time.Date> = match anchor_day {
+                    .Some(day) => date_opt(year, month, day),
+                    .None => .None,
+                }
+                match candidate {
+                    .Some(date) => {
+                        if date > cap_date { break }
+                        if date >= start_date {
+                            dates.push(date)
+                            if count_limited && dates.len() >= count_limit { break }
+                        }
+                    }
+                    .None => {
+                        if year64 > cap_date.year.to_i64() { break }
+                    }
+                }
+                k += 1u64
+            }
+        }
+        .Yearly => {
+            let k: u64 = 0u64
+            while k < MAX_GENERATED {
+                let year64: i64 = start_date.year.to_i64() + k.to_i64() * interval
+                if year64 > 3000i64 || year64 > cap_date.year.to_i64() { break }
+                let year: i32 = year64.to_i32()
+                let month: u8 = start_date.month.to_u64().to_u8()
+                let anchor_day: Option<u8> = match rule.monthly {
+                    .None => {
+                        let start_day: u8 = start_date.day.to_u64().to_u8()
+                        let dim: u8 = std.time.days_in_month(year, std.time.Month(month))
+                        if start_day <= dim { .Some(start_day) } else { .None }
+                    }
+                    .Some(anchor) => monthly_anchor_day(year, month, anchor),
+                }
+                let candidate: Option<std.time.Date> = match anchor_day {
+                    .Some(day) => date_opt(year, month, day),
+                    .None => .None,
+                }
+                match candidate {
+                    .Some(date) => {
+                        if date > cap_date { break }
+                        if date >= start_date {
+                            dates.push(date)
+                            if count_limited && dates.len() >= count_limit { break }
+                        }
+                    }
+                    .None => {
+                        if year64 >= cap_date.year.to_i64() { break }
+                    }
+                }
+                k += 1u64
+            }
+        }
+    }
+    dates
+}
+
+priv fn ts_opt(dt: std.time.DateTime, tz: Timezone) -> Option<std.time.Timestamp> {
+    try {
+        .Some(to_timestamp(dt, tz)?)
+    } catch {
+        std.Overflow { .. } => .None,
+    }
+}
+
+priv fn add_minutes_opt(dt: std.time.DateTime, minutes: i64) -> Option<std.time.DateTime> {
+    try {
+        .Some(add_minutes(dt, minutes)?)
+    } catch {
+        std.Overflow { .. } => .None,
+    }
+}
+
+priv fn exception_index(exceptions: [EventException], date: std.time.Date) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < exceptions.len() {
+        if exceptions[i].occurrence_date == date {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn build_occurrence(
+    event: Event,
+    source_date: std.time.Date,
+    move title: str,
+    move location: str,
+    start_dt: std.time.DateTime,
+    duration_minutes: i64,
+    is_override: bool,
+    from_utc: std.time.Timestamp,
+    to_utc: std.time.Timestamp,
+) -> Option<Occurrence> {
+    let .Some(start_utc) = ts_opt(start_dt, event.timezone) else { return .None }
+    let .Some(end_dt) = add_minutes_opt(start_dt, duration_minutes) else { return .None }
+    let .Some(end_utc) = ts_opt(end_dt, event.timezone) else { return .None }
+    let overlaps: bool = if duration_minutes <= 0i64 {
+        start_utc >= from_utc && start_utc < to_utc
+    } else {
+        start_utc < to_utc && end_utc > from_utc
+    }
+    if !overlaps {
+        return .None
+    }
+    .Some(Occurrence {
+        event_id: event.id,
+        calendar_id: event.calendar_id,
+        title: title,
+        description: event.description.clone(),
+        location: location,
+        all_day: event.all_day,
+        timezone: event.timezone,
+        start: start_dt,
+        end: end_dt,
+        start_utc: start_utc,
+        end_utc: end_utc,
+        source_date: source_date,
+        is_override: is_override,
+    })
+}
+
+/// Expands one event over the half-open UTC window `[from_utc, to_utc)`.
+///
+/// Overrides that move an occurrence into the window from an original date outside it are still
+/// emitted because the candidate range includes every exception's source date. Cancelled
+/// occurrences are skipped while still consuming a `count` slot.
+pub fn expand_event(
+    event: Event,
+    exceptions: [EventException],
+    from_utc: std.time.Timestamp,
+    to_utc: std.time.Timestamp,
+) -> Vec<Occurrence> {
+    let out: Vec<Occurrence> = Vec.new()
+    if to_utc <= from_utc {
+        return out
+    }
+    let local_to: std.time.DateTime = from_timestamp(to_utc, event.timezone)
+
+    let max_duration: i64 = event.duration_minutes
+    for exc in exceptions {
+        match exc.duration_minutes {
+            .Some(d) => if d > max_duration { max_duration = d },
+            .None => (),
+        }
+    }
+    let pad_days: i64 = if max_duration <= 0i64 {
+        2i64
+    } else {
+        (max_duration - 1i64) / 1440i64 + 3i64
+    }
+    let candidate_cap: std.time.Date = match std.time.add_days_checked(local_to.date, pad_days) {
+        .Some(d) => d,
+        .None => local_to.date,
+    }
+    let candidate_max: std.time.Date = candidate_cap
+    for exc in exceptions {
+        if exc.occurrence_date > candidate_max {
+            candidate_max = exc.occurrence_date
+        }
+    }
+
+    let dates: Vec<std.time.Date> = collect_occurrence_dates(event, candidate_max)
+    let i: u64 = 0u64
+    while i < dates.len() {
+        let date: std.time.Date = dates[i]
+        let exc_index: Option<u64> = exception_index(exceptions, date)
+        let cancelled: bool = match exc_index {
+            .Some(idx) => exceptions[idx].cancelled,
+            .None => false,
+        }
+        if !cancelled {
+            let is_override: bool = match exc_index { .Some(_) => true, .None => false }
+            let title: str = match exc_index {
+                .Some(idx) => match exceptions[idx].title { .Some(t) => t.clone(), .None => event.title.clone() },
+                .None => event.title.clone(),
+            }
+            let location: str = match exc_index {
+                .Some(idx) => match exceptions[idx].location { .Some(l) => l.clone(), .None => event.location.clone() },
+                .None => event.location.clone(),
+            }
+            let start_dt: std.time.DateTime = match exc_index {
+                .Some(idx) => match exceptions[idx].start { .Some(s) => s, .None => combine(date, event.start.time) },
+                .None => combine(date, event.start.time),
+            }
+            let duration: i64 = match exc_index {
+                .Some(idx) => match exceptions[idx].duration_minutes { .Some(d) => d, .None => event.duration_minutes },
+                .None => event.duration_minutes,
+            }
+            match build_occurrence(event, date, move title, move location, start_dt, duration, is_override, from_utc, to_utc) {
+                .Some(occ) => out.push(occ),
+                .None => (),
+            }
+        }
+        i += 1u64
+    }
+    sort_occurrences(move out)
+}
+
+priv fn sort_occurrences(move items: Vec<Occurrence>) -> Vec<Occurrence> {
+    items.sort_by(|a: Occurrence, b: Occurrence| -> std.Ordering {
+        let by_start: std.Ordering = a.start_utc.cmp(b.start_utc)
+        if by_start != .Equal { return by_start }
+        let by_event: std.Ordering = a.event_id.cmp(b.event_id)
+        if by_event != .Equal { return by_event }
+        let by_date: std.Ordering = a.source_date.cmp(b.source_date)
+        if by_date != .Equal { return by_date }
+        a.title.cmp(b.title)
+    })
+    items
+}
+
+/// Expands many events sharing the same exception list, keeping only each event's exceptions
+/// (matched by `event_id`), and returns all occurrences sorted by UTC start, event id and title.
+pub fn expand_events(
+    events: [Event],
+    exceptions: [EventException],
+    from_utc: std.time.Timestamp,
+    to_utc: std.time.Timestamp,
+) -> Vec<Occurrence> {
+    let all: Vec<Occurrence> = Vec.new()
+    for event in events {
+        let mine: Vec<EventException> = Vec.new()
+        for exc in exceptions {
+            if exc.event_id == event.id {
+                mine.push(exc.clone())
+            }
+        }
+        let found: Vec<Occurrence> = expand_event(event, mine, from_utc, to_utc)
+        all.append_move(move found)
+    }
+    sort_occurrences(move all)
+}
+
+/// Expands events restricted to one calendar (events with `calendar_id == calendar_id`).
+pub fn expand_calendar(
+    calendar_id: i64,
+    events: [Event],
+    exceptions: [EventException],
+    from_utc: std.time.Timestamp,
+    to_utc: std.time.Timestamp,
+) -> Vec<Occurrence> {
+    let mine_events: Vec<Event> = Vec.new()
+    for event in events {
+        if event.calendar_id == calendar_id {
+            mine_events.push(event.clone())
+        }
+    }
+    expand_events(mine_events, exceptions, from_utc, to_utc)
+}

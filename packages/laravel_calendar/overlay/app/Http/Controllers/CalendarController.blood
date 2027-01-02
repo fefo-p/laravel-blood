@@ -1,0 +1,720 @@
+namespace app
+
+// Adapter between the optional calendar package (`calendar_core`, `calendar_store`,
+// `calendar_api`) and Laravel Bloodline's request/response, routing, session/CSRF, and shell
+// layout. The calendar service and UI model remain generic; this controller mounts them under
+// `/calendar` (GUI) and `/api/calendar` (JSON API).
+
+@derive(std.Json)
+pub struct CalendarApiErrorBody {
+    pub code: str,
+    pub message: str,
+}
+
+@derive(std.Json)
+pub struct CalendarApiHealth {
+    pub ok: bool,
+}
+
+fn calendar_error_parts(err: calendar_api.ApiError) -> (u16, str, str) {
+    match err {
+        .NotFound { message } => (404u16, "not_found", message.clone()),
+        .BadRequest { message } => (400u16, "bad_request", message.clone()),
+        .Conflict { message } => (409u16, "conflict", message.clone()),
+        .Storage { message } => (500u16, "storage_error", message.clone()),
+    }
+}
+
+fn calendar_error_status(err: calendar_api.ApiError) -> u16 {
+    let (status, _code, _message) = calendar_error_parts(err)
+    status
+}
+
+fn calendar_api_error(err: calendar_api.ApiError) -> laravel.Response {
+    let (status, code, message) = calendar_error_parts(err)
+    laravel.Response.json(status, CalendarApiErrorBody { code, message })
+}
+
+fn calendar_bad_request(message: str) -> laravel.Response {
+    laravel.Response.json(400u16, CalendarApiErrorBody { code: "bad_request".clone(), message: message.clone() })
+}
+
+fn calendar_json<T: std.Json>(req: laravel.Request) -> Result<T, laravel.Response> {
+    try {
+        let value: T = laravel.Request.json<T>(req)?
+        .Ok(value)
+    } catch {
+        std.json.Bad { .. } => .Err(calendar_bad_request("request body must be valid JSON matching the calendar schema")),
+    }
+}
+
+fn calendar_path_id(req: laravel.Request, name: str, label: str) -> Result<i64, laravel.Response> {
+    let .Some(text) = req.param(name) else {
+        return .Err(calendar_bad_request("${label} is missing from the path"))
+    }
+    let value: i64 = try {
+        std.text.parse_i64(text.trim())?
+    } catch {
+        _ => return .Err(calendar_bad_request("${label} must be an integer")),
+    }
+    if value <= 0i64 {
+        return .Err(calendar_bad_request("${label} must be a positive integer"))
+    }
+    .Ok(value)
+}
+
+fn calendar_query_optional_i64(req: laravel.Request, name: str) -> Result<Option<i64>, laravel.Response> {
+    let value: Option<i64> = match req.query(name) {
+        .Some(text) => {
+            let trimmed: str = text.trim()
+            if trimmed.len() == 0u64 {
+                .None
+            } else {
+                let parsed: i64 = try {
+                    std.text.parse_i64(trimmed)?
+                } catch {
+                    _ => return .Err(calendar_bad_request("${name} must be an integer")),
+                }
+                if parsed <= 0i64 {
+                    return .Err(calendar_bad_request("${name} must be a positive integer"))
+                }
+                .Some(parsed)
+            }
+        },
+        .None => .None,
+    }
+    .Ok(value)
+}
+
+fn calendar_query_optional_year(req: laravel.Request) -> Result<Option<i32>, laravel.Response> {
+    let value: Option<i32> = match req.query("year") {
+        .Some(text) => {
+            let trimmed: str = text.trim()
+            if trimmed.len() == 0u64 {
+                .None
+            } else {
+                let parsed: i64 = try {
+                    std.text.parse_i64(trimmed)?
+                } catch {
+                    _ => return .Err(calendar_bad_request("year must be an integer")),
+                }
+                if parsed < -100000i64 || parsed > 100000i64 {
+                    return .Err(calendar_bad_request("year is out of range"))
+                }
+                .Some(parsed.to_i32())
+            }
+        },
+        .None => .None,
+    }
+    .Ok(value)
+}
+
+fn calendar_query_optional_month(req: laravel.Request) -> Result<Option<u8>, laravel.Response> {
+    let value: Option<u8> = match req.query("month") {
+        .Some(text) => {
+            let trimmed: str = text.trim()
+            if trimmed.len() == 0u64 {
+                .None
+            } else {
+                let parsed: i64 = try {
+                    std.text.parse_i64(trimmed)?
+                } catch {
+                    _ => return .Err(calendar_bad_request("month must be an integer")),
+                }
+                if parsed < 1i64 || parsed > 12i64 {
+                    return .Err(calendar_bad_request("month must be between 1 and 12"))
+                }
+                .Some(parsed.to_u8())
+            }
+        },
+        .None => .None,
+    }
+    .Ok(value)
+}
+
+fn calendar_form_optional(req: laravel.Request, key: str) -> Option<str> {
+    match req.input_value(key) {
+        .Some(text) => {
+            if text.trim().len() == 0u64 { .None } else { .Some(text) }
+        },
+        .None => .None,
+    }
+}
+
+fn calendar_form_year(req: laravel.Request) -> Option<i32> {
+    let .Some(text) = req.input_value("year") else { return .None }
+    let value: i64 = try {
+        std.text.parse_i64(text.trim())?
+    } catch {
+        _ => return .None,
+    }
+    if value < 1678i64 || value > 2261i64 { return .None }
+    .Some(value.to_i32())
+}
+
+fn calendar_form_month(req: laravel.Request) -> Option<u8> {
+    let .Some(text) = req.input_value("month") else { return .None }
+    let value: i64 = try {
+        std.text.parse_i64(text.trim())?
+    } catch {
+        _ => return .None,
+    }
+    if value < 1i64 || value > 12i64 { return .None }
+    .Some(value.to_u8())
+}
+
+fn calendar_month_link(calendar_id: i64, year: i32, month: u8) -> str {
+    "/calendar?calendar_id=${calendar_id}&year=${year}&month=${month}"
+}
+
+fn calendar_time_label(occ: calendar_api.OccurrenceDto) -> str {
+    if occ.all_day { return "All day".clone() }
+    let start: str = occ.start
+    if start.len() >= 16u64 {
+        start[11u64..16u64].clone()
+    } else {
+        start.clone()
+    }
+}
+
+fn calendar_empty_content(csrf: str) -> str {
+    let token: str = laravel.escape_html(csrf)
+    r#"<section class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+<h1 class="text-2xl font-bold text-slate-900 dark:text-white">Calendar</h1>
+<p class="mt-2 text-sm text-slate-600 dark:text-slate-300">No calendars exist yet. Create one below, then add events from the month view.</p>
+<form method="post" action="/calendar/calendars" class="mt-6 flex flex-wrap items-end gap-3">
+<input type="hidden" name="_token" value="__CSRF__">
+<label class="flex flex-col gap-1 text-sm text-slate-700 dark:text-slate-200">Name<input class="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" type="text" name="name" required placeholder="Team"></label>
+<label class="flex flex-col gap-1 text-sm text-slate-700 dark:text-slate-200">Timezone<input class="mt-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100" type="text" name="timezone" placeholder="UTC or +05:30"></label>
+<button class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500" type="submit">Create calendar</button>
+</form>
+</section>"#.replace("__CSRF__", token)
+}
+
+fn calendar_month_content(view: calendar_api.MonthView, csrf: str) -> str {
+    let token: str = laravel.escape_html(csrf)
+    let html: str = "<section class=\"space-y-5\">"
+    html.push("<div class=\"flex flex-wrap items-start justify-between gap-4\">")
+    html.push("<div><h1 class=\"text-2xl font-bold text-slate-900 dark:text-white\">")
+    html.push(laravel.escape_html(view.month_title))
+    html.push("</h1><p class=\"mt-1 text-sm text-slate-600 dark:text-slate-300\">")
+    html.push(laravel.escape_html(view.calendar.name))
+    html.push(" · ")
+    html.push(laravel.escape_html(view.calendar.timezone))
+    html.push(" · today ")
+    html.push(laravel.escape_html(view.today_text))
+    html.push("</p></div>")
+    html.push("<nav class=\"flex flex-wrap items-center gap-2 text-sm\">")
+    html.push("<a class=\"rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800\" href=\"")
+    html.push(laravel.escape_html(calendar_month_link(view.calendar.id, view.prev_year, view.prev_month)))
+    html.push("\">← Prev</a>")
+    html.push("<a class=\"rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800\" href=\"")
+    html.push(laravel.escape_html(calendar_month_link(view.calendar.id, view.year, view.month)))
+    html.push("\">This month</a>")
+    html.push("<a class=\"rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800\" href=\"")
+    html.push(laravel.escape_html(calendar_month_link(view.calendar.id, view.next_year, view.next_month)))
+    html.push("\">Next →</a></nav></div>")
+
+    html.push("<div class=\"flex flex-wrap items-center gap-2 text-sm\"><span class=\"text-slate-500 dark:text-slate-400\">Calendars:</span>")
+    for cal in view.calendars {
+        html.push("<a class=\"rounded-lg border px-3 py-1.5 font-medium transition ")
+        if cal.id == view.calendar.id {
+            html.push("border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300")
+        } else {
+            html.push("border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800")
+        }
+        html.push("\" href=\"")
+        html.push(laravel.escape_html(calendar_month_link(cal.id, view.year, view.month)))
+        html.push("\">")
+        html.push(laravel.escape_html(cal.name))
+        html.push("</a>")
+    }
+    html.push("<span class=\"ml-auto text-xs text-slate-500 dark:text-slate-400\">JSON API: <a class=\"font-medium text-indigo-600 hover:underline dark:text-indigo-400\" href=\"/api/calendar/calendars/")
+    html.push_u64(view.calendar.id.to_u64())
+    html.push("/expand?from=")
+    html.push(laravel.escape_html(view.today_text))
+    html.push("\">/api/calendar</a></span></div>")
+
+    html.push("<details class=\"rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900\"><summary class=\"cursor-pointer text-sm font-semibold text-slate-900 dark:text-white\">New event</summary>")
+    html.push("<form method=\"post\" action=\"/calendar/events\" class=\"mt-4 flex flex-wrap items-end gap-3\">")
+    html.push("<input type=\"hidden\" name=\"_token\" value=\"")
+    html.push(token)
+    html.push("\"><input type=\"hidden\" name=\"year\" value=\"${view.year}\"><input type=\"hidden\" name=\"month\" value=\"${view.month}\">")
+    html.push("<label class=\"flex flex-col gap-1 text-sm text-slate-700 dark:text-slate-200\">Calendar<select class=\"rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100\" name=\"calendar_id\">")
+    for cal in view.calendars {
+        html.push("<option value=\"${cal.id}\"")
+        if cal.id == view.calendar.id { html.push(" selected") }
+        html.push(">")
+        html.push(laravel.escape_html(cal.name))
+        html.push("</option>")
+    }
+    html.push("</select></label>")
+    html.push("<label class=\"flex flex-col gap-1 text-sm text-slate-700 dark:text-slate-200\">Title<input class=\"rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100\" type=\"text\" name=\"title\" required placeholder=\"Team sync\"></label>")
+    html.push("<label class=\"flex flex-col gap-1 text-sm text-slate-700 dark:text-slate-200\">Start<input class=\"rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100\" type=\"datetime-local\" name=\"start\" required></label>")
+    html.push("<label class=\"flex flex-col gap-1 text-sm text-slate-700 dark:text-slate-200\">Minutes<input class=\"w-24 rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100\" type=\"number\" name=\"duration_minutes\" min=\"1\" placeholder=\"60\"></label>")
+    html.push("<label class=\"flex flex-col gap-1 text-sm text-slate-700 dark:text-slate-200\">Location<input class=\"rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100\" type=\"text\" name=\"location\" placeholder=\"Room A\"></label>")
+    html.push("<label class=\"inline-flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200\"><input type=\"checkbox\" name=\"all_day\" value=\"1\"> All day</label>")
+    html.push("<label class=\"flex flex-col gap-1 text-sm text-slate-700 dark:text-slate-200\">Recurrence<input class=\"rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100\" type=\"text\" name=\"recurrence_rule\" placeholder=\"FREQ=WEEKLY;BYDAY=MO,WE;COUNT=10\" size=\"32\"></label>")
+    html.push("<button class=\"rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-500\" type=\"submit\">Add event</button></form></details>")
+
+    html.push("<details class=\"rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900\"><summary class=\"cursor-pointer text-sm font-semibold text-slate-900 dark:text-white\">New calendar</summary>")
+    html.push("<form method=\"post\" action=\"/calendar/calendars\" class=\"mt-4 flex flex-wrap items-end gap-3\">")
+    html.push("<input type=\"hidden\" name=\"_token\" value=\"")
+    html.push(token)
+    html.push("\">")
+    html.push("<label class=\"flex flex-col gap-1 text-sm text-slate-700 dark:text-slate-200\">Name<input class=\"rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100\" type=\"text\" name=\"name\" required placeholder=\"Personal\"></label>")
+    html.push("<label class=\"flex flex-col gap-1 text-sm text-slate-700 dark:text-slate-200\">Timezone<input class=\"rounded-lg border border-slate-300 bg-white px-3 py-2 text-slate-900 outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100\" type=\"text\" name=\"timezone\" placeholder=\"UTC or +05:30\"></label>")
+    html.push("<button class=\"rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800\" type=\"submit\">Create calendar</button></form></details>")
+
+    html.push("<div class=\"overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900\"><table class=\"min-w-full table-fixed border-collapse text-left text-sm\"><thead><tr>")
+    for day_name in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] {
+        html.push("<th class=\"border-b border-slate-200 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:border-slate-700 dark:text-slate-400\">${day_name}</th>")
+    }
+    html.push("</tr></thead><tbody>")
+    for row in view.weeks {
+        html.push("<tr>")
+        for cell in row {
+            html.push("<td class=\"h-28 w-[14.285%] align-top border border-slate-200 p-2 dark:border-slate-800 ")
+            if !cell.in_month { html.push("bg-slate-50/70 dark:bg-slate-950/60 ") }
+            if cell.is_today { html.push("bg-indigo-50 dark:bg-indigo-950/40 ") }
+            html.push("\"><div class=\"mb-1 flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400\"><span>")
+            html.push_u64(cell.day_number.to_u64())
+            html.push("</span></div>")
+            for occ in cell.occurrences {
+                html.push("<div class=\"mb-1 rounded px-2 py-1 text-xs ")
+                if occ.all_day {
+                    html.push("bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200")
+                } else {
+                    html.push("bg-indigo-50 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200")
+                }
+                html.push("\" title=\"")
+                html.push(laravel.escape_html(occ.title))
+                if occ.location.len() > 0u64 {
+                    html.push(" @ ")
+                    html.push(laravel.escape_html(occ.location))
+                }
+                html.push("\"><span class=\"mr-1 font-mono text-[11px] opacity-70\">")
+                html.push(laravel.escape_html(calendar_time_label(occ)))
+                html.push("</span><span class=\"font-medium\">")
+                html.push(laravel.escape_html(occ.title))
+                html.push("</span>")
+                if occ.location.len() > 0u64 {
+                    html.push("<span class=\"ml-1 opacity-70\">@ ")
+                    html.push(laravel.escape_html(occ.location))
+                    html.push("</span>")
+                }
+                html.push("</div>")
+            }
+            html.push("</td>")
+        }
+        html.push("</tr>")
+    }
+    html.push("</tbody></table></div></section>")
+    html
+}
+
+fn calendar_render_page(req: laravel.Request, settings: laravel.AppSettings, status: u16, title: str, content: str) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let ctx: WebContext = begin_web(req, settings)?
+    let shell: laravel.ShellPage = laravel.ShellPage {
+        title: title.clone(),
+        content: content.clone(),
+        flash: ctx.flash,
+        csrf: ctx.csrf,
+        authenticated: ctx.authenticated,
+        is_admin: ctx.is_admin,
+        show_calendar: true,
+    }
+    laravel.Response.html(status, laravel.render_shell(settings, shell)).with_cookie(ctx.cookie)
+}
+
+fn calendar_error_page(req: laravel.Request, settings: laravel.AppSettings, err: calendar_api.ApiError) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let status: u16 = calendar_error_status(err.clone())
+    let (_, _, message) = calendar_error_parts(err)
+    let content: str = "<section class=\"rounded-2xl border border-rose-200 bg-white p-8 shadow-sm dark:border-rose-900 dark:bg-slate-900\"><h1 class=\"text-2xl font-bold text-slate-900 dark:text-white\">"
+    content.push_u64(status.to_u64())
+    content.push("</h1><p class=\"mt-2 text-slate-600 dark:text-slate-300\">")
+    content.push(laravel.escape_html(message))
+    content.push("</p><p class=\"mt-4 text-sm\"><a class=\"font-medium text-indigo-600 hover:underline dark:text-indigo-400\" href=\"/calendar\">Back to calendar</a></p></section>")
+    calendar_render_page(req, settings, status, "Calendar error".clone(), content)?
+}
+
+pub fn calendar_home(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let year_opt: Option<i32> = match calendar_query_optional_year(req) {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let month_opt: Option<u8> = match calendar_query_optional_month(req) {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let cal_opt: Option<i64> = match calendar_query_optional_i64(req, "calendar_id") {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let calendars: Result<Vec<calendar_api.CalendarDto>, calendar_api.ApiError> = try {
+        .Ok(calendar_api.list_calendars()?)
+    } catch { err => .Err(err) }
+    match calendars {
+        .Err(err) => calendar_error_page(req, settings, err)?,
+        .Ok(list) => {
+            if list.len() == 0u64 {
+                let ctx: WebContext = begin_web(req, settings)?
+                let content: str = calendar_empty_content(ctx.csrf)
+                let shell: laravel.ShellPage = laravel.ShellPage {
+                    title: "Calendar",
+                    content,
+                    flash: ctx.flash,
+                    csrf: ctx.csrf,
+                    authenticated: ctx.authenticated,
+                    is_admin: ctx.is_admin,
+                    show_calendar: true,
+                }
+                laravel.Response.html(200u16, laravel.render_shell(settings, shell)).with_cookie(ctx.cookie)
+            } else {
+                let built: Result<calendar_api.MonthView, calendar_api.ApiError> = try {
+                    .Ok(calendar_api.build_month_view(year_opt, month_opt, cal_opt)?)
+                } catch { err => .Err(err) }
+                match built {
+                    .Err(err) => calendar_error_page(req, settings, err)?,
+                    .Ok(view) => {
+                        let ctx: WebContext = begin_web(req, settings)?
+                        let content: str = calendar_month_content(view, ctx.csrf)
+                        let shell: laravel.ShellPage = laravel.ShellPage {
+                            title: "Calendar",
+                            content,
+                            flash: ctx.flash,
+                            csrf: ctx.csrf,
+                            authenticated: ctx.authenticated,
+                            is_admin: ctx.is_admin,
+                            show_calendar: true,
+                        }
+                        laravel.Response.html(200u16, laravel.render_shell(settings, shell)).with_cookie(ctx.cookie)
+                    },
+                }
+            }
+        },
+    }
+}
+
+pub fn calendar_ui_create_calendar(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let name: str = req.input_value("name") ?? ""
+    let timezone: Option<str> = calendar_form_optional(req, "timezone")
+    let created: Result<calendar_api.CalendarDto, calendar_api.ApiError> = try {
+        .Ok(calendar_api.create_calendar(calendar_api.CalendarInput { name, timezone })?)
+    } catch { err => .Err(err) }
+    match created {
+        .Ok(calendar) => {
+            let ctx: WebContext = begin_web(req, settings)?
+            laravel.Response.see_other("/calendar?calendar_id=${calendar.id}").with_cookie(ctx.cookie)
+        },
+        .Err(err) => calendar_error_page(req, settings, err)?,
+    }
+}
+
+pub fn calendar_ui_create_event(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
+    let calendar_text: str = req.input_value("calendar_id") ?? ""
+    let calendar_id: i64 = try {
+        std.text.parse_i64(calendar_text.trim())?
+    } catch {
+        _ => {
+            let err: calendar_api.ApiError = calendar_api.ApiError.BadRequest { message: "calendar_id must be a positive integer" }
+            return calendar_error_page(req, settings, err)?
+        },
+    }
+    if calendar_id <= 0i64 {
+        let err: calendar_api.ApiError = calendar_api.ApiError.BadRequest { message: "calendar_id must be a positive integer" }
+        return calendar_error_page(req, settings, err)?
+    }
+    let duration: Option<i64> = match calendar_form_optional(req, "duration_minutes") {
+        .Some(text) => {
+            let parsed: i64 = try {
+                std.text.parse_i64(text.trim())?
+            } catch {
+                _ => {
+                    let err: calendar_api.ApiError = calendar_api.ApiError.BadRequest { message: "duration_minutes must be an integer" }
+                    return calendar_error_page(req, settings, err)?
+                },
+            }
+            .Some(parsed)
+        },
+        .None => .None,
+    }
+    let all_day: bool = match req.input_value("all_day") {
+        .Some(value) => value.len() > 0u64 && value != "0" && value != "false",
+        .None => false,
+    }
+    let input: calendar_api.EventInput = calendar_api.EventInput {
+        calendar_id,
+        title: req.input_value("title") ?? "",
+        location: calendar_form_optional(req, "location"),
+        start: req.input_value("start") ?? "",
+        duration_minutes: duration,
+        all_day: .Some(all_day),
+        recurrence_rule: calendar_form_optional(req, "recurrence_rule"),
+    }
+    let created: Result<calendar_api.EventDto, calendar_api.ApiError> = try {
+        .Ok(calendar_api.create_event(input)?)
+    } catch { err => .Err(err) }
+    match created {
+        .Err(err) => calendar_error_page(req, settings, err)?,
+        .Ok(_event) => {
+            let redirect_location: str = "/calendar?calendar_id=${calendar_id}"
+            match calendar_form_year(req) {
+                .Some(y) => {
+                    match calendar_form_month(req) {
+                        .Some(m) => {
+                            redirect_location.push("&year=${y}&month=${m}")
+                        },
+                        .None => (),
+                    }
+                },
+                .None => (),
+            }
+            let ctx: WebContext = begin_web(req, settings)?
+            laravel.Response.see_other(redirect_location).with_cookie(ctx.cookie)
+        },
+    }
+}
+
+pub fn calendar_api_list_calendars() -> laravel.Response needs { sql.Db } {
+    let result: Result<Vec<calendar_api.CalendarDto>, calendar_api.ApiError> = try {
+        .Ok(calendar_api.list_calendars()?)
+    } catch { err => .Err(err) }
+    match result {
+        .Ok(items) => laravel.Response.json(200u16, items),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_create_calendar(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let input: calendar_api.CalendarInput = match calendar_json<calendar_api.CalendarInput>(req) {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let created: Result<calendar_api.CalendarDto, calendar_api.ApiError> = try {
+        .Ok(calendar_api.create_calendar(input)?)
+    } catch { err => .Err(err) }
+    match created {
+        .Ok(calendar) => laravel.Response.json(201u16, calendar),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_get_calendar(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let id: i64 = match calendar_path_id(req, "id", "calendar_id") {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let result: Result<calendar_api.CalendarDto, calendar_api.ApiError> = try {
+        .Ok(calendar_api.get_calendar(id)?)
+    } catch { err => .Err(err) }
+    match result {
+        .Ok(calendar) => laravel.Response.json(200u16, calendar),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_update_calendar(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let id: i64 = match calendar_path_id(req, "id", "calendar_id") {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let input: calendar_api.CalendarInput = match calendar_json<calendar_api.CalendarInput>(req) {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let updated: Result<calendar_api.CalendarDto, calendar_api.ApiError> = try {
+        .Ok(calendar_api.update_calendar(id, input)?)
+    } catch { err => .Err(err) }
+    match updated {
+        .Ok(calendar) => laravel.Response.json(200u16, calendar),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_delete_calendar(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let id: i64 = match calendar_path_id(req, "id", "calendar_id") {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let result: Result<(), calendar_api.ApiError> = try {
+        calendar_api.delete_calendar(id)?
+        .Ok(())
+    } catch { err => .Err(err) }
+    match result {
+        .Ok(_) => laravel.Response.no_content(),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_list_events(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let cal_opt: Option<i64> = match calendar_query_optional_i64(req, "calendar_id") {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let result: Result<Vec<calendar_api.EventDto>, calendar_api.ApiError> = try {
+        .Ok(calendar_api.list_events(cal_opt)?)
+    } catch { err => .Err(err) }
+    match result {
+        .Ok(items) => laravel.Response.json(200u16, items),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_create_event(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let input: calendar_api.EventInput = match calendar_json<calendar_api.EventInput>(req) {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let created: Result<calendar_api.EventDto, calendar_api.ApiError> = try {
+        .Ok(calendar_api.create_event(input)?)
+    } catch { err => .Err(err) }
+    match created {
+        .Ok(event) => laravel.Response.json(201u16, event),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_get_event(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let id: i64 = match calendar_path_id(req, "id", "event_id") {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let result: Result<calendar_api.EventDto, calendar_api.ApiError> = try {
+        .Ok(calendar_api.get_event(id)?)
+    } catch { err => .Err(err) }
+    match result {
+        .Ok(event) => laravel.Response.json(200u16, event),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_update_event(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let id: i64 = match calendar_path_id(req, "id", "event_id") {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let input: calendar_api.EventInput = match calendar_json<calendar_api.EventInput>(req) {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let updated: Result<calendar_api.EventDto, calendar_api.ApiError> = try {
+        .Ok(calendar_api.update_event(id, input)?)
+    } catch { err => .Err(err) }
+    match updated {
+        .Ok(event) => laravel.Response.json(200u16, event),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_delete_event(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let id: i64 = match calendar_path_id(req, "id", "event_id") {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let result: Result<(), calendar_api.ApiError> = try {
+        calendar_api.delete_event(id)?
+        .Ok(())
+    } catch { err => .Err(err) }
+    match result {
+        .Ok(_) => laravel.Response.no_content(),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_list_exceptions(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let id: i64 = match calendar_path_id(req, "id", "event_id") {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let result: Result<Vec<calendar_api.ExceptionDto>, calendar_api.ApiError> = try {
+        .Ok(calendar_api.list_exceptions(id)?)
+    } catch { err => .Err(err) }
+    match result {
+        .Ok(items) => laravel.Response.json(200u16, items),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_save_exception(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let id: i64 = match calendar_path_id(req, "id", "event_id") {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let .Some(date_text) = req.param("date") else {
+        return calendar_bad_request("occurrence_date is missing from the path")
+    }
+    let input: calendar_api.ExceptionInput = match calendar_json<calendar_api.ExceptionInput>(req) {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let saved: Result<calendar_api.ExceptionDto, calendar_api.ApiError> = try {
+        .Ok(calendar_api.save_exception(id, date_text, input)?)
+    } catch { err => .Err(err) }
+    match saved {
+        .Ok(item) => laravel.Response.json(200u16, item),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_delete_exception(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let id: i64 = match calendar_path_id(req, "id", "event_id") {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let .Some(date_text) = req.param("date") else {
+        return calendar_bad_request("occurrence_date is missing from the path")
+    }
+    let result: Result<(), calendar_api.ApiError> = try {
+        calendar_api.delete_exception(id, date_text)?
+        .Ok(())
+    } catch { err => .Err(err) }
+    match result {
+        .Ok(_) => laravel.Response.no_content(),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_expand(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let cal_opt: Option<i64> = match calendar_query_optional_i64(req, "calendar_id") {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let .Some(from_text) = req.query("from") else {
+        return calendar_bad_request("from query parameter is required")
+    }
+    let .Some(to_text) = req.query("to") else {
+        return calendar_bad_request("to query parameter is required")
+    }
+    let items: Result<Vec<calendar_api.OccurrenceDto>, calendar_api.ApiError> = try {
+        .Ok(calendar_api.expand(cal_opt, from_text, to_text)?)
+    } catch { err => .Err(err) }
+    match items {
+        .Ok(list) => laravel.Response.json(200u16, list),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_expand_calendar(req: laravel.Request) -> laravel.Response needs { sql.Db } {
+    let id: i64 = match calendar_path_id(req, "id", "calendar_id") {
+        .Ok(value) => value,
+        .Err(res) => return res,
+    }
+    let .Some(from_text) = req.query("from") else {
+        return calendar_bad_request("from query parameter is required")
+    }
+    let .Some(to_text) = req.query("to") else {
+        return calendar_bad_request("to query parameter is required")
+    }
+    let items: Result<Vec<calendar_api.OccurrenceDto>, calendar_api.ApiError> = try {
+        .Ok(calendar_api.expand(.Some(id), from_text, to_text)?)
+    } catch { err => .Err(err) }
+    match items {
+        .Ok(list) => laravel.Response.json(200u16, list),
+        .Err(err) => calendar_api_error(err),
+    }
+}
+
+pub fn calendar_api_health() -> laravel.Response {
+    laravel.Response.json(200u16, CalendarApiHealth { ok: true })
+}

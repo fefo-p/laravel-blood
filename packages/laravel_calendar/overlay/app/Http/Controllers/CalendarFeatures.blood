@@ -1,0 +1,141 @@
+namespace app
+
+/// Action ids reserved for the optional calendar package (kept outside the base action range).
+pub const ACTION_CALENDAR_HOME: u32 = 1201
+pub const ACTION_CALENDAR_CREATE_FORM: u32 = 1202
+pub const ACTION_CALENDAR_EVENT_FORM: u32 = 1203
+pub const ACTION_CALENDAR_API_LIST_CALENDARS: u32 = 1210
+pub const ACTION_CALENDAR_API_CREATE_CALENDAR: u32 = 1211
+pub const ACTION_CALENDAR_API_GET_CALENDAR: u32 = 1212
+pub const ACTION_CALENDAR_API_UPDATE_CALENDAR: u32 = 1213
+pub const ACTION_CALENDAR_API_DELETE_CALENDAR: u32 = 1214
+pub const ACTION_CALENDAR_API_LIST_EVENTS: u32 = 1215
+pub const ACTION_CALENDAR_API_CREATE_EVENT: u32 = 1216
+pub const ACTION_CALENDAR_API_GET_EVENT: u32 = 1217
+pub const ACTION_CALENDAR_API_UPDATE_EVENT: u32 = 1218
+pub const ACTION_CALENDAR_API_DELETE_EVENT: u32 = 1219
+pub const ACTION_CALENDAR_API_LIST_EXCEPTIONS: u32 = 1220
+pub const ACTION_CALENDAR_API_SAVE_EXCEPTION: u32 = 1221
+pub const ACTION_CALENDAR_API_DELETE_EXCEPTION: u32 = 1222
+pub const ACTION_CALENDAR_API_EXPAND: u32 = 1223
+pub const ACTION_CALENDAR_API_EXPAND_CALENDAR: u32 = 1224
+pub const ACTION_CALENDAR_API_HEALTH: u32 = 1225
+
+/// Registers the `/calendar` month-view GUI and `/api/calendar` JSON API when the package is
+/// installed. The GUI forms carry the framework CSRF token and post back through the `web` group.
+pub fn register_calendar_routes(mut application: laravel.Application<()>, settings: laravel.AppSettings) {
+    let _ = settings
+    application.with_group("web", |mut web: laravel.Router<()>| {
+        web.get_action("/calendar", app.ACTION_CALENDAR_HOME)
+        web.name("calendar")
+        web.get_action("/calendar/month", app.ACTION_CALENDAR_HOME)
+        web.name("calendar.month")
+        web.post_action("/calendar/calendars", app.ACTION_CALENDAR_CREATE_FORM)
+        web.name("calendar.calendars")
+        web.post_action("/calendar/events", app.ACTION_CALENDAR_EVENT_FORM)
+        web.name("calendar.events")
+    })
+    application.with_group("api", |mut api: laravel.Router<()>| {
+        api.group("/api/calendar", |mut cal: laravel.Router<()>| {
+            cal.get_action("/health", app.ACTION_CALENDAR_API_HEALTH)
+            cal.name("api.calendar.health")
+            cal.get_action("/calendars", app.ACTION_CALENDAR_API_LIST_CALENDARS)
+            cal.name("api.calendar.calendars")
+            cal.post_action("/calendars", app.ACTION_CALENDAR_API_CREATE_CALENDAR)
+            cal.name("api.calendar.calendars.create")
+            cal.get_action("/calendars/{id}", app.ACTION_CALENDAR_API_GET_CALENDAR)
+            cal.name("api.calendar.calendars.show")
+            cal.put_action("/calendars/{id}", app.ACTION_CALENDAR_API_UPDATE_CALENDAR)
+            cal.name("api.calendar.calendars.update")
+            cal.delete_action("/calendars/{id}", app.ACTION_CALENDAR_API_DELETE_CALENDAR)
+            cal.name("api.calendar.calendars.delete")
+            cal.get_action("/calendars/{id}/expand", app.ACTION_CALENDAR_API_EXPAND_CALENDAR)
+            cal.name("api.calendar.calendars.expand")
+            cal.get_action("/events", app.ACTION_CALENDAR_API_LIST_EVENTS)
+            cal.name("api.calendar.events")
+            cal.post_action("/events", app.ACTION_CALENDAR_API_CREATE_EVENT)
+            cal.name("api.calendar.events.create")
+            cal.get_action("/events/{id}", app.ACTION_CALENDAR_API_GET_EVENT)
+            cal.name("api.calendar.events.show")
+            cal.put_action("/events/{id}", app.ACTION_CALENDAR_API_UPDATE_EVENT)
+            cal.name("api.calendar.events.update")
+            cal.delete_action("/events/{id}", app.ACTION_CALENDAR_API_DELETE_EVENT)
+            cal.name("api.calendar.events.delete")
+            cal.get_action("/events/{id}/exceptions", app.ACTION_CALENDAR_API_LIST_EXCEPTIONS)
+            cal.name("api.calendar.events.exceptions")
+            cal.put_action("/events/{id}/exceptions/{date}", app.ACTION_CALENDAR_API_SAVE_EXCEPTION)
+            cal.name("api.calendar.events.exceptions.save")
+            cal.delete_action("/events/{id}/exceptions/{date}", app.ACTION_CALENDAR_API_DELETE_EXCEPTION)
+            cal.name("api.calendar.events.exceptions.delete")
+            cal.get_action("/expand", app.ACTION_CALENDAR_API_EXPAND)
+            cal.name("api.calendar.expand")
+        })
+    })
+}
+
+/// Cross-dialect schema migration for the optional calendar package. Version `950001` avoids
+/// framework migrations (`900001`-`900008`) and application migrations (`100001`+).
+pub fn calendar_package_migrations() -> Vec<laravel.Migration> {
+    [laravel.Migration.new(950001, "create_calendar_schema")
+        .create_table("calendars", |mut t: laravel.TableBuilder| {
+            t.id()
+            t.text("name")
+            t.integer("timezone_offset_minutes", default: "0")
+        })
+        .create_table("events", |mut t: laravel.TableBuilder| {
+            t.id()
+            t.foreign_id("calendar_id", "calendars")
+            t.text("title")
+            t.text("description", default: "''")
+            t.text("location", default: "''")
+            t.integer("timezone_offset_minutes", default: "0")
+            t.text("start_local")
+            t.integer("duration_minutes")
+            t.boolean("all_day", default: "false")
+            t.text("recurrence_rule", nullable: true)
+            t.index(["calendar_id"], name: "idx_events_calendar")
+        })
+        .create_table("event_exceptions", |mut t: laravel.TableBuilder| {
+            t.id()
+            t.foreign_id("event_id", "events")
+            t.text("occurrence_date")
+            t.boolean("cancelled", default: "false")
+            t.text("title", nullable: true)
+            t.text("start_local", nullable: true)
+            t.integer("duration_minutes", nullable: true)
+            t.text("location", nullable: true)
+            t.unique(["event_id", "occurrence_date"])
+            t.index(["event_id"], name: "idx_event_exceptions_event")
+        })]
+}
+
+/// Applies the calendar schema lazily and dispatches calendar actions. Returns `None` for every
+/// action id owned by other routes/packages.
+pub fn calendar_dispatch(action: u32, req: laravel.Request, settings: laravel.AppSettings) -> Option<laravel.Response> needs { sql.Db, laravel.Sessions, std.sys.Fs, std.sys.Clock, laravel.Mail, laravel.Sms, laravel.Broadcast, laravel.Log, std.sys.Random } fails { sql.Error } {
+    if action < app.ACTION_CALENDAR_HOME || action > app.ACTION_CALENDAR_API_HEALTH {
+        return .None
+    }
+    let _: u64 = laravel.Migrator.up(app.calendar_package_migrations())?
+    match action {
+        app.ACTION_CALENDAR_HOME => .Some(app.calendar_home(req, settings)?),
+        app.ACTION_CALENDAR_CREATE_FORM => .Some(app.calendar_ui_create_calendar(req, settings)?),
+        app.ACTION_CALENDAR_EVENT_FORM => .Some(app.calendar_ui_create_event(req, settings)?),
+        app.ACTION_CALENDAR_API_LIST_CALENDARS => .Some(app.calendar_api_list_calendars()),
+        app.ACTION_CALENDAR_API_CREATE_CALENDAR => .Some(app.calendar_api_create_calendar(req)),
+        app.ACTION_CALENDAR_API_GET_CALENDAR => .Some(app.calendar_api_get_calendar(req)),
+        app.ACTION_CALENDAR_API_UPDATE_CALENDAR => .Some(app.calendar_api_update_calendar(req)),
+        app.ACTION_CALENDAR_API_DELETE_CALENDAR => .Some(app.calendar_api_delete_calendar(req)),
+        app.ACTION_CALENDAR_API_LIST_EVENTS => .Some(app.calendar_api_list_events(req)),
+        app.ACTION_CALENDAR_API_CREATE_EVENT => .Some(app.calendar_api_create_event(req)),
+        app.ACTION_CALENDAR_API_GET_EVENT => .Some(app.calendar_api_get_event(req)),
+        app.ACTION_CALENDAR_API_UPDATE_EVENT => .Some(app.calendar_api_update_event(req)),
+        app.ACTION_CALENDAR_API_DELETE_EVENT => .Some(app.calendar_api_delete_event(req)),
+        app.ACTION_CALENDAR_API_LIST_EXCEPTIONS => .Some(app.calendar_api_list_exceptions(req)),
+        app.ACTION_CALENDAR_API_SAVE_EXCEPTION => .Some(app.calendar_api_save_exception(req)),
+        app.ACTION_CALENDAR_API_DELETE_EXCEPTION => .Some(app.calendar_api_delete_exception(req)),
+        app.ACTION_CALENDAR_API_EXPAND => .Some(app.calendar_api_expand(req)),
+        app.ACTION_CALENDAR_API_EXPAND_CALENDAR => .Some(app.calendar_api_expand_calendar(req)),
+        app.ACTION_CALENDAR_API_HEALTH => .Some(app.calendar_api_health()),
+        _ => .None,
+    }
+}

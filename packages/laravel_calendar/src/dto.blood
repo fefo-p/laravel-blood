@@ -1,0 +1,438 @@
+/// JSON request/response DTOs for the calendar API and their conversions to/from `calendar_core`
+/// domain types. All dates and wall-clock datetimes are ISO 8601 strings so the JSON surface does
+/// not depend on `std.time` deriving `std.Json`.
+namespace calendar_api
+
+@derive(Eq, Show)
+pub enum ApiError {
+    NotFound { message: str },
+    BadRequest { message: str },
+    Conflict { message: str },
+    Storage { message: str },
+}
+
+impl http.Status for ApiError {
+    fn status(e: Self) -> u16 {
+        match e {
+            .NotFound { .. } => 404u16,
+            .BadRequest { .. } => 400u16,
+            .Conflict { .. } => 409u16,
+            .Storage { .. } => 500u16,
+        }
+    }
+}
+
+/// Maps a storage failure to the API error surface.
+pub fn map_sql_error(e: sql.Error) -> ApiError {
+    match e {
+        .ForeignKeyViolation { .. } => ApiError.BadRequest { message: "referenced calendar or event does not exist" },
+        .UniqueViolation { .. } => ApiError.Conflict { message: "a resource with that key already exists" },
+        .NotFound => ApiError.NotFound { message: "resource not found" },
+        .Decode => ApiError.Storage { message: "stored data could not be decoded" },
+        .Usage => ApiError.BadRequest { message: "the request violated a database constraint" },
+        _ => ApiError.Storage { message: "database operation failed" },
+    }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CalendarDto {
+    pub id: i64,
+    pub name: str,
+    pub timezone: str,
+    pub timezone_offset_minutes: i32,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CalendarInput {
+    pub name: str,
+    pub timezone: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MonthlyDto {
+    pub kind: str,
+    pub day: Option<i32> = .None,
+    pub nth: Option<i32> = .None,
+    pub weekday: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RecurrenceDto {
+    pub frequency: str,
+    pub interval: u32,
+    pub weekdays: Vec<str>,
+    pub monthly: Option<MonthlyDto> = .None,
+    pub until: Option<str> = .None,
+    pub count: Option<u32> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RecurrenceInput {
+    pub frequency: str,
+    pub interval: Option<u32> = .None,
+    pub weekdays: Option<Vec<str>> = .None,
+    pub monthly_day: Option<i32> = .None,
+    pub monthly_nth: Option<i32> = .None,
+    pub monthly_weekday: Option<str> = .None,
+    pub until: Option<str> = .None,
+    pub count: Option<u32> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct EventDto {
+    pub id: i64,
+    pub calendar_id: i64,
+    pub title: str,
+    pub description: str,
+    pub location: str,
+    pub timezone: str,
+    pub timezone_offset_minutes: i32,
+    pub start: str,
+    pub end: str,
+    pub duration_minutes: i64,
+    pub all_day: bool,
+    pub recurrence: Option<RecurrenceDto> = .None,
+    pub recurrence_rule: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct EventInput {
+    pub calendar_id: i64,
+    pub title: str,
+    pub description: Option<str> = .None,
+    pub location: Option<str> = .None,
+    pub timezone: Option<str> = .None,
+    pub start: str,
+    pub duration_minutes: Option<i64> = .None,
+    pub all_day: Option<bool> = .None,
+    pub recurrence: Option<RecurrenceInput> = .None,
+    pub recurrence_rule: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ExceptionDto {
+    pub id: i64,
+    pub event_id: i64,
+    pub occurrence_date: str,
+    pub cancelled: bool,
+    pub title: Option<str> = .None,
+    pub start: Option<str> = .None,
+    pub duration_minutes: Option<i64> = .None,
+    pub location: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ExceptionInput {
+    pub cancelled: Option<bool> = .None,
+    pub title: Option<str> = .None,
+    pub start: Option<str> = .None,
+    pub duration_minutes: Option<i64> = .None,
+    pub location: Option<str> = .None,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct OccurrenceDto {
+    pub event_id: i64,
+    pub calendar_id: i64,
+    pub title: str,
+    pub description: str,
+    pub location: str,
+    pub all_day: bool,
+    pub start: str,
+    pub end: str,
+    pub start_utc: str,
+    pub end_utc: str,
+    pub source_date: str,
+    pub timezone: str,
+    pub timezone_offset_minutes: i32,
+    pub is_override: bool,
+}
+
+// ── Conversions ──────────────────────────────────────────────────────────────────────────────
+
+pub fn calendar_to_dto(c: calendar_core.Calendar) -> CalendarDto {
+    CalendarDto {
+        id: c.id,
+        name: c.name.clone(),
+        timezone: c.timezone.label(),
+        timezone_offset_minutes: c.timezone.offset_minutes,
+    }
+}
+
+pub fn timezone_from_text(text: str) -> calendar_core.Timezone fails { ApiError } {
+    try {
+        calendar_core.Timezone.parse(text)?
+    } catch {
+        std.Malformed { .. } => fail ApiError.BadRequest { message: "timezone must be UTC or a fixed offset like +05:30" },
+    }
+}
+
+pub fn local_datetime_from_text(text: str, field_name: str) -> std.time.DateTime fails { ApiError } {
+    try {
+        calendar_core.parse_local_datetime(text)?
+    } catch {
+        std.Malformed { .. } => fail ApiError.BadRequest { message: "${field_name} must be YYYY-MM-DD or YYYY-MM-DDTHH:MM[:SS]" },
+    }
+}
+
+pub fn date_from_text(text: str, field_name: str) -> std.time.Date fails { ApiError } {
+    try {
+        std.time.parse_date(text)?
+    } catch {
+        std.Malformed { .. } => fail ApiError.BadRequest { message: "${field_name} must be YYYY-MM-DD" },
+    }
+}
+
+pub fn recurrence_from_input(input: RecurrenceInput) -> calendar_core.Recurrence fails { ApiError } {
+    let freq_text: str = input.frequency.trim()
+    let frequency: calendar_core.Frequency = if std.text.eq_ignore_ascii_case(freq_text, "daily") {
+        calendar_core.Frequency.Daily
+    } else if std.text.eq_ignore_ascii_case(freq_text, "weekly") {
+        calendar_core.Frequency.Weekly
+    } else if std.text.eq_ignore_ascii_case(freq_text, "monthly") {
+        calendar_core.Frequency.Monthly
+    } else if std.text.eq_ignore_ascii_case(freq_text, "yearly") {
+        calendar_core.Frequency.Yearly
+    } else {
+        fail ApiError.BadRequest { message: "recurrence.frequency must be daily, weekly, monthly or yearly" }
+    }
+    let interval: u32 = input.interval ?? 1u32
+    if interval == 0u32 {
+        fail ApiError.BadRequest { message: "recurrence.interval must be at least 1" }
+    }
+    let weekdays: calendar_core.Weekdays = calendar_core.Weekdays.none()
+    match input.weekdays {
+        .Some(list) => {
+            for part in list {
+                let wd: std.time.Weekday = try {
+                    calendar_core.parse_weekday_name(part)?
+                } catch {
+                    std.Malformed { .. } => fail ApiError.BadRequest { message: "recurrence.weekdays entries must be MO..SU or weekday names" },
+                }
+                weekdays = weekdays.with(wd)
+            }
+        }
+        .None => (),
+    }
+    let has_day: bool = input.monthly_day.is_some()
+    let has_nth: bool = input.monthly_nth.is_some()
+    let has_weekday: bool = input.monthly_weekday.is_some()
+    let monthly: Option<calendar_core.MonthlyRule> = if has_day && (has_nth || has_weekday) {
+        fail ApiError.BadRequest { message: "set either monthly_day or monthly_nth/monthly_weekday, not both" }
+    } else if has_day {
+        let day: i32 = input.monthly_day ?? 0i32
+        if day == 0i32 || day < -31i32 || day > 31i32 {
+            fail ApiError.BadRequest { message: "monthly_day must be between 1 and 31 or -1 and -31" }
+        }
+        .Some(calendar_core.MonthlyRule.DayOfMonth { day: day })
+    } else if has_nth || has_weekday {
+        let nth: i32 = input.monthly_nth ?? 0i32
+        if nth == 0i32 || nth < -5i32 || nth > 5i32 {
+            fail ApiError.BadRequest { message: "monthly_nth must be between 1 and 5 or -1 and -5" }
+        }
+        let .Some(wd_text) = input.monthly_weekday else {
+            fail ApiError.BadRequest { message: "monthly_weekday is required with monthly_nth" }
+        }
+        let wd: std.time.Weekday = try {
+            calendar_core.parse_weekday_name(wd_text)?
+        } catch {
+            std.Malformed { .. } => fail ApiError.BadRequest { message: "monthly_weekday must be MO..SU or a weekday name" },
+        }
+        .Some(calendar_core.MonthlyRule.NthWeekday { nth: nth, weekday: wd })
+    } else {
+        .None
+    }
+    let has_until: bool = input.until.is_some()
+    let has_count: bool = input.count.is_some()
+    if has_until && has_count {
+        fail ApiError.BadRequest { message: "set either recurrence.until or recurrence.count, not both" }
+    }
+    let end: calendar_core.RecurrenceEnd = if has_until {
+        let until_text: str = input.until ?? ""
+        let until_date: std.time.Date = date_from_text(until_text, "recurrence.until")?
+        calendar_core.RecurrenceEnd.Until { date: until_date }
+    } else if has_count {
+        let count: u32 = input.count ?? 0u32
+        if count == 0u32 {
+            fail ApiError.BadRequest { message: "recurrence.count must be at least 1" }
+        }
+        calendar_core.RecurrenceEnd.Count { count: count }
+    } else {
+        calendar_core.RecurrenceEnd.Never
+    }
+    let rule: calendar_core.Recurrence = calendar_core.Recurrence {
+        frequency: frequency,
+        interval: interval,
+        weekdays: weekdays,
+        monthly: monthly,
+        end: end,
+    }
+    if !rule.is_valid() {
+        fail ApiError.BadRequest { message: "recurrence fields do not form a valid rule for this frequency" }
+    }
+    rule
+}
+
+pub fn rule_from_text(text: str) -> calendar_core.Recurrence fails { ApiError } {
+    try {
+        calendar_core.Recurrence.parse(text)?
+    } catch {
+        std.Malformed { .. } => fail ApiError.BadRequest { message: "recurrence_rule is not a valid FREQ=... rule" },
+    }
+}
+
+pub fn rule_to_dto(rule: calendar_core.Recurrence) -> RecurrenceDto {
+    let frequency: str = match rule.frequency {
+        .Daily => "daily",
+        .Weekly => "weekly",
+        .Monthly => "monthly",
+        .Yearly => "yearly",
+    }
+    let weekdays: Vec<str> = Vec.new()
+    let i: u64 = 0u64
+    while i < 7u64 {
+        let bit: u8 = 1u8 << i.to_u8()
+        if (rule.weekdays.mask & bit) != 0u8 {
+            let wd = calendar_core.weekday_from_index(i.to_u8()) ?? .Mon
+            weekdays.push(calendar_core.weekday_code(wd))
+        }
+        i += 1u64
+    }
+    let monthly: Option<MonthlyDto> = match rule.monthly {
+        .Some(.DayOfMonth { day }) => .Some(MonthlyDto { kind: "day_of_month", day: .Some(day), nth: .None, weekday: .None }),
+        .Some(.NthWeekday { nth, weekday }) => .Some(MonthlyDto { kind: "nth_weekday", day: .None, nth: .Some(nth), weekday: .Some(calendar_core.weekday_code(weekday)) }),
+        .None => .None,
+    }
+    let until: Option<str> = match rule.end {
+        .Until { date } => .Some(std.time.format_date(date)),
+        _ => .None,
+    }
+    let count: Option<u32> = match rule.end {
+        .Count { count } => .Some(count),
+        _ => .None,
+    }
+    RecurrenceDto {
+        frequency: frequency,
+        interval: rule.step(),
+        weekdays: weekdays,
+        monthly: monthly,
+        until: until,
+        count: count,
+    }
+}
+
+pub fn event_to_dto(event: calendar_core.Event) -> EventDto {
+    let end_dt: std.time.DateTime = calendar_core.add_minutes(event.start, event.duration_minutes) ?? event.start
+    let recurrence_dto: Option<RecurrenceDto> = match event.recurrence {
+        .Some(rule) => .Some(rule_to_dto(rule)),
+        .None => .None,
+    }
+    let rule_text: Option<str> = match event.recurrence {
+        .Some(rule) => .Some(rule.format()),
+        .None => .None,
+    }
+    EventDto {
+        id: event.id,
+        calendar_id: event.calendar_id,
+        title: event.title.clone(),
+        description: event.description.clone(),
+        location: event.location.clone(),
+        timezone: event.timezone.label(),
+        timezone_offset_minutes: event.timezone.offset_minutes,
+        start: calendar_core.format_local_datetime(event.start),
+        end: calendar_core.format_local_datetime(end_dt),
+        duration_minutes: event.duration_minutes,
+        all_day: event.all_day,
+        recurrence: recurrence_dto,
+        recurrence_rule: rule_text,
+    }
+}
+
+pub fn exception_to_dto(move exc: calendar_core.EventException) -> ExceptionDto {
+    ExceptionDto {
+        id: exc.id,
+        event_id: exc.event_id,
+        occurrence_date: std.time.format_date(exc.occurrence_date),
+        cancelled: exc.cancelled,
+        title: exc.title,
+        start: match exc.start {
+            .Some(dt) => .Some(calendar_core.format_local_datetime(dt)),
+            .None => .None,
+        },
+        duration_minutes: exc.duration_minutes,
+        location: exc.location,
+    }
+}
+
+pub fn occurrence_to_dto(occ: calendar_core.Occurrence) -> OccurrenceDto {
+    OccurrenceDto {
+        event_id: occ.event_id,
+        calendar_id: occ.calendar_id,
+        title: occ.title.clone(),
+        description: occ.description.clone(),
+        location: occ.location.clone(),
+        all_day: occ.all_day,
+        start: calendar_core.format_local_datetime(occ.start),
+        end: calendar_core.format_local_datetime(occ.end),
+        start_utc: std.time.format_rfc3339(occ.start_utc),
+        end_utc: std.time.format_rfc3339(occ.end_utc),
+        source_date: std.time.format_date(occ.source_date),
+        timezone: occ.timezone.label(),
+        timezone_offset_minutes: occ.timezone.offset_minutes,
+        is_override: occ.is_override,
+    }
+}
+
+/// Builds a domain event from request input and an already-validated calendar.
+pub fn event_from_input(input: EventInput, calendar: calendar_core.Calendar, id: i64) -> calendar_core.Event fails { ApiError } {
+    let timezone: calendar_core.Timezone = match input.timezone {
+        .Some(text) => timezone_from_text(text)?,
+        .None => calendar.timezone,
+    }
+    let start: std.time.DateTime = local_datetime_from_text(input.start, "start")?
+    let all_day: bool = input.all_day ?? false
+    let default_duration: i64 = if all_day { 1440i64 } else { 60i64 }
+    let duration: i64 = input.duration_minutes ?? default_duration
+    if duration <= 0i64 {
+        fail ApiError.BadRequest { message: "duration_minutes must be positive" }
+    }
+    if all_day && (duration % 1440i64 != 0i64 || start.time.hour.to_u64() != 0u64 || start.time.minute.to_u64() != 0u64 || start.time.second.to_u64() != 0u64) {
+        fail ApiError.BadRequest { message: "all-day events need a midnight start and a duration that is a whole number of days" }
+    }
+    let recurrence: Option<calendar_core.Recurrence> = match input.recurrence {
+        .Some(rec) => {
+            if input.recurrence_rule.is_some() {
+                fail ApiError.BadRequest { message: "set either recurrence or recurrence_rule, not both" }
+            }
+            .Some(recurrence_from_input(rec)?)
+        }
+        .None => match input.recurrence_rule {
+            .Some(text) => .Some(rule_from_text(text)?),
+            .None => .None,
+        },
+    }
+    let description: str = match input.description {
+        .Some(text) => text.clone(),
+        .None => "",
+    }
+    let location: str = match input.location {
+        .Some(text) => text.clone(),
+        .None => "",
+    }
+    let event: calendar_core.Event = calendar_core.Event {
+        id: id,
+        calendar_id: calendar.id,
+        title: input.title.clone(),
+        description: description,
+        location: location,
+        timezone: timezone,
+        start: start,
+        duration_minutes: duration,
+        all_day: all_day,
+        recurrence: recurrence,
+    }
+    if !event.is_valid() {
+        fail ApiError.BadRequest { message: "event fields are not valid (check year range 1678-2261, all-day fields and recurrence)" }
+    }
+    event
+}

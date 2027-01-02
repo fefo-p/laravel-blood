@@ -1,0 +1,51 @@
+/// Embedded schema migrations and row structs for the calendar SQLite store.
+namespace calendar_store
+
+/// Forward-only SQLite schema migrations for standalone use. Laravel Bloodline apps use the
+/// cross-dialect `laravel.Migration` definition shipped in the package overlay instead. Version
+/// `950001` is reserved so this helper cannot collide with framework migrations (`900001`-`900008`)
+/// or application migrations (`100001`+).
+pub fn migrations() -> Vec<sql.Migration> {
+    let v1: sql.Migration = sql.Migration {
+        version: 950001i64,
+        name: "create_calendar_schema",
+        up: "
+CREATE TABLE calendars (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    timezone_offset_minutes INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    calendar_id INTEGER NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    location TEXT NOT NULL DEFAULT '',
+    timezone_offset_minutes INTEGER NOT NULL DEFAULT 0,
+    start_local TEXT NOT NULL,
+    duration_minutes INTEGER NOT NULL,
+    all_day INTEGER NOT NULL DEFAULT 0,
+    recurrence_rule TEXT
+);
+CREATE INDEX idx_events_calendar ON events(calendar_id);
+CREATE TABLE event_exceptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    occurrence_date TEXT NOT NULL,
+    cancelled INTEGER NOT NULL DEFAULT 0,
+    title TEXT,
+    start_local TEXT,
+    duration_minutes INTEGER,
+    location TEXT,
+    UNIQUE (event_id, occurrence_date)
+);
+CREATE INDEX idx_event_exceptions_event ON event_exceptions(event_id);
+",
+    }
+    [v1].to_vec()
+}
+
+/// Applies pending migrations and returns how many were applied.
+pub fn migrate() -> u64 needs { sql.Db } fails { sql.Error } {
+    sql.migrate(migrations())?
+}

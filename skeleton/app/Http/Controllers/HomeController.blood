@@ -3,7 +3,8 @@ namespace app
 pub fn home(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Response needs { sql.Db, laravel.Sessions, std.sys.Clock } fails { sql.Error } {
     let ctx: WebContext = begin_web(req, settings)?
     let show_docs: bool = app.package_docs_installed() && laravel.docs_enabled(settings.app_env)
-    let content: str = laravel.home_content(ctx.csrf, show_docs, ctx.authenticated, settings.allow_registration)
+    let show_calendar: bool = app.package_calendar_installed()
+    let content: str = laravel.home_content(ctx.csrf, show_docs, show_calendar, ctx.authenticated, settings.allow_registration)
     let shell: laravel.ShellPage = laravel.ShellPage {
         title: "Home",
         content,
@@ -11,6 +12,7 @@ pub fn home(req: laravel.Request, settings: laravel.AppSettings) -> laravel.Resp
         csrf: ctx.csrf,
         authenticated: ctx.authenticated,
         is_admin: ctx.is_admin,
+        show_calendar,
     }
     let page: str = laravel.render_shell(settings, shell)
     laravel.Response.html(200, page).with_cookie(ctx.cookie)

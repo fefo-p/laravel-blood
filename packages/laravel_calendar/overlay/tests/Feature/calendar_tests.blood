@@ -1,0 +1,258 @@
+namespace laravel
+
+priv layer CalendarWallClock(fixed_ns: i64): std.sys.Clock {
+    fn now() -> u64 { 42u64 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: fixed_ns } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+priv fn calendar_form_token(html: str) -> str {
+    let marker: str = "name=\"_token\" value=\""
+    let start: u64 = html.find(marker) ?? return ""
+    let rest: str = html[start + marker.len()..].clone()
+    let end: u64 = rest.find("\"") ?? return ""
+    rest[..end].clone()
+}
+
+test "calendar package serves the GUI with navigation and CSRF-protected forms" {
+    let settings: AppSettings = AppSettings.default()
+    provide {
+        CalendarWallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Fixed,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        let application: laravel.Application<()> = build_app_with(settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        assert application.url("calendar", []) == .Some("/calendar")
+        assert application.url("api.calendar.health", []) == .Some("/api/calendar/health")
+
+        let home: laravel.TestResponse = client.get(application, "/")
+        assert home.status_is(200)
+        assert home.see("href=\"/calendar\"")
+        assert home.see("Open calendar")
+
+        let health: laravel.TestResponse = client.get(application, "/api/calendar/health")
+        assert health.status_is(200)
+        assert (health.text() ?? "").contains("\"ok\":true")
+
+        let empty: laravel.TestResponse = client.get(application, "/calendar")
+        assert empty.status_is(200)
+        assert empty.see("No calendars exist yet")
+        assert empty.see("action=\"/calendar/calendars\"")
+        assert empty.see("<title>Calendar · Laravel Bloodline App</title>")
+        let csrf: str = calendar_form_token(empty.text() ?? "")
+        assert csrf.len() > 0
+
+        let missing_csrf: laravel.TestResponse = client.post_form(
+            application,
+            "/calendar/calendars",
+            "name=Blocked",
+        )
+        assert missing_csrf.status_is(419)
+
+        let created: laravel.TestResponse = client.post_form(
+            application,
+            "/calendar/calendars",
+            "_token=$csrf&name=Projects&timezone=UTC",
+        )
+        assert created.status_is(303)
+        assert created.location() == .Some("/calendar?calendar_id=1")
+
+        let month: laravel.TestResponse = client.get(application, "/calendar?calendar_id=1&year=2027&month=1")
+        assert month.status_is(200)
+        assert month.see("January 2027")
+        assert month.see("Projects")
+        assert month.see("New event")
+        assert month.see("action=\"/calendar/events\"")
+        assert month.see("href=\"/calendar\"")
+        let month_csrf: str = calendar_form_token(month.text() ?? "")
+        assert month_csrf.len() > 0
+
+        let bad_event: laravel.TestResponse = client.post_form(
+            application,
+            "/calendar/events",
+            "_token=$month_csrf&calendar_id=1&title=Broken&start=not-a-date&year=2027&month=1",
+        )
+        assert bad_event.status_is(400)
+        assert bad_event.see("start must be YYYY-MM-DD or YYYY-MM-DDTHH:MM")
+
+        let event_created: laravel.TestResponse = client.post_form(
+            application,
+            "/calendar/events",
+            "_token=$month_csrf&calendar_id=1&title=Planning&start=2027-01-05T10%3A00&duration_minutes=45&location=Room%20A&recurrence_rule=FREQ%3DWEEKLY%3BCOUNT%3D2&year=2027&month=1",
+        )
+        assert event_created.status_is(303)
+        assert event_created.location() == .Some("/calendar?calendar_id=1&year=2027&month=1")
+
+        let after_event: laravel.TestResponse = client.get(application, "/calendar?calendar_id=1&year=2027&month=1")
+        assert after_event.status_is(200)
+        assert after_event.see("Planning")
+        assert after_event.see("Room A")
+        assert after_event.see("10:00")
+    }
+}
+
+test "calendar package migration compiles for sqlite, postgres, and mysql" {
+    let sqlite: Vec<MigrationSql> = Migrator.plan(app.calendar_package_migrations(), .Sqlite)
+    assert sqlite.len() == 1 && sqlite[0].version == 950001
+    assert sqlite[0].name == "create_calendar_schema"
+    assert sqlite[0].up.contains("AUTOINCREMENT")
+    assert sqlite[0].up.contains("timezone_offset_minutes")
+    assert sqlite[0].up.contains("idx_events_calendar")
+    let postgres: Vec<MigrationSql> = Migrator.plan(app.calendar_package_migrations(), .Postgres)
+    assert postgres[0].up.contains("BIGINT GENERATED BY DEFAULT AS IDENTITY")
+    assert !postgres[0].up.contains("AUTOINCREMENT")
+    assert postgres[0].up.contains("REFERENCES \"calendars\"")
+    let mysql: Vec<MigrationSql> = Migrator.plan(app.calendar_package_migrations(), .Mysql)
+    assert mysql[0].up.contains("ENGINE=InnoDB")
+    assert mysql[0].up.contains("FOREIGN KEY")
+    assert !mysql[0].up.contains("AUTOINCREMENT")
+}
+
+test "calendar package migration coexists with framework database session and cache migrations" {
+    let settings: AppSettings = AppSettings.default()
+    provide {
+        CalendarWallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Fixed,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Database,
+        laravel.CacheStore.Database,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        let application: laravel.Application<()> = build_app_with(settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+        let first: laravel.TestResponse = client.get(application, "/api/calendar/calendars")
+        assert first.status_is(200)
+        assert first.text() == .Some("[]")
+        let second: laravel.TestResponse = client.get(application, "/calendar")
+        assert second.status_is(200)
+        assert second.see("No calendars exist yet")
+        let third: laravel.TestResponse = client.get(application, "/api/calendar/health")
+        assert third.status_is(200)
+        let fourth: laravel.TestResponse = client.get(application, "/api/calendar/calendars")
+        assert fourth.status_is(200)
+    }
+}
+
+test "calendar package JSON API supports CRUD, exceptions, expansion, and errors" {
+    let settings: AppSettings = AppSettings.default()
+    provide {
+        CalendarWallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Fixed,
+        std.sys.SystemFs,
+        sql.sqlite.Memory,
+        laravel.Sessions.Memory,
+        laravel.CacheStore.Memory,
+        laravel.Mail.Memory,
+        laravel.Sms.Memory,
+        laravel.Broadcast.Memory,
+        laravel.Log.Memory,
+        laravel.RateLimiter.Memory,
+        laravel.PackageSource.None,
+        app.AppActions(settings.clone()),
+        app.Http(settings.clone()),
+    } {
+        let application: laravel.Application<()> = build_app_with(settings)
+        let client: laravel.TestClient = laravel.TestClient.new()
+
+        let empty_calendars: laravel.TestResponse = client.get(application, "/api/calendar/calendars")
+        assert empty_calendars.status_is(200)
+        assert empty_calendars.text() == .Some("[]")
+
+        let created_calendar: laravel.TestResponse = client.post_json(
+            application,
+            "/api/calendar/calendars",
+            "{\"name\":\"Team\",\"timezone\":\"+02:00\"}",
+        )
+        assert created_calendar.status_is(201)
+        assert created_calendar.see("\"name\":\"Team\"")
+        assert created_calendar.see("\"timezone_offset_minutes\":120")
+
+        let updated_calendar: laravel.TestResponse = client.put_json(
+            application,
+            "/api/calendar/calendars/1",
+            "{\"name\":\"Team 2\",\"timezone\":\"UTC\"}",
+        )
+        assert updated_calendar.status_is(200)
+        assert updated_calendar.see("\"name\":\"Team 2\"")
+
+        let created_event: laravel.TestResponse = client.post_json(
+            application,
+            "/api/calendar/events",
+            "{\"calendar_id\":1,\"title\":\"Standup\",\"start\":\"2027-01-04T09:30\",\"duration_minutes\":30}",
+        )
+        assert created_event.status_is(201)
+        assert created_event.see("\"title\":\"Standup\"")
+        assert created_event.see("\"recurrence_rule\":null")
+
+        let list_events: laravel.TestResponse = client.get(application, "/api/calendar/events?calendar_id=1")
+        assert list_events.status_is(200)
+        assert list_events.see("Standup")
+
+        let expanded: laravel.TestResponse = client.get(application, "/api/calendar/expand?from=2027-01-01&to=2027-02-01")
+        assert expanded.status_is(200)
+        assert expanded.see("\"title\":\"Standup\"")
+        assert expanded.see("\"source_date\":\"2027-01-04\"")
+
+        let calendar_expanded: laravel.TestResponse = client.get(application, "/api/calendar/calendars/1/expand?from=2027-01-01&to=2027-02-01")
+        assert calendar_expanded.status_is(200)
+        assert calendar_expanded.see("\"event_id\":1")
+
+        let saved_exception: laravel.TestResponse = client.put_json(
+            application,
+            "/api/calendar/events/1/exceptions/2027-01-04",
+            "{\"cancelled\":true}",
+        )
+        assert saved_exception.status_is(200)
+        assert saved_exception.see("\"cancelled\":true")
+        let exceptions: laravel.TestResponse = client.get(application, "/api/calendar/events/1/exceptions")
+        assert exceptions.status_is(200)
+        assert exceptions.see("\"occurrence_date\":\"2027-01-04\"")
+
+        let after_cancel: laravel.TestResponse = client.get(application, "/api/calendar/expand?from=2027-01-01&to=2027-02-01")
+        assert after_cancel.status_is(200)
+        assert after_cancel.text() == .Some("[]")
+
+        let deleted_exception: laravel.TestResponse = client.delete(application, "/api/calendar/events/1/exceptions/2027-01-04")
+        assert deleted_exception.status_is(204)
+
+        let bad_json: laravel.TestResponse = client.post_json(application, "/api/calendar/calendars", "{not-json")
+        assert bad_json.status_is(400)
+        assert bad_json.see("\"code\":\"bad_request\"")
+
+        let missing: laravel.TestResponse = client.get(application, "/api/calendar/calendars/99")
+        assert missing.status_is(404)
+        assert missing.see("\"code\":\"not_found\"")
+
+        let bad_query: laravel.TestResponse = client.get(application, "/api/calendar/expand?from=2027-01-01")
+        assert bad_query.status_is(400)
+        assert bad_query.see("to query parameter is required")
+
+        let deleted_event: laravel.TestResponse = client.delete(application, "/api/calendar/events/1")
+        assert deleted_event.status_is(204)
+        let deleted_calendar: laravel.TestResponse = client.delete(application, "/api/calendar/calendars/1")
+        assert deleted_calendar.status_is(204)
+        let gone: laravel.TestResponse = client.get(application, "/api/calendar/calendars/1")
+        assert gone.status_is(404)
+    }
+}

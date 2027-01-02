@@ -1,0 +1,273 @@
+namespace calendar_store
+
+priv fn dt(y: i32, mo: u8, d: u8, h: u8, mi: u8) -> std.time.DateTime fails { std.Malformed } {
+    let date: std.time.Date = std.time.date(y, std.time.Month(mo), std.time.Day(d))?
+    std.time.DateTime {
+        date: date,
+        time: std.time.TimeOfDay {
+            hour: std.time.Hour(h),
+            minute: std.time.Minute(mi),
+            second: std.time.Second(0u8),
+            nano: 0u32,
+        },
+    }
+}
+
+priv fn day(y: i32, mo: u8, d: u8) -> std.time.Date fails { std.Malformed } {
+    std.time.date(y, std.time.Month(mo), std.time.Day(d))?
+}
+
+test "calendars migrate, create, list, update and delete" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        assert migrate()? == 1u64
+        assert migrate()? == 0u64
+        let tz: calendar_core.Timezone = calendar_core.Timezone.parse("+02:00")?
+        let created: calendar_core.Calendar = create_calendar("Team", tz)?
+        assert created.id > 0i64
+        assert created.name == "Team"
+        assert created.timezone.offset_minutes == 120i32
+        let second: calendar_core.Calendar = create_calendar("Ops", calendar_core.Timezone.utc())?
+        assert second.id > created.id
+        let all: Vec<calendar_core.Calendar> = list_calendars()?
+        assert all.len() == 2u64
+        assert all[0].name == "Team"
+        assert all[1].name == "Ops"
+        let .Some(fetched) = get_calendar(created.id)? else { fail std.NotFound {} }
+        assert fetched.name == "Team"
+        assert get_calendar(9999i64)? == .None
+        let .Some(updated) = update_calendar(created.id, "Team 2", calendar_core.Timezone.utc())? else { fail std.NotFound {} }
+        assert updated.name == "Team 2"
+        assert updated.timezone.offset_minutes == 0i32
+        assert update_calendar(9999i64, "Ghost", calendar_core.Timezone.utc())? == .None
+        assert delete_calendar(second.id)?
+        assert !delete_calendar(second.id)?
+        assert list_calendars()?.len() == 1u64
+        // Bad timezone and blank name are refused as usage errors.
+        let bad_tz: calendar_core.Timezone = calendar_core.Timezone { offset_minutes: 900i32 }
+        let bad_tz_result: Result<calendar_core.Calendar, sql.Error> = try {
+            .Ok(create_calendar("Bad", bad_tz)?)
+        } catch { err => .Err(err) }
+        assert bad_tz_result == Result.Err { error: sql.Error.Usage }
+        let blank_name_result: Result<calendar_core.Calendar, sql.Error> = try {
+            .Ok(create_calendar("  ", calendar_core.Timezone.utc())?)
+        } catch { err => .Err(err) }
+        assert blank_name_result == Result.Err { error: sql.Error.Usage }
+    }
+}
+
+test "events persist all fields including recurrence and fixed offset" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let _ = migrate()?
+        let cal: calendar_core.Calendar = create_calendar("Work", calendar_core.Timezone.parse("-05:00")?)?
+        let rule: calendar_core.Recurrence = calendar_core.Recurrence.weekly(calendar_core.Weekdays.parse_csv("MO,WE,FR")?).every(2u32).count(6u32)
+        let input: calendar_core.Event = calendar_core.Event {
+            calendar_id: cal.id,
+            title: "Standup",
+            description: "Daily sync",
+            location: "Room 1",
+            timezone: calendar_core.Timezone.parse("-05:00")?,
+            start: dt(2027, 1, 4, 9, 30)?,
+            duration_minutes: 45i64,
+            all_day: false,
+            recurrence: .Some(rule),
+        }
+        let created: calendar_core.Event = create_event(input)?
+        assert created.id > 0i64
+        assert created.calendar_id == cal.id
+        assert created.title == "Standup"
+        assert created.description == "Daily sync"
+        assert created.location == "Room 1"
+        assert created.timezone.offset_minutes == -300i32
+        assert calendar_core.format_local_datetime(created.start) == "2027-01-04T09:30:00"
+        assert created.duration_minutes == 45i64
+        assert !created.all_day
+        assert created.recurrence == .Some(rule)
+
+        let .Some(fetched) = get_event(created.id)? else { fail std.NotFound {} }
+        assert fetched == created
+        assert get_event(9999i64)? == .None
+
+        // A second all-day event without recurrence in the same calendar.
+        let all_day: calendar_core.Event = create_event(calendar_core.Event {
+            calendar_id: cal.id,
+            title: "Holiday",
+            start: dt(2027, 1, 1, 0, 0)?,
+            duration_minutes: 1440i64,
+            all_day: true,
+        })?
+        assert all_day.recurrence == .None
+        assert all_day.all_day
+        assert list_events(.None)?.len() == 2u64
+        assert list_events(.Some(cal.id))?.len() == 2u64
+        assert list_events(.Some(9999i64))?.len() == 0u64
+
+        // Update title, move time, drop recurrence.
+        let .Some(updated) = update_event(calendar_core.Event {
+            id: created.id,
+            calendar_id: cal.id,
+            title: "Standup (renamed)",
+            description: "Updated",
+            location: "Room 2",
+            timezone: calendar_core.Timezone.parse("-05:00")?,
+            start: dt(2027, 1, 4, 10, 0)?,
+            duration_minutes: 30i64,
+            all_day: false,
+            recurrence: .None,
+        })? else { fail std.NotFound {} }
+        assert updated.title == "Standup (renamed)"
+        assert updated.recurrence == .None
+        assert calendar_core.format_local_datetime(updated.start) == "2027-01-04T10:00:00"
+        let .Some(refetched) = get_event(created.id)? else { fail std.NotFound {} }
+        assert refetched == updated
+        assert update_event(calendar_core.Event {
+            id: 9999i64,
+            calendar_id: cal.id,
+            title: "Ghost",
+            start: dt(2027, 1, 4, 10, 0)?,
+            duration_minutes: 30i64,
+        })? == .None
+
+        assert delete_event(all_day.id)?
+        assert !delete_event(all_day.id)?
+        assert list_events(.None)?.len() == 1u64
+    }
+}
+
+test "event writes validate input and enforce calendar foreign key" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let _ = migrate()?
+        let missing: calendar_core.Event = calendar_core.Event {
+            calendar_id: 9999i64,
+            title: "Orphan",
+            start: dt(2027, 1, 4, 9, 0)?,
+            duration_minutes: 60i64,
+        }
+        let orphan_result: Result<calendar_core.Event, sql.Error> = try {
+            .Ok(create_event(missing)?)
+        } catch { err => .Err(err) }
+        assert orphan_result == Result.Err { error: sql.Error.ForeignKeyViolation }
+        let cal: calendar_core.Calendar = create_calendar("C", calendar_core.Timezone.utc())?
+        let invalid: calendar_core.Event = calendar_core.Event {
+            calendar_id: cal.id,
+            title: "Zero",
+            start: dt(2027, 1, 4, 9, 0)?,
+            duration_minutes: 0i64,
+        }
+        let invalid_result: Result<calendar_core.Event, sql.Error> = try {
+            .Ok(create_event(invalid)?)
+        } catch { err => .Err(err) }
+        assert invalid_result == Result.Err { error: sql.Error.Usage }
+        let bad_tz: calendar_core.Event = calendar_core.Event {
+            calendar_id: cal.id,
+            title: "Bad tz",
+            timezone: calendar_core.Timezone { offset_minutes: 999i32 },
+            start: dt(2027, 1, 4, 9, 0)?,
+            duration_minutes: 60i64,
+        }
+        let bad_tz_result: Result<calendar_core.Event, sql.Error> = try {
+            .Ok(create_event(bad_tz)?)
+        } catch { err => .Err(err) }
+        assert bad_tz_result == Result.Err { error: sql.Error.Usage }
+    }
+}
+
+test "exceptions upsert, list by event/calendar and cascade delete" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        let _ = migrate()?
+        let cal: calendar_core.Calendar = create_calendar("Main", calendar_core.Timezone.utc())?
+        let other: calendar_core.Calendar = create_calendar("Other", calendar_core.Timezone.utc())?
+        let event: calendar_core.Event = create_event(calendar_core.Event {
+            calendar_id: cal.id,
+            title: "Daily",
+            start: dt(2027, 1, 4, 9, 0)?,
+            duration_minutes: 60i64,
+            recurrence: .Some(calendar_core.Recurrence.daily()),
+        })?
+        let other_event: calendar_core.Event = create_event(calendar_core.Event {
+            calendar_id: other.id,
+            title: "Other daily",
+            start: dt(2027, 1, 4, 9, 0)?,
+            duration_minutes: 60i64,
+            recurrence: .Some(calendar_core.Recurrence.daily()),
+        })?
+
+        let saved: calendar_core.EventException = save_exception(calendar_core.EventException {
+            event_id: event.id,
+            occurrence_date: day(2027, 1, 5)?,
+            cancelled: true,
+        })?
+        assert saved.id > 0i64
+        assert saved.cancelled
+        assert saved.title == .None
+        assert saved.start == .None
+
+        let replaced: calendar_core.EventException = save_exception(calendar_core.EventException {
+            event_id: event.id,
+            occurrence_date: day(2027, 1, 5)?,
+            cancelled: false,
+            title: .Some("Moved"),
+            start: .Some(dt(2027, 1, 5, 14, 0)?),
+            duration_minutes: .Some(30i64),
+            location: .Some("Room B"),
+        })?
+        assert replaced.id == saved.id
+        assert !replaced.cancelled
+        assert replaced.title == .Some("Moved")
+        let .Some(replaced_start) = replaced.start else { fail std.NotFound {} }
+        assert calendar_core.format_local_datetime(replaced_start) == "2027-01-05T14:00:00"
+        assert replaced.duration_minutes == .Some(30i64)
+        assert replaced.location == .Some("Room B")
+
+        let second: calendar_core.EventException = save_exception(calendar_core.EventException {
+            event_id: event.id,
+            occurrence_date: day(2027, 1, 7)?,
+            cancelled: true,
+        })?
+        let other_exc: calendar_core.EventException = save_exception(calendar_core.EventException {
+            event_id: other_event.id,
+            occurrence_date: day(2027, 1, 6)?,
+            cancelled: true,
+        })?
+
+        let mine: Vec<calendar_core.EventException> = list_exceptions_for_event(event.id)?
+        assert mine.len() == 2u64
+        assert std.time.format_date(mine[0].occurrence_date) == "2027-01-05"
+        assert std.time.format_date(mine[1].occurrence_date) == "2027-01-07"
+        let calendar_excs: Vec<calendar_core.EventException> = list_exceptions_for_calendar(cal.id)?
+        assert calendar_excs.len() == 2u64
+        assert list_exceptions_for_calendar(other.id)?.len() == 1u64
+        assert list_all_exceptions()?.len() == 3u64
+
+        assert delete_exception(event.id, day(2027, 1, 7)?)?
+        assert !delete_exception(event.id, day(2027, 1, 7)?)?
+        assert list_exceptions_for_event(event.id)?.len() == 1u64
+        assert delete_exception_by_id(other_exc.id)?
+        assert !delete_exception_by_id(other_exc.id)?
+        assert list_exceptions_for_event(other_event.id)?.len() == 0u64
+
+        // Deleting an event removes its exceptions.
+        assert delete_event(event.id)?
+        assert list_exceptions_for_event(event.id)?.len() == 0u64
+        assert list_all_exceptions()?.len() == 0u64
+
+        // Deleting a calendar removes its events and their exceptions.
+        let third: calendar_core.Event = create_event(calendar_core.Event {
+            calendar_id: other.id,
+            title: "Keep",
+            start: dt(2027, 1, 4, 9, 0)?,
+            duration_minutes: 60i64,
+        })?
+        let _ = save_exception(calendar_core.EventException {
+            event_id: third.id,
+            occurrence_date: day(2027, 1, 4)?,
+            cancelled: true,
+        })?
+        assert list_all_exceptions()?.len() == 1u64
+        assert delete_calendar(other.id)?
+        assert get_event(other_event.id)? == .None
+        assert get_event(third.id)? == .None
+        assert list_all_exceptions()?.len() == 0u64
+        assert list_events(.Some(other.id))?.len() == 0u64
+        let _ = second
+    }
+}

@@ -1,0 +1,236 @@
+/// Level 1 recurrence rules for calendar events.
+///
+/// The shape is intentionally close to an RFC 5545 `RRULE`: frequency, interval, weekday mask,
+/// monthly anchor (`BYMONTHDAY` or `BYDAY` with an ordinal), and an end condition (`UNTIL` or
+/// `COUNT`). It is a structured value rather than a parsed string so a later RFC 5545 parser can
+/// map onto the same model without changing expansion.
+namespace calendar_core
+
+/// How often a recurring event repeats before end conditions and filters are applied.
+@derive(Eq, Show, Copy)
+pub enum Frequency {
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+/// Monthly anchor for `Monthly` and `Yearly` rules.
+@derive(Eq, Show, Copy)
+pub enum MonthlyRule {
+    /// A day of the month. Positive values count from the start (`1` = first day); negative
+    /// values count from the end (`-1` = last day). Months without that day are skipped.
+    DayOfMonth { day: i32 },
+    /// The `nth` occurrence of `weekday` in the month. Positive counts from the start
+    /// (`1` = first, `5` = fifth); negative counts from the end (`-1` = last). `nth == 0` is
+    /// invalid and skips the month.
+    NthWeekday { nth: i32, weekday: std.time.Weekday },
+}
+
+/// When a recurring series stops.
+@derive(Eq, Copy)
+pub enum RecurrenceEnd {
+    /// Repeats indefinitely (bounded during expansion by the requested window).
+    Never,
+    /// Inclusive last local date on which an occurrence may start.
+    Until { date: std.time.Date },
+    /// Total number of occurrences in the series, counting the first event from `DTSTART`
+    /// (the thematic "count" anchor). Cancelled or overridden exceptions still consume a slot.
+    Count { count: u32 },
+}
+
+/// Structured recurrence rule attached to an event.
+@derive(Eq, Copy)
+pub struct Recurrence {
+    pub frequency: Frequency = Frequency.Daily,
+    /// Step between periods: `1` = every period, `2` = every other period, etc.
+    pub interval: u32 = 1u32,
+    /// Weekday mask for `Weekly` (and an optional filter for `Daily`). An empty mask means
+    /// "the weekday of the event's start date" for `Weekly` and "no filter" for `Daily`.
+    pub weekdays: Weekdays = Weekdays { mask: 0u8 },
+    /// Monthly anchor. `None` uses the start date's day-of-month (skipping short months).
+    pub monthly: Option<MonthlyRule> = .None,
+    pub end: RecurrenceEnd = RecurrenceEnd.Never,
+}
+
+/// A rule that repeats every day.
+pub fn Recurrence.daily() -> Recurrence {
+    Recurrence { frequency: Frequency.Daily, interval: 1u32, weekdays: Weekdays.none(), monthly: .None, end: RecurrenceEnd.Never }
+}
+
+/// A rule that repeats every week on the given weekdays (empty uses the start weekday).
+pub fn Recurrence.weekly(days: Weekdays) -> Recurrence {
+    Recurrence { frequency: Frequency.Weekly, interval: 1u32, weekdays: days, monthly: .None, end: RecurrenceEnd.Never }
+}
+
+/// A rule that repeats every month.
+pub fn Recurrence.monthly() -> Recurrence {
+    Recurrence { frequency: Frequency.Monthly, interval: 1u32, weekdays: Weekdays.none(), monthly: .None, end: RecurrenceEnd.Never }
+}
+
+/// A rule that repeats every year.
+pub fn Recurrence.yearly() -> Recurrence {
+    Recurrence { frequency: Frequency.Yearly, interval: 1u32, weekdays: Weekdays.none(), monthly: .None, end: RecurrenceEnd.Never }
+}
+
+/// Sets the interval, replacing zero with one.
+pub fn Recurrence.every(move rule: Recurrence, interval: u32) -> Recurrence {
+    rule.interval = if interval == 0u32 { 1u32 } else { interval }
+    rule
+}
+
+/// Sets the monthly anchor.
+pub fn Recurrence.with_monthly(move rule: Recurrence, monthly: MonthlyRule) -> Recurrence {
+    rule.monthly = .Some(monthly)
+    rule
+}
+
+/// Sets an inclusive last date.
+pub fn Recurrence.until(move rule: Recurrence, date: std.time.Date) -> Recurrence {
+    rule.end = RecurrenceEnd.Until { date: date }
+    rule
+}
+
+/// Sets the total number of occurrences.
+pub fn Recurrence.count(move rule: Recurrence, count: u32) -> Recurrence {
+    rule.end = RecurrenceEnd.Count { count: count }
+    rule
+}
+
+/// Whether the rule has a usable interval and monthly anchor.
+pub fn Recurrence.is_valid(rule: Recurrence) -> bool {
+    if rule.interval == 0u32 {
+        return false
+    }
+    match rule.frequency {
+        .Daily | .Weekly => if rule.monthly.is_some() { return false },
+        .Monthly | .Yearly => if !rule.weekdays.is_empty() { return false },
+    }
+    match rule.monthly {
+        .None => true,
+        .Some(.DayOfMonth { day }) => day != 0i32 && day >= -31i32 && day <= 31i32,
+        .Some(.NthWeekday { nth, weekday: _ }) => nth != 0i32 && nth >= -5i32 && nth <= 5i32,
+    }
+}
+
+/// Interval clamped so expansion always advances.
+pub fn Recurrence.step(rule: Recurrence) -> u32 {
+    if rule.interval == 0u32 { 1u32 } else { rule.interval }
+}
+
+/// Builds a date when the components name a real calendar day.
+pub fn date_opt(year: i32, month: u8, day: u8) -> Option<std.time.Date> {
+    if year < -200000i32 || year > 200000i32 || month < 1u8 || month > 12u8 || day < 1u8 || day > 31u8 {
+        return .None
+    }
+    try {
+        .Some(std.time.date(year, std.time.Month(month), std.time.Day(day))?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Day-of-month selected by a monthly rule in `year`/`month`, if that day exists.
+pub fn monthly_anchor_day(year: i32, month: u8, rule: MonthlyRule) -> Option<u8> {
+    let dim: u8 = std.time.days_in_month(year, std.time.Month(month))
+    match rule {
+        .DayOfMonth { day } => {
+            if day > 0i32 {
+                if day <= dim.to_i32() { .Some(day.to_u8()) } else { .None }
+            } else if day < 0i32 {
+                let from_end: i32 = dim.to_i32() + day + 1i32
+                if from_end >= 1i32 && from_end <= dim.to_i32() { .Some(from_end.to_u8()) } else { .None }
+            } else {
+                .None
+            }
+        }
+        .NthWeekday { nth, weekday } => {
+            if nth == 0i32 || nth < -5i32 || nth > 5i32 {
+                return .None
+            }
+            let .Some(first) = date_opt(year, month, 1u8) else { return .None }
+            let want: i32 = weekday_index(weekday).to_i32()
+            let got: i32 = weekday_index(std.time.weekday(first)).to_i32()
+            let offset: i32 = (want - got + 7i32) % 7i32
+            let first_match: i32 = 1i32 + offset
+            let total: i32 = (dim.to_i32() - first_match) / 7i32 + 1i32
+            if total <= 0i32 {
+                return .None
+            }
+            let index: i32 = if nth > 0i32 { nth - 1i32 } else { total + nth }
+            if index < 0i32 || index >= total {
+                return .None
+            }
+            .Some((first_match + index * 7i32).to_u8())
+        }
+    }
+}
+
+/// Whether `date` is produced by `rule` for an event whose first occurrence is `start_date`.
+/// This ignores `count` and `until`; callers that need those apply them separately.
+pub fn recurrence_matches(rule: Recurrence, start_date: std.time.Date, date: std.time.Date) -> bool {
+    if !rule.is_valid() || date < start_date {
+        return false
+    }
+    let interval: i64 = rule.step().to_i64()
+    match rule.frequency {
+        .Daily => {
+            let diff: i64 = std.time.days_from_civil(date) - std.time.days_from_civil(start_date)
+            if diff < 0i64 || diff % interval != 0i64 {
+                return false
+            }
+            rule.weekdays.is_empty() || rule.weekdays.contains(std.time.weekday(date))
+        }
+        .Weekly => {
+            let start_idx: i64 = weekday_index(std.time.weekday(start_date)).to_i64()
+            let week_start_day: i64 = std.time.days_from_civil(start_date) - start_idx
+            let date_day: i64 = std.time.days_from_civil(date)
+            let delta: i64 = date_day - week_start_day
+            if delta < 0i64 {
+                return false
+            }
+            let week: i64 = delta / 7i64
+            if week % interval != 0i64 {
+                return false
+            }
+            let mask: Weekdays = if rule.weekdays.is_empty() {
+                Weekdays.none().with(std.time.weekday(start_date))
+            } else {
+                rule.weekdays
+            }
+            mask.contains(std.time.weekday(date))
+        }
+        .Monthly => {
+            let start_month: i64 = start_date.year.to_i64() * 12i64 + start_date.month.to_i64() - 1i64
+            let date_month: i64 = date.year.to_i64() * 12i64 + date.month.to_i64() - 1i64
+            let diff_months: i64 = date_month - start_month
+            if diff_months < 0i64 || diff_months % interval != 0i64 {
+                return false
+            }
+            let day: u8 = date.day.to_u64().to_u8()
+            match rule.monthly {
+                .None => day == start_date.day.to_u64().to_u8(),
+                .Some(anchor) => match monthly_anchor_day(date.year, date.month.to_u64().to_u8(), anchor) {
+                    .Some(expected) => day == expected,
+                    .None => false,
+                },
+            }
+        }
+        .Yearly => {
+            let year_diff: i64 = date.year.to_i64() - start_date.year.to_i64()
+            if year_diff < 0i64 || year_diff % interval != 0i64 {
+                return false
+            }
+            if date.month.to_u64().to_u8() != start_date.month.to_u64().to_u8() {
+                return false
+            }
+            match rule.monthly {
+                .None => date.day.to_u64().to_u8() == start_date.day.to_u64().to_u8(),
+                .Some(anchor) => match monthly_anchor_day(date.year, date.month.to_u64().to_u8(), anchor) {
+                    .Some(expected) => date.day.to_u64().to_u8() == expected,
+                    .None => false,
+                },
+            }
+        }
+    }
+}

@@ -15,8 +15,11 @@ test "package catalog lists first-party packages and dependencies" {
     assert d.id == "laravel_docs" && d.depends_on == ["laravel_markdown"]
     assert d.payload_docs && d.register_fn == "app.register_docs_routes"
     assert d.dispatch_fn == "app.docs_dispatch" && d.flag_fn == "package_docs_installed"
+    let .Some(cal) = package_definition("laravel_calendar") else { assert false; return }
+    assert cal.register_fn == "app.register_calendar_routes"
+    assert cal.dispatch_fn == "app.calendar_dispatch" && cal.flag_fn == "package_calendar_installed"
     assert is_known_package("laravel_ai") && !is_known_package("nope")
-    assert package_catalog().len() == 15
+    assert package_catalog().len() == 16
 }
 
 test "package_source_version reads manifests and tolerates missing packages" {
@@ -174,7 +177,10 @@ test "update_framework_from_source replaces vendor framework and skeleton while 
         std.sys.Fs.make_dir_all(std.path.join(root, "app"))?
         std.sys.write_text(std.path.join(root, ".env"), "APP_KEY=keep-me\n")?
         std.sys.write_text(std.path.join(root, "package.lock"), "keep-lock\n")?
-        std.sys.write_text(std.path.join(root, "app/InstalledPackages.blood"), "keep-hooks\n")?
+        std.sys.write_text(std.path.join(root, "app/InstalledPackages.blood"), "namespace app\n\npub fn package_docs_installed() -> bool { false }\n")?
+        std.sys.write_text(std.path.join(root, "package.blood"), "Package {\n    name: \"app\"\n    entry: \"laravel.main\"\n    deps: [\n        Dep {\n            name: \"acme_billing\"\n            source: .Path { path: \"./vendor/acme_billing\" }\n            caps: []\n        }\n    ]\n}\n")?
+        std.sys.Fs.make_dir_all(std.path.join(root, "vendor/laravel_docs"))?
+        std.sys.write_text(std.path.join(root, "vendor/laravel_docs/package.blood"), "Package {\n    name: \"laravel_docs\"\n    version: \"0.46.3\"\n    caps: []\n}\n")?
         let result: FrameworkUpdateResult = update_framework_from_source(root, repo_root())?
         assert result.version == "0.46.3"
         assert result.files_written > 40
@@ -182,7 +188,13 @@ test "update_framework_from_source replaces vendor framework and skeleton while 
         assert std.sys.Fs.exists(std.path.join(root, "vendor/laravel_bloodline/src/packages.blood"))?
         assert std.sys.Fs.read_text(std.path.join(root, ".env"))? == "APP_KEY=keep-me\n"
         assert std.sys.Fs.read_text(std.path.join(root, "package.lock"))? == "keep-lock\n"
-        assert std.sys.Fs.read_text(std.path.join(root, "app/InstalledPackages.blood"))? == "keep-hooks\n"
+        assert std.sys.Fs.read_text(std.path.join(root, "package.blood"))?.contains("acme_billing")
+        assert std.sys.Fs.read_text(std.path.join(root, "package.blood"))?.contains("path: \"./vendor/laravel_docs\"")
+        let hooks: str = std.sys.Fs.read_text(std.path.join(root, "app/InstalledPackages.blood"))?
+        assert hooks.contains("app.register_docs_routes(mut application, settings)")
+        assert hooks.contains("pub fn package_docs_installed() -> bool {\n    true\n}")
+        assert hooks.contains("pub fn package_calendar_installed() -> bool {\n    false\n}")
+        assert hooks.contains("package_docs_installed") && !hooks.contains("pub fn package_docs_installed() -> bool { false }")
         assert std.sys.Fs.exists(std.path.join(root, "config/app.blood"))?
         assert std.sys.Fs.read_text(std.path.join(root, "config/app.blood"))?.contains("APP_VERSION")
         assert std.sys.Fs.read_text(std.path.join(root, "resources/views/partials.blood"))?.contains("framework_version")

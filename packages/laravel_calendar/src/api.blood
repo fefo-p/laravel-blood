@@ -1,0 +1,2 @@
+/// HTTP JSON API, service layer and server-rendered month UI for the calendar module.
+namespace calendar_api

@@ -1,0 +1,229 @@
+/// Canonical text form for Level 1 recurrence rules, shaped like an RFC 5545 `RRULE` value:
+/// `FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR;UNTIL=2027-06-30` or
+/// `FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=12` / `FREQ=MONTHLY;BYDAY=-1FR`.
+namespace calendar_core
+
+/// Two-letter weekday code (`MO`..`SU`).
+pub fn weekday_code(w: std.time.Weekday) -> str {
+    match w {
+        .Mon => "MO",
+        .Tue => "TU",
+        .Wed => "WE",
+        .Thu => "TH",
+        .Fri => "FR",
+        .Sat => "SA",
+        .Sun => "SU",
+    }
+}
+
+/// Comma-separated weekday codes in Monday-to-Sunday order (empty when no days are set).
+pub fn Weekdays.csv(days: Weekdays) -> str {
+    let out: str = ""
+    let i: u64 = 0u64
+    while i < 7u64 {
+        let bit: u8 = 1u8 << i.to_u8()
+        if (days.mask & bit) != 0u8 {
+            if out.len() > 0u64 { out.push(",") }
+            let wd = weekday_from_index(i.to_u8()) ?? .Mon
+            out.push(weekday_code(wd))
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Formats a recurrence rule in the canonical `FREQ=...` text form.
+pub fn Recurrence.format(rule: Recurrence) -> str {
+    let out: str = "FREQ="
+    match rule.frequency {
+        .Daily => out.push("DAILY"),
+        .Weekly => out.push("WEEKLY"),
+        .Monthly => out.push("MONTHLY"),
+        .Yearly => out.push("YEARLY"),
+    }
+    let interval: u32 = rule.step()
+    if interval != 1u32 {
+        out.push(";INTERVAL=")
+        out.push_u64(interval.to_u64())
+    }
+    match rule.monthly {
+        .Some(.DayOfMonth { day }) => {
+            out.push(";BYMONTHDAY=")
+            out.push_i64(day.to_i64())
+        }
+        .Some(.NthWeekday { nth, weekday }) => {
+            out.push(";BYDAY=")
+            out.push_i64(nth.to_i64())
+            out.push(weekday_code(weekday))
+        }
+        .None => {
+            if !rule.weekdays.is_empty() {
+                out.push(";BYDAY=")
+                out.push(rule.weekdays.csv())
+            }
+        }
+    }
+    match rule.end {
+        .Until { date } => {
+            out.push(";UNTIL=")
+            out.push(std.time.format_date(date))
+        }
+        .Count { count } => {
+            out.push(";COUNT=")
+            out.push_u64(count.to_u64())
+        }
+        .Never => (),
+    }
+    out
+}
+
+priv fn parse_u64_value(text: str) -> u64 fails { std.Malformed } {
+    let value: u64 = std.text.parse_u64(text) ?? 18446744073709551615u64
+    if value == 18446744073709551615u64 {
+        fail std.Malformed { at: 0u64 }
+    }
+    value
+}
+
+priv fn parse_i64_value(text: str) -> i64 fails { std.Malformed } {
+    let value: i64 = std.text.parse_i64(text) ?? 0i64
+    if value == 0i64 {
+        fail std.Malformed { at: 0u64 }
+    }
+    value
+}
+
+priv fn parse_u32_value(text: str) -> u32 fails { std.Malformed } {
+    let value: u64 = parse_u64_value(text)?
+    if value == 0u64 || value > 4294967295u64 {
+        fail std.Malformed { at: 0u64 }
+    }
+    value.to_u32()
+}
+
+/// Parses the canonical `FREQ=...` text form back into a rule.
+pub fn Recurrence.parse(text: str) -> Recurrence fails { std.Malformed } {
+    let trimmed: str = text.trim()
+    if trimmed.len() == 0u64 {
+        fail std.Malformed { at: 0u64 }
+    }
+    let parts: Vec<str> = trimmed.split(";")
+    let frequency: Option<Frequency> = .None
+    let interval: u32 = 1u32
+    let weekdays: Weekdays = Weekdays.none()
+    let monthly: Option<MonthlyRule> = .None
+    let end: RecurrenceEnd = RecurrenceEnd.Never
+    let saw_freq: bool = false
+    let saw_interval: bool = false
+    let saw_byday: bool = false
+    let saw_bymonthday: bool = false
+    let saw_until: bool = false
+    let saw_count: bool = false
+    let saw_plain_day: bool = false
+    let saw_ordinal_day: bool = false
+
+    for part in parts {
+        let piece: str = part.trim()
+        let eq: u64 = std.text.find_byte_in(piece, 0u64, piece.len(), '=')
+        if eq >= piece.len() {
+            fail std.Malformed { at: 0u64 }
+        }
+        let key: str = piece[0u64..eq].trim()
+        let value: str = piece[eq + 1u64..].trim()
+        if value.len() == 0u64 {
+            fail std.Malformed { at: 0u64 }
+        }
+        if std.text.eq_ignore_ascii_case(key, "FREQ") {
+            if saw_freq { fail std.Malformed { at: 0u64 } }
+            saw_freq = true
+            if std.text.eq_ignore_ascii_case(value, "DAILY") {
+                frequency = .Some(Frequency.Daily)
+            } else if std.text.eq_ignore_ascii_case(value, "WEEKLY") {
+                frequency = .Some(Frequency.Weekly)
+            } else if std.text.eq_ignore_ascii_case(value, "MONTHLY") {
+                frequency = .Some(Frequency.Monthly)
+            } else if std.text.eq_ignore_ascii_case(value, "YEARLY") {
+                frequency = .Some(Frequency.Yearly)
+            } else {
+                fail std.Malformed { at: 0u64 }
+            }
+        } else if std.text.eq_ignore_ascii_case(key, "INTERVAL") {
+            if saw_interval { fail std.Malformed { at: 0u64 } }
+            saw_interval = true
+            interval = parse_u32_value(value)?
+        } else if std.text.eq_ignore_ascii_case(key, "BYDAY") {
+            if saw_byday || saw_bymonthday { fail std.Malformed { at: 0u64 } }
+            saw_byday = true
+            let tokens: Vec<str> = value.split(",")
+            for token_part in tokens {
+                let token: str = token_part.trim()
+                if token.len() < 2u64 {
+                    fail std.Malformed { at: 0u64 }
+                }
+                let prefix: str = token[0u64..token.len() - 2u64].trim()
+                let day_code: str = token[token.len() - 2u64..]
+                let wd: std.time.Weekday = parse_weekday_name(day_code)?
+                if prefix.len() == 0u64 {
+                    saw_plain_day = true
+                    weekdays = weekdays.with(wd)
+                } else {
+                    saw_ordinal_day = true
+                    let nth: i64 = parse_i64_value(prefix)?
+                    if nth < -5i64 || nth > 5i64 || nth == 0i64 {
+                        fail std.Malformed { at: 0u64 }
+                    }
+                    if saw_ordinal_day && monthly.is_some() {
+                        fail std.Malformed { at: 0u64 }
+                    }
+                    monthly = .Some(MonthlyRule.NthWeekday { nth: nth.to_i32(), weekday: wd })
+                }
+            }
+            if saw_plain_day && saw_ordinal_day {
+                fail std.Malformed { at: 0u64 }
+            }
+        } else if std.text.eq_ignore_ascii_case(key, "BYMONTHDAY") {
+            if saw_bymonthday || saw_byday { fail std.Malformed { at: 0u64 } }
+            saw_bymonthday = true
+            let day: i64 = parse_i64_value(value)?
+            if day < -31i64 || day > 31i64 || day == 0i64 {
+                fail std.Malformed { at: 0u64 }
+            }
+            monthly = .Some(MonthlyRule.DayOfMonth { day: day.to_i32() })
+        } else if std.text.eq_ignore_ascii_case(key, "UNTIL") {
+            if saw_until || saw_count { fail std.Malformed { at: 0u64 } }
+            saw_until = true
+            let date: std.time.Date = std.time.parse_date(value)?
+            end = RecurrenceEnd.Until { date: date }
+        } else if std.text.eq_ignore_ascii_case(key, "COUNT") {
+            if saw_count || saw_until { fail std.Malformed { at: 0u64 } }
+            saw_count = true
+            end = RecurrenceEnd.Count { count: parse_u32_value(value)? }
+        } else {
+            fail std.Malformed { at: 0u64 }
+        }
+    }
+
+    let .Some(freq) = frequency else { fail std.Malformed { at: 0u64 } }
+    let allowed_anchor: bool = match freq {
+        .Monthly => true,
+        .Yearly => true,
+        _ => false,
+    }
+    if !allowed_anchor && (saw_ordinal_day || saw_bymonthday) {
+        fail std.Malformed { at: 0u64 }
+    }
+    if allowed_anchor && saw_plain_day {
+        fail std.Malformed { at: 0u64 }
+    }
+    let rule: Recurrence = Recurrence {
+        frequency: freq,
+        interval: interval,
+        weekdays: weekdays,
+        monthly: monthly,
+        end: end,
+    }
+    if !rule.is_valid() {
+        fail std.Malformed { at: 0u64 }
+    }
+    rule
+}

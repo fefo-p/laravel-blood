@@ -1,0 +1,474 @@
+/// HTTP routing layer: JSON API endpoints and the server-rendered month view. Mount as an
+/// `http.App` layer with `sql.Db` and `std.sys.Clock` provided.
+namespace calendar_api
+
+const ROUTE_HOME: u32 = 0u32
+const ROUTE_UI_MONTH: u32 = 1u32
+const ROUTE_CALENDARS: u32 = 2u32
+const ROUTE_CALENDARS_CREATE: u32 = 3u32
+const ROUTE_CALENDAR_GET: u32 = 4u32
+const ROUTE_CALENDAR_UPDATE: u32 = 5u32
+const ROUTE_CALENDAR_DELETE: u32 = 6u32
+const ROUTE_EVENTS: u32 = 7u32
+const ROUTE_EVENTS_CREATE: u32 = 8u32
+const ROUTE_EVENT_GET: u32 = 9u32
+const ROUTE_EVENT_UPDATE: u32 = 10u32
+const ROUTE_EVENT_DELETE: u32 = 11u32
+const ROUTE_EXCEPTIONS: u32 = 12u32
+const ROUTE_EXCEPTION_SAVE: u32 = 13u32
+const ROUTE_EXCEPTION_DELETE: u32 = 14u32
+const ROUTE_EXPAND: u32 = 15u32
+const ROUTE_CALENDAR_EXPAND: u32 = 16u32
+const ROUTE_HEALTH: u32 = 17u32
+const ROUTE_UI_CREATE_CALENDAR: u32 = 18u32
+const ROUTE_UI_CREATE_EVENT: u32 = 19u32
+
+/// Renders an [[ApiError]] as a minimal HTML error page for browser form submissions.
+pub fn ui_error_response(err: ApiError) -> http.Response {
+    match err {
+        .NotFound { message } => http.Response.text(404u16, render_error_html(404u16, message)).with_content_type("text/html; charset=utf-8"),
+        .BadRequest { message } => http.Response.text(400u16, render_error_html(400u16, message)).with_content_type("text/html; charset=utf-8"),
+        .Conflict { message } => http.Response.text(409u16, render_error_html(409u16, message)).with_content_type("text/html; charset=utf-8"),
+        .Storage { message } => http.Response.text(500u16, render_error_html(500u16, message)).with_content_type("text/html; charset=utf-8"),
+    }
+}
+
+priv fn redirect(location: str) -> http.Response {
+    http.Response.status(303u16).with_header("Location", location)
+}
+
+/// Maps an [[ApiError]] to its JSON error envelope response.
+pub fn api_error_response(err: ApiError) -> http.Response {
+    match err {
+        .NotFound { message } => http.Response.error_json(404u16, "not_found", message),
+        .BadRequest { message } => http.Response.error_json(400u16, "bad_request", message),
+        .Conflict { message } => http.Response.error_json(409u16, "conflict", message),
+        .Storage { message } => http.Response.error_json(500u16, "storage_error", message),
+    }
+}
+
+priv fn query_pairs(req: http.Request) -> Vec<(str, str)> fails { ApiError } {
+    let raw: str = std.bytes.to_str(req.query()) ?? ""
+    if raw.len() == 0u64 {
+        return Vec.new()
+    }
+    try {
+        http.parse_query_pairs(raw)?
+    } catch {
+        e => fail ApiError.BadRequest { message: "query string is malformed" },
+    }
+}
+
+priv fn query_value(req: http.Request, name: str) -> Option<str> fails { ApiError } {
+    let pairs: Vec<(str, str)> = query_pairs(req)?
+    for pair in move pairs {
+        if pair.0 == name {
+            return .Some(pair.1)
+        }
+    }
+    .None
+}
+
+priv fn parse_id_text(text: str, field_name: str) -> i64 fails { ApiError } {
+    let value: i64 = try {
+        std.text.parse_i64(text.trim())?
+    } catch {
+        e => fail ApiError.BadRequest { message: "${field_name} must be an integer" },
+    }
+    if value <= 0i64 {
+        fail ApiError.BadRequest { message: "${field_name} must be a positive integer" }
+    }
+    value
+}
+
+priv fn path_id(req: http.Request, index: u64, field_name: str) -> i64 fails { ApiError } {
+    let .Some(text) = req.param(index) else {
+        fail ApiError.BadRequest { message: "${field_name} is missing from the path" }
+    }
+    parse_id_text(text, field_name)?
+}
+
+priv fn query_optional_id(req: http.Request, name: str) -> Option<i64> fails { ApiError } {
+    match query_value(req, name)? {
+        .Some(text) => {
+            if text.trim().len() == 0u64 {
+                .None
+            } else {
+                .Some(parse_id_text(text, name)?)
+            }
+        }
+        .None => .None,
+    }
+}
+
+priv fn query_optional_year(req: http.Request, name: str) -> Option<i32> fails { ApiError } {
+    match query_value(req, name)? {
+        .Some(text) => {
+            let trimmed: str = text.trim()
+            if trimmed.len() == 0u64 {
+                .None
+            } else {
+                let v: i64 = try {
+                    std.text.parse_i64(trimmed)?
+                } catch {
+                    e => fail ApiError.BadRequest { message: "${name} must be an integer" },
+                }
+                if v < -100000i64 || v > 100000i64 {
+                    fail ApiError.BadRequest { message: "${name} is out of range" }
+                }
+                .Some(v.to_i32())
+            }
+        }
+        .None => .None,
+    }
+}
+
+priv fn query_optional_month(req: http.Request, name: str) -> Option<u8> fails { ApiError } {
+    match query_value(req, name)? {
+        .Some(text) => {
+            let trimmed: str = text.trim()
+            if trimmed.len() == 0u64 {
+                .None
+            } else {
+                let v: i64 = try {
+                    std.text.parse_i64(trimmed)?
+                } catch {
+                    e => fail ApiError.BadRequest { message: "${name} must be an integer" },
+                }
+                if v < 1i64 || v > 12i64 {
+                    fail ApiError.BadRequest { message: "${name} must be between 1 and 12" }
+                }
+                .Some(v.to_u8())
+            }
+        }
+        .None => .None,
+    }
+}
+
+priv fn read_json<T: std.Json>(req: http.Request) -> Result<T, http.Response> {
+    try {
+        Result.Ok { value: req.json<T>()? }
+    } catch {
+        http.Answered { answer } => Result.Err { error: answer },
+    }
+}
+
+priv fn html_or_error(move rendered: str) -> http.Response {
+    http.Response.text(200u16, move rendered).with_content_type("text/html; charset=utf-8")
+}
+
+priv fn handle_home(req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } {
+    let year_opt: Option<i32> = try { query_optional_year(req, "year")? } catch { e => return api_error_response(e) }
+    let month_opt: Option<u8> = try { query_optional_month(req, "month")? } catch { e => return api_error_response(e) }
+    let cal_opt: Option<i64> = try { query_optional_id(req, "calendar_id")? } catch { e => return api_error_response(e) }
+    let html: str = try { render_month_page(year_opt, month_opt, cal_opt)? } catch {
+        e => return api_error_response(e),
+    }
+    html_or_error(move html)
+}
+
+priv fn handle_list_calendars() -> http.Response needs { sql.Db } {
+    let items: Vec<CalendarDto> = try { list_calendars()? } catch { e => return api_error_response(e) }
+    http.Response.json(200u16, items)
+}
+
+priv fn handle_create_calendar(req: http.Request) -> http.Response needs { sql.Db } {
+    let input: CalendarInput = match read_json<CalendarInput>(req) {
+        Result.Ok { value } => value,
+        Result.Err { error } => return error,
+    }
+    let created: CalendarDto = try { create_calendar(input)? } catch { e => return api_error_response(e) }
+    http.Response.json(201u16, created)
+}
+
+priv fn handle_get_calendar(req: http.Request) -> http.Response needs { sql.Db } {
+    let id: i64 = try { path_id(req, 0u64, "calendar_id")? } catch { e => return api_error_response(e) }
+    let item: CalendarDto = try { get_calendar(id)? } catch { e => return api_error_response(e) }
+    http.Response.json(200u16, item)
+}
+
+priv fn handle_update_calendar(req: http.Request) -> http.Response needs { sql.Db } {
+    let id: i64 = try { path_id(req, 0u64, "calendar_id")? } catch { e => return api_error_response(e) }
+    let input: CalendarInput = match read_json<CalendarInput>(req) {
+        Result.Ok { value } => value,
+        Result.Err { error } => return error,
+    }
+    let updated: CalendarDto = try { update_calendar(id, input)? } catch { e => return api_error_response(e) }
+    http.Response.json(200u16, updated)
+}
+
+priv fn handle_delete_calendar(req: http.Request) -> http.Response needs { sql.Db } {
+    let id: i64 = try { path_id(req, 0u64, "calendar_id")? } catch { e => return api_error_response(e) }
+    try { delete_calendar(id)? } catch { e => return api_error_response(e) }
+    http.Response.no_content()
+}
+
+priv fn handle_list_events(req: http.Request) -> http.Response needs { sql.Db } {
+    let cal_opt: Option<i64> = try { query_optional_id(req, "calendar_id")? } catch { e => return api_error_response(e) }
+    let items: Vec<EventDto> = try { list_events(cal_opt)? } catch { e => return api_error_response(e) }
+    http.Response.json(200u16, items)
+}
+
+priv fn handle_create_event(req: http.Request) -> http.Response needs { sql.Db } {
+    let input: EventInput = match read_json<EventInput>(req) {
+        Result.Ok { value } => value,
+        Result.Err { error } => return error,
+    }
+    let created: EventDto = try { create_event(input)? } catch { e => return api_error_response(e) }
+    http.Response.json(201u16, created)
+}
+
+priv fn handle_get_event(req: http.Request) -> http.Response needs { sql.Db } {
+    let id: i64 = try { path_id(req, 0u64, "event_id")? } catch { e => return api_error_response(e) }
+    let item: EventDto = try { get_event(id)? } catch { e => return api_error_response(e) }
+    http.Response.json(200u16, item)
+}
+
+priv fn handle_update_event(req: http.Request) -> http.Response needs { sql.Db } {
+    let id: i64 = try { path_id(req, 0u64, "event_id")? } catch { e => return api_error_response(e) }
+    let input: EventInput = match read_json<EventInput>(req) {
+        Result.Ok { value } => value,
+        Result.Err { error } => return error,
+    }
+    let updated: EventDto = try { update_event(id, input)? } catch { e => return api_error_response(e) }
+    http.Response.json(200u16, updated)
+}
+
+priv fn handle_delete_event(req: http.Request) -> http.Response needs { sql.Db } {
+    let id: i64 = try { path_id(req, 0u64, "event_id")? } catch { e => return api_error_response(e) }
+    try { delete_event(id)? } catch { e => return api_error_response(e) }
+    http.Response.no_content()
+}
+
+priv fn handle_list_exceptions(req: http.Request) -> http.Response needs { sql.Db } {
+    let id: i64 = try { path_id(req, 0u64, "event_id")? } catch { e => return api_error_response(e) }
+    let items: Vec<ExceptionDto> = try { list_exceptions(id)? } catch { e => return api_error_response(e) }
+    http.Response.json(200u16, items)
+}
+
+priv fn handle_save_exception(req: http.Request) -> http.Response needs { sql.Db } {
+    let id: i64 = try { path_id(req, 0u64, "event_id")? } catch { e => return api_error_response(e) }
+    let .Some(date_text) = req.param(1u64) else {
+        return api_error_response(ApiError.BadRequest { message: "occurrence_date is missing from the path" })
+    }
+    let input: ExceptionInput = match read_json<ExceptionInput>(req) {
+        Result.Ok { value } => value,
+        Result.Err { error } => return error,
+    }
+    let saved: ExceptionDto = try { save_exception(id, date_text, move input)? } catch { e => return api_error_response(e) }
+    http.Response.json(200u16, saved)
+}
+
+priv fn handle_delete_exception(req: http.Request) -> http.Response needs { sql.Db } {
+    let id: i64 = try { path_id(req, 0u64, "event_id")? } catch { e => return api_error_response(e) }
+    let .Some(date_text) = req.param(1u64) else {
+        return api_error_response(ApiError.BadRequest { message: "occurrence_date is missing from the path" })
+    }
+    try { delete_exception(id, date_text)? } catch { e => return api_error_response(e) }
+    http.Response.no_content()
+}
+
+priv fn handle_expand(req: http.Request) -> http.Response needs { sql.Db } {
+    let cal_opt: Option<i64> = try { query_optional_id(req, "calendar_id")? } catch { e => return api_error_response(e) }
+    let .Some(from_text) = (try { query_value(req, "from")? } catch { e => return api_error_response(e) }) else {
+        return api_error_response(ApiError.BadRequest { message: "from query parameter is required" })
+    }
+    let .Some(to_text) = (try { query_value(req, "to")? } catch { e => return api_error_response(e) }) else {
+        return api_error_response(ApiError.BadRequest { message: "to query parameter is required" })
+    }
+    let items: Vec<OccurrenceDto> = try { expand(cal_opt, from_text, to_text)? } catch { e => return api_error_response(e) }
+    http.Response.json(200u16, items)
+}
+
+priv fn handle_calendar_expand(req: http.Request) -> http.Response needs { sql.Db } {
+    let id: i64 = try { path_id(req, 0u64, "calendar_id")? } catch { e => return api_error_response(e) }
+    let .Some(from_text) = (try { query_value(req, "from")? } catch { e => return api_error_response(e) }) else {
+        return api_error_response(ApiError.BadRequest { message: "from query parameter is required" })
+    }
+    let .Some(to_text) = (try { query_value(req, "to")? } catch { e => return api_error_response(e) }) else {
+        return api_error_response(ApiError.BadRequest { message: "to query parameter is required" })
+    }
+    let items: Vec<OccurrenceDto> = try { expand(.Some(id), from_text, to_text)? } catch { e => return api_error_response(e) }
+    http.Response.json(200u16, items)
+}
+
+priv fn form_pairs(req: http.Request) -> Vec<(str, str)> {
+    let raw: str = std.bytes.to_str(req.body_bytes()) ?? ""
+    http.Form.parse(raw)
+}
+
+priv fn form_optional(pairs: [(str, str)], key: str) -> Option<str> {
+    match http.Form.get_cloned(pairs, key) {
+        .Some(text) => {
+            if text.trim().len() == 0u64 {
+                .None
+            } else {
+                .Some(text)
+            }
+        }
+        .None => .None,
+    }
+}
+
+priv fn form_year(pairs: [(str, str)]) -> Option<i32> {
+    let .Some(text) = http.Form.get_cloned(pairs, "year") else { return .None }
+    let value: i64 = try {
+        std.text.parse_i64(text.trim())?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if value < 1678i64 || value > 2261i64 {
+        return .None
+    }
+    .Some(value.to_i32())
+}
+
+priv fn form_month(pairs: [(str, str)]) -> Option<u8> {
+    let .Some(text) = http.Form.get_cloned(pairs, "month") else { return .None }
+    let value: i64 = try {
+        std.text.parse_i64(text.trim())?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if value < 1i64 || value > 12i64 {
+        return .None
+    }
+    .Some(value.to_u8())
+}
+
+priv fn handle_ui_create_calendar(req: http.Request) -> http.Response needs { sql.Db } {
+    let pairs: Vec<(str, str)> = form_pairs(req)
+    let name: str = http.Form.get_cloned(pairs, "name") ?? ""
+    let timezone: Option<str> = form_optional(pairs, "timezone")
+    let created: CalendarDto = try { create_calendar(CalendarInput { name: name, timezone: timezone })? } catch {
+        e => return ui_error_response(e),
+    }
+    redirect("/ui/month?calendar_id=${created.id}")
+}
+
+priv fn handle_ui_create_event(req: http.Request) -> http.Response needs { sql.Db } {
+    let pairs: Vec<(str, str)> = form_pairs(req)
+    let calendar_text: str = http.Form.get_cloned(pairs, "calendar_id") ?? ""
+    let calendar_id: i64 = try { parse_id_text(calendar_text, "calendar_id")? } catch {
+        e => return ui_error_response(e),
+    }
+    let title: str = http.Form.get_cloned(pairs, "title") ?? ""
+    let start: str = http.Form.get_cloned(pairs, "start") ?? ""
+    let duration: Option<i64> = match form_optional(pairs, "duration_minutes") {
+        .Some(text) => {
+            let parsed: i64 = try {
+                std.text.parse_i64(text.trim())?
+            } catch {
+                e => return ui_error_response(ApiError.BadRequest { message: "duration_minutes must be an integer" }),
+            }
+            .Some(parsed)
+        }
+        .None => .None,
+    }
+    let all_day: bool = match http.Form.get_cloned(pairs, "all_day") {
+        .Some(value) => value.len() > 0u64 && value != "0" && value != "false",
+        .None => false,
+    }
+    let location: Option<str> = form_optional(pairs, "location")
+    let recurrence_rule: Option<str> = form_optional(pairs, "recurrence_rule")
+    let year_opt: Option<i32> = form_year(pairs)
+    let month_opt: Option<u8> = form_month(pairs)
+    let input: EventInput = EventInput {
+        calendar_id: calendar_id,
+        title: title,
+        location: location,
+        start: start,
+        duration_minutes: duration,
+        all_day: .Some(all_day),
+        recurrence_rule: recurrence_rule,
+    }
+    let created: EventDto = try { create_event(input)? } catch {
+        e => return ui_error_response(e),
+    }
+    let location_url: str = "/ui/month?calendar_id=${calendar_id}"
+    match year_opt {
+        .Some(y) => {
+            match month_opt {
+                .Some(m) => {
+                    location_url.push("&year=${y}&month=${m}")
+                }
+                .None => (),
+            }
+        }
+        .None => (),
+    }
+    let _ = created
+    redirect(location_url)
+}
+
+/// Route ids for the calendar app, exposed so tests and hosts can assert specific endpoints.
+pub fn register_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/", ROUTE_HOME)?
+    b.add(.Get, "/ui/month", ROUTE_UI_MONTH)?
+    b.add(.Get, "/api/calendars", ROUTE_CALENDARS)?
+    b.add(.Post, "/api/calendars", ROUTE_CALENDARS_CREATE)?
+    b.add(.Get, "/api/calendars/{id}", ROUTE_CALENDAR_GET)?
+    b.add(.Put, "/api/calendars/{id}", ROUTE_CALENDAR_UPDATE)?
+    b.add(.Delete, "/api/calendars/{id}", ROUTE_CALENDAR_DELETE)?
+    b.add(.Get, "/api/events", ROUTE_EVENTS)?
+    b.add(.Post, "/api/events", ROUTE_EVENTS_CREATE)?
+    b.add(.Get, "/api/events/{id}", ROUTE_EVENT_GET)?
+    b.add(.Put, "/api/events/{id}", ROUTE_EVENT_UPDATE)?
+    b.add(.Delete, "/api/events/{id}", ROUTE_EVENT_DELETE)?
+    b.add(.Get, "/api/events/{id}/exceptions", ROUTE_EXCEPTIONS)?
+    b.add(.Put, "/api/events/{id}/exceptions/{date}", ROUTE_EXCEPTION_SAVE)?
+    b.add(.Delete, "/api/events/{id}/exceptions/{date}", ROUTE_EXCEPTION_DELETE)?
+    b.add(.Get, "/api/expand", ROUTE_EXPAND)?
+    b.add(.Get, "/api/calendars/{id}/expand", ROUTE_CALENDAR_EXPAND)?
+    b.add(.Get, "/api/health", ROUTE_HEALTH)?
+    b.add(.Post, "/ui/calendars", ROUTE_UI_CREATE_CALENDAR)?
+    b.add(.Post, "/ui/events", ROUTE_UI_CREATE_EVENT)?
+}
+
+/// Handles one dispatched request for the calendar app.
+pub fn handle_request(mut req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } {
+    if http.unmatched_response(req) is .Some(answer) {
+        return answer
+    }
+    match req.route_id {
+        ROUTE_HOME => handle_home(req),
+        ROUTE_UI_MONTH => handle_home(req),
+        ROUTE_CALENDARS => handle_list_calendars(),
+        ROUTE_CALENDARS_CREATE => handle_create_calendar(req),
+        ROUTE_CALENDAR_GET => handle_get_calendar(req),
+        ROUTE_CALENDAR_UPDATE => handle_update_calendar(req),
+        ROUTE_CALENDAR_DELETE => handle_delete_calendar(req),
+        ROUTE_EVENTS => handle_list_events(req),
+        ROUTE_EVENTS_CREATE => handle_create_event(req),
+        ROUTE_EVENT_GET => handle_get_event(req),
+        ROUTE_EVENT_UPDATE => handle_update_event(req),
+        ROUTE_EVENT_DELETE => handle_delete_event(req),
+        ROUTE_EXCEPTIONS => handle_list_exceptions(req),
+        ROUTE_EXCEPTION_SAVE => handle_save_exception(req),
+        ROUTE_EXCEPTION_DELETE => handle_delete_exception(req),
+        ROUTE_EXPAND => handle_expand(req),
+        ROUTE_CALENDAR_EXPAND => handle_calendar_expand(req),
+        ROUTE_HEALTH => http.Response.json(200u16, CalendarHealth { ok: true }),
+        ROUTE_UI_CREATE_CALENDAR => handle_ui_create_calendar(req),
+        ROUTE_UI_CREATE_EVENT => handle_ui_create_event(req),
+        _ => http.Response.status(404u16),
+    }
+}
+
+@derive(std.Json)
+pub struct CalendarHealth {
+    pub ok: bool,
+}
+
+/// Default `http.App` layer wiring the calendar routes to the SQL-backed service.
+pub layer Http.App: http.App needs { sql.Db, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        register_routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        handle_request(mut req)
+    }
+}

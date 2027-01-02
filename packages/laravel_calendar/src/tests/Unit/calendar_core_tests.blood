@@ -1,0 +1,633 @@
+namespace calendar_core
+
+priv fn dt(y: i32, mo: u8, d: u8, h: u8, mi: u8) -> std.time.DateTime fails { std.Malformed } {
+    let date: std.time.Date = std.time.date(y, std.time.Month(mo), std.time.Day(d))?
+    std.time.DateTime {
+        date: date,
+        time: std.time.TimeOfDay {
+            hour: std.time.Hour(h),
+            minute: std.time.Minute(mi),
+            second: std.time.Second(0u8),
+            nano: 0u32,
+        },
+    }
+}
+
+priv fn date(y: i32, mo: u8, d: u8) -> std.time.Date fails { std.Malformed } {
+    std.time.date(y, std.time.Month(mo), std.time.Day(d))?
+}
+
+priv fn ts(text: str) -> std.time.Timestamp fails { std.Malformed } {
+    std.time.parse_rfc3339(text)?
+}
+
+priv fn dates_of(occs: Vec<Occurrence>) -> str {
+    let out: str = ""
+    for occ in occs {
+        if out.len() > 0u64 { out.push(",") }
+        out.push(std.time.format_date(occ.source_date))
+    }
+    out
+}
+
+priv fn parse_tz_fails(text: str) -> bool {
+    try {
+        let _ = Timezone.parse(text)?
+        false
+    } catch {
+        std.Malformed { .. } => true,
+    }
+}
+
+priv fn parse_dt_fails(text: str) -> bool {
+    try {
+        let _ = parse_local_datetime(text)?
+        false
+    } catch {
+        std.Malformed { .. } => true,
+    }
+}
+
+test "timezone fixed offset, parse and label" {
+    assert Timezone.utc().offset_minutes == 0i32
+    assert Timezone.utc().label() == "UTC"
+    let plus: Timezone = Timezone.parse("+05:30")?
+    assert plus.offset_minutes == 330i32
+    assert plus.label() == "+05:30"
+    assert plus.offset_seconds() == 19800i64
+    let minus: Timezone = Timezone.parse("-08:00")?
+    assert minus.offset_minutes == -480i32
+    assert minus.label() == "-08:00"
+    assert Timezone.parse("Z")?.offset_minutes == 0i32
+    assert Timezone.parse("utc")?.offset_minutes == 0i32
+    assert parse_tz_fails("+24:00")
+    assert parse_tz_fails("+05:60")
+    assert parse_tz_fails("+0530")
+    assert parse_tz_fails("EST")
+    assert try { Timezone.fixed(900i32)?; false } catch { std.Malformed { .. } => true }
+    assert try { Timezone.fixed(-721i32)?; false } catch { std.Malformed { .. } => true }
+    assert Timezone.fixed(840i32)?.label() == "+14:00"
+}
+
+test "local datetime parse and format" {
+    let plain: std.time.DateTime = parse_local_datetime("2027-01-04")?
+    assert format_local_datetime(plain) == "2027-01-04T00:00:00"
+    let minute: std.time.DateTime = parse_local_datetime("2027-01-04T09:30")?
+    assert format_local_datetime(minute) == "2027-01-04T09:30:00"
+    let spaced: std.time.DateTime = parse_local_datetime("2027-01-04 09:30:45")?
+    assert format_local_datetime(spaced) == "2027-01-04T09:30:45"
+    assert parse_dt_fails("2027-02-30")
+    assert parse_dt_fails("2027-01-04T25:00")
+    assert parse_dt_fails("2027-01-04T09:60")
+    assert parse_dt_fails("2027-01-04T09")
+    assert parse_dt_fails("not-a-date")
+}
+
+test "timestamp conversion respects fixed offset" {
+    let local: std.time.DateTime = dt(2027, 1, 4, 9, 0)?
+    let tz: Timezone = Timezone.parse("-05:00")?
+    let instant: std.time.Timestamp = to_timestamp(local, tz)?
+    assert std.time.format_rfc3339(instant) == "2027-01-04T14:00:00Z"
+    let back: std.time.DateTime = from_timestamp(instant, tz)
+    assert format_local_datetime(back) == "2027-01-04T09:00:00"
+    let plus: Timezone = Timezone.parse("+05:30")?
+    let instant2: std.time.Timestamp = to_timestamp(local, plus)?
+    assert std.time.format_rfc3339(instant2) == "2027-01-04T03:30:00Z"
+    let moved: std.time.DateTime = add_minutes(local, 90i64)?
+    assert format_local_datetime(moved) == "2027-01-04T10:30:00"
+    let next_day: std.time.DateTime = add_minutes(local, 1500i64)?
+    assert format_local_datetime(next_day) == "2027-01-05T10:00:00"
+}
+
+test "weekdays mask and parsing" {
+    let days: Weekdays = Weekdays.parse_csv("MO,We,FR")?
+    assert days.len() == 3u64
+    assert days.contains(.Mon)
+    assert days.contains(.Wed)
+    assert days.contains(.Fri)
+    assert !days.contains(.Tue)
+    assert Weekdays.monday_to_friday().len() == 5u64
+    assert Weekdays.weekend().contains(.Sat)
+    assert Weekdays.weekend().contains(.Sun)
+    assert Weekdays.all().len() == 7u64
+    assert Weekdays.from_mask(255u8).len() == 7u64
+    assert std.time.weekday(date(2027, 1, 4)?) == .Mon
+    assert weekday_from_index(6u8)? == .Sun
+    assert try { let _ = weekday_from_index(7u8)?; false } catch { std.Malformed { .. } => true }
+    assert Weekdays.parse_csv("")?.is_empty()
+    assert try { let _ = Weekdays.parse_csv("XX")?; false } catch { std.Malformed { .. } => true }
+}
+
+test "working calendar skips weekends and holidays" {
+    let day: std.time.Date = date(2027, 1, 1)?
+    let cal: WorkingCalendar = WorkingCalendar.new().with_holiday(day)
+    assert !cal.is_working_day(day)
+    assert cal.is_working_day(date(2027, 1, 4)?)
+    assert !cal.is_working_day(date(2027, 1, 2)?)
+    assert cal.next_working_day(day) == .Some(date(2027, 1, 4)?)
+    let back: std.time.Date = cal.previous_working_day(date(2027, 1, 5)?) ?? day
+    assert std.time.format_date(back) == "2027-01-05"
+    let same_day: std.time.Date = cal.previous_working_day(date(2027, 1, 4)?) ?? day
+    assert std.time.format_date(same_day) == "2027-01-04"
+    let prev_holiday: std.time.Date = cal.previous_working_day(date(2027, 1, 2)?) ?? day
+    assert std.time.format_date(prev_holiday) == "2026-12-31"
+    assert cal.add_working_days(date(2027, 1, 4)?, 3i64) == .Some(date(2027, 1, 7)?)
+    assert cal.add_working_days(date(2027, 1, 4)?, 5i64) == .Some(date(2027, 1, 11)?)
+    assert cal.add_working_days(date(2027, 1, 4)?, -1i64) == .Some(date(2026, 12, 31)?)
+    assert cal.add_working_days(date(2027, 1, 4)?, 0i64) == .Some(date(2027, 1, 4)?)
+    assert cal.working_days_between(day, date(2027, 1, 8)?) == 4u64
+    assert cal.working_days_between(date(2027, 1, 4)?, date(2027, 1, 4)?) == 0u64
+    let custom: WorkingCalendar = WorkingCalendar.new().with_weekend(Weekdays.none().with(.Fri).with(.Sat))
+    assert !custom.is_working_day(date(2027, 1, 1)?)
+    assert custom.is_working_day(date(2027, 1, 3)?)
+    let closed: WorkingCalendar = WorkingCalendar.new().with_weekend(Weekdays.all())
+    assert closed.next_working_day(day) == .None
+    assert closed.add_working_days(day, 1i64) == .None
+}
+
+test "daily recurrence interval, until and count" {
+    let event: Event = Event {
+        title: "Standup",
+        start: dt(2027, 1, 4, 9, 0)?,
+        duration_minutes: 30i64,
+        recurrence: .Some(Recurrence.daily().every(2u32).count(4u32)),
+    }
+    let occs: Vec<Occurrence> = expand_event(
+        event,
+        [],
+        ts("2027-01-01T00:00:00Z")?,
+        ts("2027-02-01T00:00:00Z")?,
+    )
+    assert dates_of(occs) == "2027-01-04,2027-01-06,2027-01-08,2027-01-10"
+    assert occs.len() == 4u64
+    assert occs[0].start_utc == ts("2027-01-04T09:00:00Z")?
+    assert occs[0].end_utc == ts("2027-01-04T09:30:00Z")?
+    assert occs[0].all_day == false
+
+    let until_event: Event = Event {
+        title: "Daily",
+        start: dt(2027, 1, 4, 9, 0)?,
+        duration_minutes: 30i64,
+        recurrence: .Some(Recurrence.daily().until(date(2027, 1, 7)?)),
+    }
+    let until_occs: Vec<Occurrence> = expand_event(
+        until_event,
+        [],
+        ts("2027-01-01T00:00:00Z")?,
+        ts("2027-02-01T00:00:00Z")?,
+    )
+    assert dates_of(until_occs) == "2027-01-04,2027-01-05,2027-01-06,2027-01-07"
+}
+
+test "daily recurrence with weekday filter" {
+    let event: Event = Event {
+        title: "Workday",
+        start: dt(2027, 1, 8, 9, 0)?,
+        duration_minutes: 60i64,
+        recurrence: .Some(Recurrence {
+            frequency: Frequency.Daily,
+            interval: 1u32,
+            weekdays: Weekdays.monday_to_friday(),
+            monthly: .None,
+            end: RecurrenceEnd.Count { count: 5u32 },
+        }),
+    }
+    let occs: Vec<Occurrence> = expand_event(
+        event,
+        [],
+        ts("2027-01-01T00:00:00Z")?,
+        ts("2027-02-01T00:00:00Z")?,
+    )
+    assert dates_of(occs) == "2027-01-08,2027-01-11,2027-01-12,2027-01-13,2027-01-14"
+}
+
+test "weekly recurrence weekdays, interval and default start weekday" {
+    let mwf: Event = Event {
+        title: "MWF",
+        start: dt(2027, 1, 4, 8, 0)?,
+        duration_minutes: 45i64,
+        recurrence: .Some(Recurrence.weekly(Weekdays.parse_csv("MO,WE,FR")?)),
+    }
+    let occs: Vec<Occurrence> = expand_event(
+        mwf,
+        [],
+        ts("2027-01-04T00:00:00Z")?,
+        ts("2027-01-18T00:00:00Z")?,
+    )
+    assert dates_of(occs) == "2027-01-04,2027-01-06,2027-01-08,2027-01-11,2027-01-13,2027-01-15"
+
+    let biweekly: Event = Event {
+        title: "Biweekly",
+        start: dt(2027, 1, 4, 8, 0)?,
+        duration_minutes: 45i64,
+        recurrence: .Some(Recurrence.weekly(Weekdays.parse_csv("MO,WE,FR")?).every(2u32)),
+    }
+    let every_two: Vec<Occurrence> = expand_event(
+        biweekly,
+        [],
+        ts("2027-01-04T00:00:00Z")?,
+        ts("2027-01-25T00:00:00Z")?,
+    )
+    assert dates_of(every_two) == "2027-01-04,2027-01-06,2027-01-08,2027-01-18,2027-01-20,2027-01-22"
+
+    let wed: Event = Event {
+        title: "Wednesday",
+        start: dt(2027, 1, 6, 8, 0)?,
+        duration_minutes: 45i64,
+        recurrence: .Some(Recurrence.weekly(Weekdays.none()).count(3u32)),
+    }
+    let wednesdays: Vec<Occurrence> = expand_event(
+        wed,
+        [],
+        ts("2027-01-01T00:00:00Z")?,
+        ts("2027-02-01T00:00:00Z")?,
+    )
+    assert dates_of(wednesdays) == "2027-01-06,2027-01-13,2027-01-20"
+}
+
+test "monthly recurrence default day, negative day and nth weekday" {
+    let end_of_month: Event = Event {
+        title: "Bill",
+        start: dt(2027, 1, 31, 10, 0)?,
+        duration_minutes: 30i64,
+        recurrence: .Some(Recurrence.monthly()),
+    }
+    let bills: Vec<Occurrence> = expand_event(
+        end_of_month,
+        [],
+        ts("2027-01-01T00:00:00Z")?,
+        ts("2027-06-01T00:00:00Z")?,
+    )
+    assert dates_of(bills) == "2027-01-31,2027-03-31,2027-05-31"
+
+    let last_day: Event = Event {
+        title: "Last",
+        start: dt(2027, 1, 31, 10, 0)?,
+        duration_minutes: 30i64,
+        recurrence: .Some(Recurrence.monthly().with_monthly(MonthlyRule.DayOfMonth { day: -1i32 })),
+    }
+    let lasts: Vec<Occurrence> = expand_event(
+        last_day,
+        [],
+        ts("2027-01-01T00:00:00Z")?,
+        ts("2027-05-01T00:00:00Z")?,
+    )
+    assert dates_of(lasts) == "2027-01-31,2027-02-28,2027-03-31,2027-04-30"
+
+    let last_friday: Event = Event {
+        title: "Retro",
+        start: dt(2027, 1, 1, 15, 0)?,
+        duration_minutes: 60i64,
+        recurrence: .Some(Recurrence.monthly().with_monthly(MonthlyRule.NthWeekday { nth: -1i32, weekday: .Fri })),
+    }
+    let fridays: Vec<Occurrence> = expand_event(
+        last_friday,
+        [],
+        ts("2027-01-01T00:00:00Z")?,
+        ts("2027-04-01T00:00:00Z")?,
+    )
+    assert dates_of(fridays) == "2027-01-29,2027-02-26,2027-03-26"
+
+    let second_monday: Event = Event {
+        title: "Board",
+        start: dt(2027, 1, 1, 15, 0)?,
+        duration_minutes: 60i64,
+        recurrence: .Some(Recurrence.monthly().with_monthly(MonthlyRule.NthWeekday { nth: 2i32, weekday: .Mon }).every(2u32)),
+    }
+    let mondays: Vec<Occurrence> = expand_event(
+        second_monday,
+        [],
+        ts("2027-01-01T00:00:00Z")?,
+        ts("2027-07-01T00:00:00Z")?,
+    )
+    assert dates_of(mondays) == "2027-01-11,2027-03-08,2027-05-10"
+}
+
+test "yearly recurrence skips missing leap days and supports anchors" {
+    let leap: Event = Event {
+        title: "Leap",
+        start: dt(2024, 2, 29, 12, 0)?,
+        duration_minutes: 60i64,
+        recurrence: .Some(Recurrence.yearly()),
+    }
+    let leaps: Vec<Occurrence> = expand_event(
+        leap,
+        [],
+        ts("2024-01-01T00:00:00Z")?,
+        ts("2033-01-01T00:00:00Z")?,
+    )
+    assert dates_of(leaps) == "2024-02-29,2028-02-29,2032-02-29"
+
+    let annual: Event = Event {
+        title: "Review",
+        start: dt(2026, 3, 10, 9, 0)?,
+        duration_minutes: 60i64,
+        recurrence: .Some(Recurrence.yearly().every(2u32).count(3u32)),
+    }
+    let reviews: Vec<Occurrence> = expand_event(
+        annual,
+        [],
+        ts("2026-01-01T00:00:00Z")?,
+        ts("2035-01-01T00:00:00Z")?,
+    )
+    assert dates_of(reviews) == "2026-03-10,2028-03-10,2030-03-10"
+
+    let anchored: Event = Event {
+        title: "Second Monday Feb",
+        start: dt(2027, 2, 1, 9, 0)?,
+        duration_minutes: 60i64,
+        recurrence: .Some(Recurrence.yearly().with_monthly(MonthlyRule.NthWeekday { nth: 2i32, weekday: .Mon })),
+    }
+    let anchors: Vec<Occurrence> = expand_event(
+        anchored,
+        [],
+        ts("2027-01-01T00:00:00Z")?,
+        ts("2028-03-01T00:00:00Z")?,
+    )
+    assert dates_of(anchors) == "2027-02-08,2028-02-14"
+}
+
+test "recurrence_matches agrees with generated series" {
+    let rule: Recurrence = Recurrence.weekly(Weekdays.parse_csv("TU,TH")?).every(2u32)
+    let start: std.time.Date = date(2027, 1, 5)?
+    let event: Event = Event {
+        title: "Match",
+        start: dt(2027, 1, 5, 9, 0)?,
+        duration_minutes: 30i64,
+        recurrence: .Some(rule),
+    }
+    let generated: Vec<std.time.Date> = collect_occurrence_dates(event, date(2027, 2, 15)?)
+    assert generated.len() == 6u64
+    // 2027-01-05 Tue, 01-07 Thu, then two weeks later 01-19, 01-21, 02-02, 02-04.
+    assert std.time.format_date(generated[0]) == "2027-01-05"
+    assert std.time.format_date(generated[5]) == "2027-02-04"
+    for i in 0u64..4u64 {
+        let day: std.time.Date = std.time.add_days(start, i.to_i64())
+        let expected: bool = i == 0u64 || i == 2u64
+        assert recurrence_matches(rule, start, day) == expected
+    }
+    assert recurrence_matches(rule, start, date(2026, 12, 29)?) == false
+    assert recurrence_matches(rule, start, date(2027, 1, 12)?) == false
+    assert recurrence_matches(rule, start, date(2027, 1, 19)?)
+}
+
+test "exceptions cancel, override fields, and still consume count" {
+    let event: Event = Event {
+        id: 7i64,
+        calendar_id: 3i64,
+        title: "Sync",
+        location: "Room A",
+        start: dt(2027, 1, 4, 9, 0)?,
+        duration_minutes: 60i64,
+        recurrence: .Some(Recurrence.daily().count(4u32)),
+    }
+    let cancelled: EventException = EventException {
+        event_id: 7i64,
+        occurrence_date: date(2027, 1, 5)?,
+        cancelled: true,
+    }
+    let overridden: EventException = EventException {
+        event_id: 7i64,
+        occurrence_date: date(2027, 1, 6)?,
+        cancelled: false,
+        title: .Some("Sync (moved)"),
+        start: .Some(dt(2027, 1, 6, 14, 30)?),
+        duration_minutes: .Some(45i64),
+        location: .Some("Room B"),
+    }
+    let occs: Vec<Occurrence> = expand_event(
+        event,
+        [cancelled, overridden],
+        ts("2027-01-01T00:00:00Z")?,
+        ts("2027-02-01T00:00:00Z")?,
+    )
+    // Count is 4: Jan 4,5,6,7. Jan 5 cancelled, Jan 6 overridden, series not extended.
+    assert dates_of(occs) == "2027-01-04,2027-01-06,2027-01-07"
+    assert occs[0].title == "Sync"
+    assert occs[0].location == "Room A"
+    assert occs[0].is_override == false
+    assert occs[1].title == "Sync (moved)"
+    assert occs[1].location == "Room B"
+    assert occs[1].is_override == true
+    assert format_local_datetime(occs[1].start) == "2027-01-06T14:30:00"
+    assert format_local_datetime(occs[1].end) == "2027-01-06T15:15:00"
+    assert occs[1].source_date == date(2027, 1, 6)?
+    assert occs[2].title == "Sync"
+}
+
+test "override moved into and out of window" {
+    let event: Event = Event {
+        id: 8i64,
+        title: "Daily",
+        start: dt(2027, 1, 4, 9, 0)?,
+        duration_minutes: 60i64,
+        recurrence: .Some(Recurrence.daily().count(10u32)),
+    }
+    let moved_in: EventException = EventException {
+        event_id: 8i64,
+        occurrence_date: date(2027, 1, 4)?,
+        title: .Some("Imported"),
+        start: .Some(dt(2027, 1, 10, 15, 0)?),
+    }
+    let occs: Vec<Occurrence> = expand_event(
+        event,
+        [moved_in],
+        ts("2027-01-10T00:00:00Z")?,
+        ts("2027-01-11T00:00:00Z")?,
+    )
+    assert occs.len() == 2u64
+    assert format_local_datetime(occs[0].start) == "2027-01-10T09:00:00"
+    assert occs[0].title == "Daily"
+    assert format_local_datetime(occs[1].start) == "2027-01-10T15:00:00"
+    assert occs[1].title == "Imported"
+    assert occs[1].source_date == date(2027, 1, 4)?
+
+    let moved_out: EventException = EventException {
+        event_id: 8i64,
+        occurrence_date: date(2027, 1, 5)?,
+        start: .Some(dt(2027, 1, 20, 9, 0)?),
+    }
+    let target_window: Vec<Occurrence> = expand_event(
+        event,
+        [moved_out],
+        ts("2027-01-05T00:00:00Z")?,
+        ts("2027-01-06T00:00:00Z")?,
+    )
+    assert target_window.len() == 0u64
+}
+
+test "window overlap is half-open and honors timezone and all-day" {
+    let tz: Timezone = Timezone.parse("-05:00")?
+    let event: Event = Event {
+        title: "Call",
+        timezone: tz,
+        start: dt(2027, 1, 4, 9, 0)?,
+        duration_minutes: 90i64,
+    }
+    let inside: Vec<Occurrence> = expand_event(
+        event,
+        [],
+        ts("2027-01-04T14:00:00Z")?,
+        ts("2027-01-04T15:30:00Z")?,
+    )
+    assert inside.len() == 1u64
+    assert std.time.format_rfc3339(inside[0].start_utc) == "2027-01-04T14:00:00Z"
+    assert std.time.format_rfc3339(inside[0].end_utc) == "2027-01-04T15:30:00Z"
+    assert format_local_datetime(inside[0].start) == "2027-01-04T09:00:00"
+    assert format_local_datetime(inside[0].end) == "2027-01-04T10:30:00"
+
+    let touching: Vec<Occurrence> = expand_event(
+        event,
+        [],
+        ts("2027-01-04T15:30:00Z")?,
+        ts("2027-01-04T16:00:00Z")?,
+    )
+    assert touching.len() == 0u64
+    let clipped: Vec<Occurrence> = expand_event(
+        event,
+        [],
+        ts("2027-01-04T15:00:00Z")?,
+        ts("2027-01-04T16:00:00Z")?,
+    )
+    assert clipped.len() == 1u64
+    let before: Vec<Occurrence> = expand_event(
+        event,
+        [],
+        ts("2027-01-04T13:59:59Z")?,
+        ts("2027-01-04T14:00:00Z")?,
+    )
+    assert before.len() == 0u64
+
+    let all_day: Event = Event {
+        title: "Offsite",
+        start: dt(2027, 1, 4, 0, 0)?,
+        duration_minutes: 2880i64,
+        all_day: true,
+    }
+    let day_window: Vec<Occurrence> = expand_event(
+        all_day,
+        [],
+        ts("2027-01-05T12:00:00Z")?,
+        ts("2027-01-06T00:00:00Z")?,
+    )
+    assert day_window.len() == 1u64
+    assert day_window[0].all_day
+    assert format_local_datetime(day_window[0].start) == "2027-01-04T00:00:00"
+    assert format_local_datetime(day_window[0].end) == "2027-01-06T00:00:00"
+    assert all_day.all_day_days() == 2u64
+    assert all_day.is_valid()
+}
+
+test "event validation catches invalid durations and rules" {
+    let ok: Event = Event { title: "Ok", start: dt(2027, 1, 4, 9, 0)?, duration_minutes: 60i64 }
+    assert ok.is_valid()
+    let zero: Event = Event { title: "Zero", start: dt(2027, 1, 4, 9, 0)?, duration_minutes: 0i64 }
+    assert !zero.is_valid()
+    let bad_all_day: Event = Event { title: "Bad", start: dt(2027, 1, 4, 0, 0)?, duration_minutes: 90i64, all_day: true }
+    assert !bad_all_day.is_valid()
+    let bad_rule: Event = Event {
+        title: "Bad rule",
+        start: dt(2027, 1, 4, 9, 0)?,
+        duration_minutes: 60i64,
+        recurrence: .Some(Recurrence { frequency: Frequency.Monthly, interval: 0u32, weekdays: Weekdays.none(), monthly: .Some(MonthlyRule.DayOfMonth { day: 0i32 }), end: RecurrenceEnd.Never }),
+    }
+    assert !bad_rule.is_valid()
+    let bad_year: Event = Event { title: "Out of range", start: dt(1600, 1, 1, 9, 0)?, duration_minutes: 60i64 }
+    assert !bad_year.is_valid()
+}
+
+test "expand_events merges events sorted and filters by calendar" {
+    let a: Event = Event {
+        id: 1i64,
+        calendar_id: 10i64,
+        title: "B",
+        start: dt(2027, 1, 4, 10, 0)?,
+        duration_minutes: 60i64,
+        recurrence: .Some(Recurrence.daily().count(2u32)),
+    }
+    let b: Event = Event {
+        id: 2i64,
+        calendar_id: 20i64,
+        title: "A",
+        start: dt(2027, 1, 4, 9, 0)?,
+        duration_minutes: 60i64,
+    }
+    let exc: EventException = EventException {
+        event_id: 1i64,
+        occurrence_date: date(2027, 1, 5)?,
+        cancelled: true,
+    }
+    let from: std.time.Timestamp = ts("2027-01-04T00:00:00Z")?
+    let to: std.time.Timestamp = ts("2027-01-06T00:00:00Z")?
+    let all: Vec<Occurrence> = expand_events([a.clone(), b.clone()], [exc], from, to)
+    assert all.len() == 2u64
+    assert all[0].event_id == 2i64
+    assert all[0].title == "A"
+    assert format_local_datetime(all[1].start) == "2027-01-04T10:00:00"
+
+    let cal10: Vec<Occurrence> = expand_calendar(10i64, [a.clone(), b.clone()], [], from, to)
+    assert cal10.len() == 2u64
+    assert cal10[0].event_id == 1i64
+    assert cal10[1].source_date == date(2027, 1, 5)?
+    let cal20: Vec<Occurrence> = expand_calendar(20i64, [a.clone(), b.clone()], [], from, to)
+    assert cal20.len() == 1u64
+    assert cal20[0].event_id == 2i64
+    let cal99: Vec<Occurrence> = expand_calendar(99i64, [a.clone(), b.clone()], [], from, to)
+    assert cal99.len() == 0u64
+}
+
+test "recurrence text format roundtrips and rejects malformed rules" {
+    let weekly: Recurrence = Recurrence.weekly(Weekdays.parse_csv("MO,WE,FR")?).every(2u32).until(date(2027, 6, 30)?)
+    let text: str = weekly.format()
+    assert text == "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR;UNTIL=2027-06-30"
+    assert Recurrence.parse(text)? == weekly
+
+    let daily: Recurrence = Recurrence.daily()
+    assert daily.format() == "FREQ=DAILY"
+    assert Recurrence.parse("freq=daily")? == daily
+
+    let monthly: Recurrence = Recurrence.monthly().with_monthly(MonthlyRule.DayOfMonth { day: -1i32 }).count(12u32)
+    assert monthly.format() == "FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=12"
+    assert Recurrence.parse(monthly.format())? == monthly
+
+    let nth: Recurrence = Recurrence.monthly().with_monthly(MonthlyRule.NthWeekday { nth: -1i32, weekday: .Fri })
+    assert nth.format() == "FREQ=MONTHLY;BYDAY=-1FR"
+    assert Recurrence.parse(nth.format())? == nth
+
+    let yearly: Recurrence = Recurrence.yearly().with_monthly(MonthlyRule.NthWeekday { nth: 2i32, weekday: .Mon })
+    assert Recurrence.parse(yearly.format())? == yearly
+
+    assert Weekdays.parse_csv("MO,WE,FR")?.csv() == "MO,WE,FR"
+    assert Weekdays.none().csv() == ""
+    assert weekday_code(.Sun) == "SU"
+}
+
+priv fn parse_rule_fails(text: str) -> bool {
+    try {
+        let _ = Recurrence.parse(text)?
+        false
+    } catch {
+        std.Malformed { .. } => true,
+    }
+}
+
+test "recurrence text parser rejects invalid combinations" {
+    assert parse_rule_fails("")
+    assert parse_rule_fails("INTERVAL=2")
+    assert parse_rule_fails("FREQ=HOURLY")
+    assert parse_rule_fails("FREQ=DAILY;INTERVAL=0")
+    assert parse_rule_fails("FREQ=DAILY;COUNT=0")
+    assert parse_rule_fails("FREQ=DAILY;UNTIL=2027-01-01;COUNT=2")
+    assert parse_rule_fails("FREQ=DAILY;BYMONTHDAY=1")
+    assert parse_rule_fails("FREQ=DAILY;BYDAY=2MO")
+    assert parse_rule_fails("FREQ=WEEKLY;BYDAY=XX")
+    assert parse_rule_fails("FREQ=WEEKLY;BYDAY=MO,2TU")
+    assert parse_rule_fails("FREQ=MONTHLY;BYDAY=MO")
+    assert parse_rule_fails("FREQ=MONTHLY;BYDAY=2MO,3TU")
+    assert parse_rule_fails("FREQ=MONTHLY;BYMONTHDAY=0")
+    assert parse_rule_fails("FREQ=MONTHLY;BYMONTHDAY=32")
+    assert parse_rule_fails("FREQ=MONTHLY;BYMONTHDAY=1;BYDAY=MO")
+    assert parse_rule_fails("FREQ=DAILY;COUNT=2;COUNT=3")
+    assert parse_rule_fails("FREQ=DAILY;UNKNOWN=1")
+    assert parse_rule_fails("FREQ=DAILY;UNTIL=not-a-date")
+}

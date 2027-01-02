@@ -175,6 +175,7 @@ pub fn admin_packages_page(req: laravel.Request, settings: laravel.AppSettings) 
         csrf: ctx.csrf,
         authenticated: ctx.authenticated,
         is_admin: true,
+        show_calendar: app.package_calendar_installed(),
     }
     laravel.Response.html(200, laravel.render_shell(settings, shell)).with_cookie(ctx.cookie)
 }

@@ -6,7 +6,7 @@
 
 A modular web framework for the [Blood programming language](https://blood-lang.org/), modelled on the conventions of Laravel and Laravel Rust. The base package (`laravel_bloodline`) ships the common core: expressive routing, middleware, typed validation, local sessions and authentication, an admin user with a package center at `/admin/packages`, server-rendered views, JSON APIs, `.env` configuration, SQLite/PostgreSQL/MySQL repositories, a fluent query builder, Eloquent-style relationships with eager loading, reversible migrations, schema introspection, repository/cache/queue/mail/events, rate limiting, signed URLs, localization, cron scheduling, storage/uploads, an outbound HTTP client, soft deletes, factories/seeders, scaffolding commands, config validation, AES-GCM encryption, personal API tokens, RFC 9457 problem responses, SSE/gzip/ETag/request-id/maintenance middleware, metrics and health probes, encrypted sessions, advanced queues/cache, CTE/subquery/full-text queries, route model binding, mailables, configurable multi-channel notifications (mail, database, SMS, broadcast, log), configurable minimum log levels (LOG_LEVEL), real SMTP delivery, WebSocket broadcasting, Redis drivers, Tailwind CSS v4 support, and zero-socket testing helpers — all in statically typed Blood, with no dynamic dispatch.
 
-Optional features are first-party packages installed on demand from `/admin/packages` or with `laravel-blood package:install <name>` / `--with <name>`: documentation viewer (`laravel_docs` + `laravel_markdown`), OAuth/OIDC and TOTP/WebAuthn, LLM client, search drivers, GraphQL, PDF/CSV/XLSX/DOCX documents, SVG charts, Inertia/UI frontend kit, OpenAPI, browser E2E tooling, metrics/error tracking/APM, AWS S3/SQS, and DynamoDB/message-broker adapters.
+Optional features are first-party packages installed on demand from `/admin/packages` or with `laravel-blood package:install <name>` / `--with <name>`: documentation viewer (`laravel_docs` + `laravel_markdown`), calendar with month-view GUI `/calendar` and JSON API (`laravel_calendar`), OAuth/OIDC and TOTP/WebAuthn, LLM client, search drivers, GraphQL, PDF/CSV/XLSX/DOCX documents, SVG charts, Inertia/UI frontend kit, OpenAPI, browser E2E tooling, metrics/error tracking/APM, AWS S3/SQS, and DynamoDB/message-broker adapters.
 
 This public repository is both the **installer download page** and the **framework payload source**:
 
@@ -174,7 +174,7 @@ LARAVEL_BLOOD_SOURCE=/path/to/laravel-blood laravel-blood /tmp/my-app
 ```text
 .
 ├── framework/              # laravel_bloodline base package payload (namespace laravel)
-├── packages/               # optional first-party packages (laravel_docs, laravel_markdown, laravel_ai, ...)
+├── packages/               # optional first-party packages (laravel_docs, laravel_markdown, laravel_calendar, laravel_ai, ...)
 ├── skeleton/               # new base application template copied into generated apps
 ├── docs/                   # chapter-by-chapter user guide (payload for the optional laravel_docs package)
 ├── package.lock            # locked external Blood dependencies for this workspace

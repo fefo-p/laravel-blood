@@ -113,6 +113,7 @@ pub struct ShellPage {
     pub csrf: str,
     pub authenticated: bool = false,
     pub is_admin: bool = false,
+    pub show_calendar: bool = false,
 }
 
 pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
@@ -129,6 +130,7 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
     data.set("is_admin", is_admin)
     let allow_registration: str = if settings.allow_registration { "1" } else { "" }
     data.set("allow_registration", allow_registration)
+    data.set("show_calendar", if page.show_calendar { "1" } else { "" })
     data.set("css_url", Asset.versioned(Asset.url("/assets", "app.css"), "0.3.0"))
     let template: str = r#"{{#section title}}{{ page_title }}{{/section}}{{{ content }}}"#
     data.set("page_title", page.title)

@@ -1,0 +1,143 @@
+/// Event, exception and occurrence model. Events store a civil `start` in the event's
+/// fixed-offset timezone; expansion turns them into concrete `Occurrence`s that also carry UTC
+/// instants and the civil range.
+namespace calendar_core
+
+/// A calendar event. `all_day` events use midnight as `start` and a whole-day
+/// `duration_minutes` (for example `1440` for a one-day event).
+@derive(Eq)
+pub struct Event {
+    pub id: i64 = 0i64,
+    pub calendar_id: i64 = 0i64,
+    pub title: str,
+    pub description: str = "",
+    pub location: str = "",
+    pub timezone: Timezone = Timezone { offset_minutes: 0i32 },
+    pub start: std.time.DateTime,
+    pub duration_minutes: i64 = 60i64,
+    pub all_day: bool = false,
+    pub recurrence: Option<Recurrence> = .None,
+}
+
+/// Per-occurrence exception keyed by the original local `occurrence_date` (the date the
+/// recurring series would have placed the occurrence on, before any override).
+@derive(Eq)
+pub struct EventException {
+    pub id: i64 = 0i64,
+    pub event_id: i64 = 0i64,
+    pub occurrence_date: std.time.Date,
+    pub cancelled: bool = false,
+    pub title: Option<str> = .None,
+    pub start: Option<std.time.DateTime> = .None,
+    pub duration_minutes: Option<i64> = .None,
+    pub location: Option<str> = .None,
+}
+
+/// One concrete occurrence produced by expanding an event over a UTC window.
+@derive(Eq)
+pub struct Occurrence {
+    pub event_id: i64,
+    pub calendar_id: i64,
+    pub title: str,
+    pub description: str,
+    pub location: str,
+    pub all_day: bool,
+    /// Timezone in which `start` and `end` are wall-clock civil datetimes.
+    pub timezone: Timezone,
+    /// Civil start/end in the event's configured timezone.
+    pub start: std.time.DateTime,
+    pub end: std.time.DateTime,
+    /// UTC instants for sorting and window comparison.
+    pub start_utc: std.time.Timestamp,
+    pub end_utc: std.time.Timestamp,
+    /// Original local date of this slot in the recurrence series.
+    pub source_date: std.time.Date,
+    /// True when an exception changed this occurrence.
+    pub is_override: bool,
+}
+
+/// Whether the event carries enough data to be stored/expanded.
+pub fn Event.is_valid(event: Event) -> bool {
+    if event.duration_minutes <= 0i64 {
+        return false
+    }
+    if event.all_day && event.duration_minutes % 1440i64 != 0i64 {
+        return false
+    }
+    if event.start.date.year < 1678i32 || event.start.date.year > 2261i32 {
+        return false
+    }
+    match event.recurrence {
+        .None => true,
+        .Some(rule) => rule.is_valid(),
+    }
+}
+
+/// Number of civil days an all-day event covers (rounded up, at least one).
+pub fn Event.all_day_days(event: Event) -> u64 {
+    if event.duration_minutes <= 0i64 {
+        return 0u64
+    }
+    ((event.duration_minutes + 1439i64) / 1440i64).to_u64()
+}
+
+/// Last local date touched by the occurrence starting on `date`.
+pub fn occurrence_last_date(event: Event, date: std.time.Date, duration_minutes: i64) -> std.time.Date {
+    let extra_days: i64 = if duration_minutes <= 1i64 {
+        0i64
+    } else {
+        (duration_minutes - 1i64) / 1440i64
+    }
+    match std.time.add_days_checked(date, extra_days) {
+        .Some(d) => d,
+        .None => date,
+    }
+}
+
+impl std.Show for Event {
+    fn show(event: Event, mut s: str) {
+        s.push("Event { id: ")
+        s.push_i64(event.id)
+        s.push(", calendar_id: ")
+        s.push_i64(event.calendar_id)
+        s.push(", title: \"")
+        s.push(event.title)
+        s.push("\", start: \"")
+        s.push(format_local_datetime(event.start))
+        s.push("\", tz: \"")
+        s.push(event.timezone.label())
+        s.push("\", duration_minutes: ")
+        s.push_i64(event.duration_minutes)
+        s.push(", all_day: ")
+        s.push(if event.all_day { "true" } else { "false" })
+        s.push(" }")
+    }
+}
+
+impl std.Show for EventException {
+    fn show(exc: EventException, mut s: str) {
+        s.push("EventException { event_id: ")
+        s.push_i64(exc.event_id)
+        s.push(", occurrence_date: \"")
+        s.push(std.time.format_date(exc.occurrence_date))
+        s.push("\", cancelled: ")
+        s.push(if exc.cancelled { "true" } else { "false" })
+        s.push(" }")
+    }
+}
+
+impl std.Show for Occurrence {
+    fn show(occ: Occurrence, mut s: str) {
+        s.push("Occurrence { event_id: ")
+        s.push_i64(occ.event_id)
+        s.push(", title: \"")
+        s.push(occ.title)
+        s.push("\", start: \"")
+        s.push(format_local_datetime(occ.start))
+        s.push("\", end: \"")
+        s.push(format_local_datetime(occ.end))
+        s.push("\", start_utc: \"")
+        s.push(std.time.format_rfc3339(occ.start_utc))
+        s.push("\" }")
+    }
+}

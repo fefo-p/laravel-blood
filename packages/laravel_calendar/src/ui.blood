@@ -1,0 +1,307 @@
+/// Server-rendered month calendar view. Pure HTML string building over service data.
+namespace calendar_api
+
+pub struct MonthDay {
+    pub date_text: str,
+    pub day_number: u8,
+    pub in_month: bool,
+    pub is_today: bool,
+    pub occurrences: Vec<OccurrenceDto>,
+}
+
+pub struct MonthView {
+    pub year: i32,
+    pub month: u8,
+    pub month_title: str,
+    pub calendar: CalendarDto,
+    pub calendars: Vec<CalendarDto>,
+    pub weeks: Vec<Vec<MonthDay>>,
+    pub prev_year: i32,
+    pub prev_month: u8,
+    pub next_year: i32,
+    pub next_month: u8,
+    pub today_text: str,
+}
+
+priv struct UiEntry {
+    priv date: std.time.Date,
+    priv dto: OccurrenceDto,
+}
+
+/// Escapes text for use in HTML element content and double-quoted attributes.
+pub fn escape_html(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+/// Builds the month view model for one calendar (or the first calendar when `calendar_id` is
+/// `None`). Missing year/month default to the current month in the calendar's timezone.
+pub fn build_month_view(year_opt: Option<i32>, month_opt: Option<u8>, calendar_id: Option<i64>) -> MonthView needs { sql.Db, std.sys.Clock } fails { ApiError } {
+    let calendars: Vec<CalendarDto> = list_calendars()?
+    if calendars.len() == 0u64 {
+        fail ApiError.NotFound { message: "no calendars exist yet" }
+    }
+    let cal_core: calendar_core.Calendar = match calendar_id {
+        .Some(cid) => require_calendar(cid)?,
+        .None => require_calendar(calendars[0].id)?,
+    }
+    let cal: CalendarDto = calendar_to_dto(cal_core)
+    let wall: std.time.Timestamp = std.sys.Clock.wall()
+    let now_local: std.time.DateTime = calendar_core.from_timestamp(wall, cal_core.timezone)
+    let today: std.time.Date = now_local.date
+    let year: i32 = year_opt ?? today.year
+    let month: u8 = month_opt ?? today.month.to_u64().to_u8()
+    if month < 1u8 || month > 12u8 || year < 1678i32 || year > 2261i32 {
+        fail ApiError.BadRequest { message: "year must be 1678-2261 and month must be 1-12" }
+    }
+    let month_ref: std.time.Month = std.time.Month(month)
+    let first: std.time.Date = match calendar_core.date_opt(year, month, 1u8) {
+        .Some(d) => d,
+        .None => fail ApiError.BadRequest { message: "invalid year or month" },
+    }
+    let next_year: i32 = if month == 12u8 { year + 1i32 } else { year }
+    let next_month: u8 = if month == 12u8 { 1u8 } else { month + 1u8 }
+    let prev_year: i32 = if month == 1u8 { year - 1i32 } else { year }
+    let prev_month: u8 = if month == 1u8 { 12u8 } else { month - 1u8 }
+    let .Some(next_first) = calendar_core.date_opt(next_year, next_month, 1u8) else {
+        fail ApiError.BadRequest { message: "invalid month range" }
+    }
+    let from_ts: std.time.Timestamp = try {
+        calendar_core.to_timestamp(calendar_core.midnight(first), cal_core.timezone)?
+    } catch {
+        std.Overflow { .. } => fail ApiError.BadRequest { message: "month is outside the supported timestamp range" },
+    }
+    let to_ts: std.time.Timestamp = try {
+        calendar_core.to_timestamp(calendar_core.midnight(next_first), cal_core.timezone)?
+    } catch {
+        std.Overflow { .. } => fail ApiError.BadRequest { message: "month is outside the supported timestamp range" },
+    }
+    let occurrences: Vec<calendar_core.Occurrence> = expand_window(.Some(cal_core.id), std.time.format_rfc3339(from_ts), std.time.format_rfc3339(to_ts))?
+
+    let entries: Vec<UiEntry> = Vec.new()
+    for occ in move occurrences {
+        let local_start: std.time.DateTime = calendar_core.from_timestamp(occ.start_utc, cal_core.timezone)
+        let local_end: std.time.DateTime = calendar_core.from_timestamp(occ.end_utc, cal_core.timezone)
+        let start_date: std.time.Date = local_start.date
+        let span_days: i64 = if occ.all_day {
+            let diff: i64 = std.time.days_from_civil(local_end.date) - std.time.days_from_civil(start_date)
+            if diff < 1i64 { 1i64 } else { diff }
+        } else {
+            1i64
+        }
+        let dto: OccurrenceDto = occurrence_to_dto(occ)
+        let d: i64 = 0i64
+        while d < span_days {
+            let .Some(day_date) = std.time.add_days_checked(start_date, d) else { break }
+            entries.push(UiEntry { date: day_date, dto: dto.clone() })
+            d += 1i64
+        }
+    }
+
+    let offset: u8 = calendar_core.weekday_index(std.time.weekday(first))
+    let grid_start: std.time.Date = std.time.add_days_checked(first, -(offset.to_i64())) ?? first
+    let weeks: Vec<Vec<MonthDay>> = Vec.new()
+    let week: u64 = 0u64
+    while week < 6u64 {
+        let row: Vec<MonthDay> = Vec.new()
+        let col: u64 = 0u64
+        while col < 7u64 {
+            let index: i64 = (week * 7u64 + col).to_i64()
+            let .Some(cell_date) = std.time.add_days_checked(grid_start, index) else { break }
+            let cell_occs: Vec<OccurrenceDto> = Vec.new()
+            for entry in entries {
+                if entry.date == cell_date {
+                    cell_occs.push(entry.dto.clone())
+                }
+            }
+            let in_month: bool = cell_date.year == year && cell_date.month.to_u64().to_u8() == month
+            row.push(MonthDay {
+                date_text: std.time.format_date(cell_date),
+                day_number: cell_date.day.to_u64().to_u8(),
+                in_month: in_month,
+                is_today: cell_date == today,
+                occurrences: cell_occs,
+            })
+            col += 1u64
+        }
+        weeks.push(row)
+        week += 1u64
+    }
+
+    MonthView {
+        year: year,
+        month: month,
+        month_title: "${std.time.month_long(month_ref)} ${year}",
+        calendar: cal,
+        calendars: calendars,
+        weeks: weeks,
+        prev_year: prev_year,
+        prev_month: prev_month,
+        next_year: next_year,
+        next_month: next_month,
+        today_text: std.time.format_date(today),
+    }
+}
+
+priv fn month_link(calendar_id: i64, year: i32, month: u8) -> str {
+    "/ui/month?calendar_id=${calendar_id}&year=${year}&month=${month}"
+}
+
+priv fn time_label(occ: OccurrenceDto) -> str {
+    if occ.all_day {
+        return "All day"
+    }
+    let start: str = occ.start
+    if start.len() >= 16u64 {
+        start[11u64..16u64].clone()
+    } else {
+        start.clone()
+    }
+}
+
+/// Renders the complete HTML document for a month view.
+pub fn render_month_html(view: MonthView) -> str {
+    let html: str = ""
+    html.push("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>")
+    html.push(escape_html(view.month_title))
+    html.push(" — ")
+    html.push(escape_html(view.calendar.name))
+    html.push("</title>\n<style>\n")
+    html.push(":root{color-scheme:light dark;--line:#d7dbe0;--muted:#6b7280;--accent:#2563eb;--today:#eff6ff;--chip:#eef2ff;--outside:#f8fafc}\n")
+    html.push("*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;color:light-dark(#111827,#f3f4f6);background:light-dark(#fff,#0b0f17)}\n")
+    html.push(".wrap{max-width:1180px;margin:0 auto;padding:20px 16px 40px}\n")
+    html.push("header.top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:14px}\n")
+    html.push("h1{font-size:22px;margin:0 0 2px}.sub{margin:0;color:var(--muted);font-size:13px}\n")
+    html.push("nav.month-nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}\n")
+    html.push("nav.month-nav a,.cal-link{display:inline-block;padding:5px 10px;border:1px solid var(--line);border-radius:6px;text-decoration:none;color:inherit}\n")
+    html.push("nav.month-nav a:hover,.cal-link:hover{border-color:var(--accent);color:var(--accent)}\n")
+    html.push(".toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px;color:var(--muted);font-size:13px}\n")
+    html.push("table.calendar{width:100%;border-collapse:collapse;table-layout:fixed}\n")
+    html.push("th{font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);padding:8px 6px;border-bottom:1px solid var(--line);text-align:left}\n")
+    html.push("td{vertical-align:top;height:104px;width:14.285%;border:1px solid var(--line);padding:6px;background:transparent}\n")
+    html.push("td.outside{background:var(--outside)}td.today{background:var(--today);box-shadow:inset 0 0 0 2px var(--accent)}\n")
+    html.push(".daynum{font-size:12px;font-weight:600;color:var(--muted);margin-bottom:4px;display:flex;justify-content:space-between}\n")
+    html.push("td.today .daynum{color:var(--accent)}\n")
+    html.push(".event{display:block;margin:2px 0;padding:2px 5px;border-radius:4px;background:var(--chip);font-size:12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}\n")
+    html.push(".event.all-day{background:#dcfce7;color:#166534}.event.override{outline:1px dashed var(--accent)}\n")
+    html.push(".event .when{font-variant-numeric:tabular-nums;color:var(--muted);margin-right:4px}\n")
+    html.push(".event .loc{color:var(--muted);margin-left:4px}\n")
+    html.push(".panel{margin:0 0 10px;border:1px solid var(--line);border-radius:8px;padding:8px 12px;background:light-dark(#fafafa,#111827)}\n")
+    html.push(".panel summary{cursor:pointer;font-weight:600}.panel form{display:flex;flex-wrap:wrap;gap:8px;align-items:end;margin-top:10px}\n")
+    html.push(".panel label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:2px}\n")
+    html.push(".panel input,.panel select{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:light-dark(#fff,#0b0f17);color:inherit}\n")
+    html.push(".panel label.check{flex-direction:row;align-items:center;gap:4px}.panel button{font:inherit;padding:6px 12px;border:1px solid var(--accent);border-radius:6px;background:var(--accent);color:#fff;cursor:pointer}\n")
+    html.push(".panel button:hover{filter:brightness(1.1)}\n")
+    html.push("</style>\n</head>\n<body>\n<div class=\"wrap\">\n<header class=\"top\">\n<div>\n<h1>")
+    html.push(escape_html(view.month_title))
+    html.push("</h1>\n<p class=\"sub\">")
+    html.push(escape_html(view.calendar.name))
+    html.push(" · ")
+    html.push(escape_html(view.calendar.timezone))
+    html.push(" · today ")
+    html.push(escape_html(view.today_text))
+    html.push("</p>\n</div>\n<nav class=\"month-nav\">\n")
+    html.push("<a href=\"")
+    html.push(escape_html(month_link(view.calendar.id, view.prev_year, view.prev_month)))
+    html.push("\">← Prev</a>\n<a href=\"")
+    html.push(escape_html(month_link(view.calendar.id, view.year, view.month)))
+    html.push("\">This month</a>\n<a href=\"")
+    html.push(escape_html(month_link(view.calendar.id, view.next_year, view.next_month)))
+    html.push("\">Next →</a>\n</nav>\n</header>\n")
+    html.push("<div class=\"toolbar\"><span>Calendars:</span>\n")
+    for cal in view.calendars {
+        html.push("<a class=\"cal-link\" href=\"")
+        html.push(escape_html(month_link(cal.id, view.year, view.month)))
+        html.push("\">")
+        html.push(escape_html(cal.name))
+        html.push("</a>\n")
+    }
+    html.push("<span style=\"margin-left:auto\"><a href=\"/api/expand?calendar_id=${view.calendar.id}\">JSON API</a></span></div>\n")
+    html.push("<details class=\"panel\"><summary>New event</summary><form method=\"post\" action=\"/ui/events\">\n")
+    html.push("<input type=\"hidden\" name=\"year\" value=\"${view.year}\"><input type=\"hidden\" name=\"month\" value=\"${view.month}\">\n")
+    html.push("<label>Calendar<select name=\"calendar_id\">")
+    for cal in view.calendars {
+        html.push("<option value=\"${cal.id}\"")
+        if cal.id == view.calendar.id { html.push(" selected") }
+        html.push(">")
+        html.push(escape_html(cal.name))
+        html.push("</option>")
+    }
+    html.push("</select></label>\n")
+    html.push("<label>Title<input type=\"text\" name=\"title\" required placeholder=\"Team sync\"></label>\n")
+    html.push("<label>Start<input type=\"datetime-local\" name=\"start\" required></label>\n")
+    html.push("<label>Minutes<input type=\"number\" name=\"duration_minutes\" min=\"1\" placeholder=\"60\"></label>\n")
+    html.push("<label>Location<input type=\"text\" name=\"location\" placeholder=\"Room A\"></label>\n")
+    html.push("<label class=\"check\"><input type=\"checkbox\" name=\"all_day\" value=\"1\"> All day</label>\n")
+    html.push("<label>Recurrence<input type=\"text\" name=\"recurrence_rule\" placeholder=\"FREQ=WEEKLY;BYDAY=MO,WE;COUNT=10\" size=\"32\"></label>\n")
+    html.push("<button type=\"submit\">Add event</button></form></details>\n")
+    html.push("<details class=\"panel\"><summary>New calendar</summary><form method=\"post\" action=\"/ui/calendars\">\n")
+    html.push("<label>Name<input type=\"text\" name=\"name\" required placeholder=\"Personal\"></label>\n")
+    html.push("<label>Timezone<input type=\"text\" name=\"timezone\" placeholder=\"UTC or +05:30\"></label>\n")
+    html.push("<button type=\"submit\">Create calendar</button></form></details>\n")
+    html.push("<table class=\"calendar\">\n<thead><tr><th>Mon</th><th>Tue</th><th>Wed</th><th>Thu</th><th>Fri</th><th>Sat</th><th>Sun</th></tr></thead>\n<tbody>\n")
+    for row in view.weeks {
+        html.push("<tr>")
+        for cell in row {
+            html.push("<td class=\"")
+            if !cell.in_month { html.push("outside ") }
+            if cell.is_today { html.push("today") }
+            html.push("\"><div class=\"daynum\"><span>")
+            html.push_u64(cell.day_number.to_u64())
+            html.push("</span></div>")
+            for occ in cell.occurrences {
+                html.push("<div class=\"event")
+                if occ.all_day { html.push(" all-day") }
+                if occ.is_override { html.push(" override") }
+                html.push("\" title=\"")
+                html.push(escape_html(occ.title))
+                if occ.location.len() > 0u64 {
+                    html.push(" @ ")
+                    html.push(escape_html(occ.location))
+                }
+                html.push("\"><span class=\"when\">")
+                html.push(escape_html(time_label(occ)))
+                html.push("</span><span class=\"title\">")
+                html.push(escape_html(occ.title))
+                html.push("</span>")
+                if occ.location.len() > 0u64 {
+                    html.push("<span class=\"loc\">@ ")
+                    html.push(escape_html(occ.location))
+                    html.push("</span>")
+                }
+                html.push("</div>")
+            }
+            html.push("</td>")
+        }
+        html.push("</tr>\n")
+    }
+    html.push("</tbody>\n</table>\n</div>\n</body>\n</html>\n")
+    html
+}
+
+/// Empty-state HTML when no calendar exists yet.
+pub fn render_empty_html() -> str {
+    "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Calendar</title></head>\n<body style=\"font:14px/1.5 system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 16px\">\n<h1>Calendar</h1>\n<p>No calendars exist yet. Create one with <code>POST /api/calendars</code> and add events with <code>POST /api/events</code>.</p>\n<pre>curl -X POST /api/calendars -H 'content-type: application/json' -d '{\"name\":\"Team\"}'</pre>\n</body></html>\n"
+}
+
+/// Full month page renderer used by the HTTP layer. Returns empty-state HTML when there are no
+/// calendars, otherwise the rendered month.
+pub fn render_month_page(year_opt: Option<i32>, month_opt: Option<u8>, calendar_id: Option<i64>) -> str needs { sql.Db, std.sys.Clock } fails { ApiError } {
+    let calendars: Vec<CalendarDto> = list_calendars()?
+    if calendars.len() == 0u64 {
+        return render_empty_html()
+    }
+    let view: MonthView = build_month_view(year_opt, month_opt, calendar_id)?
+    render_month_html(view)
+}
+
+/// Minimal HTML error page with a link back to the month view.
+pub fn render_error_html(status: u16, message: str) -> str {
+    let html: str = ""
+    html.push("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Calendar error</title></head>\n<body style=\"font:14px/1.5 system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 16px\">\n")
+    html.push("<h1>")
+    html.push_u64(status.to_u64())
+    html.push("</h1>\n<p>")
+    html.push(escape_html(message))
+    html.push("</p>\n<p><a href=\"/\">Back to calendar</a></p>\n</body></html>\n")
+    html
+}

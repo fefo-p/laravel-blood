@@ -1,0 +1,428 @@
+/// Pure calendar domain for the procurement-calendar workspace: fixed-offset timezones, civil
+/// date/time helpers, weekday sets, working-day calculations, and the calendar/event model.
+/// Recurrence rules and occurrence expansion live in `recurrence.blood` and `expand.blood`.
+namespace calendar_core
+
+/// Fixed UTC offset timezone: `offset_minutes` east of UTC (`-720` = UTC-12:00, `840` = UTC+14:00).
+/// There is no daylight-saving database; a zone with DST uses its standard offset.
+@derive(Eq, Show, Copy)
+pub struct Timezone {
+    pub offset_minutes: i32 = 0i32,
+}
+
+/// UTC (`+00:00`).
+pub fn Timezone.utc() -> Timezone {
+    Timezone { offset_minutes: 0i32 }
+}
+
+/// A fixed offset in minutes east of UTC, within `-720..=840`.
+pub fn Timezone.fixed(offset_minutes: i32) -> Timezone fails { std.Malformed } {
+    if offset_minutes < -720i32 || offset_minutes > 840i32 {
+        fail std.Malformed { at: 0u64 }
+    }
+    Timezone { offset_minutes }
+}
+
+/// Whether the offset is within the supported `-12:00..=+14:00` range.
+pub fn Timezone.is_valid(tz: Timezone) -> bool {
+    tz.offset_minutes >= -720i32 && tz.offset_minutes <= 840i32
+}
+
+/// Offset in seconds east of UTC.
+pub fn Timezone.offset_seconds(tz: Timezone) -> i64 {
+    tz.offset_minutes.to_i64() * 60i64
+}
+
+/// Parses `UTC`, `Z`, or `+HH:MM` / `-HH:MM` into a fixed offset.
+pub fn Timezone.parse(text: str) -> Timezone fails { std.Malformed } {
+    let value: str = text.trim()
+    if value.len() == 0u64 {
+        return Timezone.utc()
+    }
+    if std.text.eq_ignore_ascii_case(value, "UTC") || std.text.eq_ignore_ascii_case(value, "Z") {
+        return Timezone.utc()
+    }
+    let b: [u8] = value
+    if b.len != 6u64 || b[3u64] != ':' {
+        fail std.Malformed { at: 0u64 }
+    }
+    let sign: i32 = if b[0u64] == '+' {
+        1i32
+    } else if b[0u64] == '-' {
+        -1i32
+    } else {
+        fail std.Malformed { at: 0u64 }
+    }
+    let hours: i32 = two_digits(b[1u64], b[2u64])?.to_i32()
+    let minutes: i32 = two_digits(b[4u64], b[5u64])?.to_i32()
+    if hours > 23i32 || minutes > 59i32 {
+        fail std.Malformed { at: 1u64 }
+    }
+    Timezone.fixed(sign * (hours * 60i32 + minutes))?
+}
+
+/// Canonical label: `UTC` for zero, otherwise `+HH:MM` or `-HH:MM`.
+pub fn Timezone.label(tz: Timezone) -> str {
+    if tz.offset_minutes == 0i32 {
+        return "UTC"
+    }
+    let negative: bool = tz.offset_minutes < 0i32
+    let absolute: i32 = if negative { -tz.offset_minutes } else { tz.offset_minutes }
+    let hours: u32 = (absolute / 60i32).to_u32()
+    let minutes: u32 = (absolute % 60i32).to_u32()
+    let sign: str = if negative { "-" } else { "+" }
+    "${sign}${zero_padded(hours)}:${zero_padded(minutes)}"
+}
+
+/// Parses two ASCII digits into a number, failing `Malformed` at `at` when they are not digits.
+priv fn two_digits(high: u8, low: u8) -> u64 fails { std.Malformed } {
+    if high < '0' || high > '9' || low < '0' || low > '9' {
+        fail std.Malformed { at: 0u64 }
+    }
+    (high - '0').to_u64() * 10u64 + (low - '0').to_u64()
+}
+
+priv fn zero_padded(value: u32) -> str {
+    if value < 10u32 { "0${value}" } else { "${value}" }
+}
+
+/// Bit index of a weekday, Monday = 0 through Sunday = 6.
+pub fn weekday_index(w: std.time.Weekday) -> u8 {
+    match w {
+        .Mon => 0u8,
+        .Tue => 1u8,
+        .Wed => 2u8,
+        .Thu => 3u8,
+        .Fri => 4u8,
+        .Sat => 5u8,
+        .Sun => 6u8,
+    }
+}
+
+/// Inverse of [[weekday_index]].
+pub fn weekday_from_index(index: u8) -> std.time.Weekday fails { std.Malformed } {
+    match index {
+        0u8 => .Mon,
+        1u8 => .Tue,
+        2u8 => .Wed,
+        3u8 => .Thu,
+        4u8 => .Fri,
+        5u8 => .Sat,
+        6u8 => .Sun,
+        _ => fail std.Malformed { at: 0u64 },
+    }
+}
+
+/// A set of weekdays stored as a bit mask: bit 0 = Monday ... bit 6 = Sunday.
+@derive(Eq, Show, Copy)
+pub struct Weekdays {
+    pub mask: u8 = 0u8,
+}
+
+/// No days selected.
+pub fn Weekdays.none() -> Weekdays {
+    Weekdays { mask: 0u8 }
+}
+
+/// All seven days.
+pub fn Weekdays.all() -> Weekdays {
+    Weekdays { mask: 127u8 }
+}
+
+/// Monday through Friday.
+pub fn Weekdays.monday_to_friday() -> Weekdays {
+    Weekdays { mask: 31u8 }
+}
+
+/// Saturday and Sunday.
+pub fn Weekdays.weekend() -> Weekdays {
+    Weekdays { mask: 96u8 }
+}
+
+/// Masks `mask` to the seven weekday bits.
+pub fn Weekdays.from_mask(mask: u8) -> Weekdays {
+    Weekdays { mask: mask & 127u8 }
+}
+
+/// Adds `w` to the set.
+pub fn Weekdays.with(days: Weekdays, w: std.time.Weekday) -> Weekdays {
+    let bit: u8 = 1u8 << weekday_index(w)
+    Weekdays { mask: days.mask | bit }
+}
+
+/// Whether `w` is in the set.
+pub fn Weekdays.contains(days: Weekdays, w: std.time.Weekday) -> bool {
+    let bit: u8 = 1u8 << weekday_index(w)
+    (days.mask & bit) != 0u8
+}
+
+/// Number of selected weekdays.
+pub fn Weekdays.len(days: Weekdays) -> u64 {
+    let count: u64 = 0u64
+    for i in 0u64..7u64 {
+        let bit: u8 = 1u8 << i.to_u8()
+        if (days.mask & bit) != 0u8 {
+            count += 1u64
+        }
+    }
+    count
+}
+
+/// Whether no weekday is selected.
+pub fn Weekdays.is_empty(days: Weekdays) -> bool {
+    days.mask == 0u8
+}
+
+/// Parses comma-separated weekday short names (`MO,TU,WE,TH,FR,SA,SU`) case-insensitively.
+pub fn Weekdays.parse_csv(text: str) -> Weekdays fails { std.Malformed } {
+    let trimmed: str = text.trim()
+    if trimmed.len() == 0u64 {
+        return Weekdays.none()
+    }
+    let parts: Vec<str> = trimmed.split(",")
+    let days: Weekdays = Weekdays.none()
+    for part in parts {
+        let name: str = part.trim()
+        let w: std.time.Weekday = parse_weekday_name(name)?
+        days = days.with(w)
+    }
+    days
+}
+
+/// Parses a weekday short name (`MO`..`SU`) or full English name (`monday`..`sunday`).
+pub fn parse_weekday_name(text: str) -> std.time.Weekday fails { std.Malformed } {
+    let name: str = text.trim()
+    if std.text.eq_ignore_ascii_case(name, "MO") || std.text.eq_ignore_ascii_case(name, "MON") || std.text.eq_ignore_ascii_case(name, "MONDAY") {
+        return .Mon
+    }
+    if std.text.eq_ignore_ascii_case(name, "TU") || std.text.eq_ignore_ascii_case(name, "TUE") || std.text.eq_ignore_ascii_case(name, "TUESDAY") {
+        return .Tue
+    }
+    if std.text.eq_ignore_ascii_case(name, "WE") || std.text.eq_ignore_ascii_case(name, "WED") || std.text.eq_ignore_ascii_case(name, "WEDNESDAY") {
+        return .Wed
+    }
+    if std.text.eq_ignore_ascii_case(name, "TH") || std.text.eq_ignore_ascii_case(name, "THU") || std.text.eq_ignore_ascii_case(name, "THURSDAY") {
+        return .Thu
+    }
+    if std.text.eq_ignore_ascii_case(name, "FR") || std.text.eq_ignore_ascii_case(name, "FRI") || std.text.eq_ignore_ascii_case(name, "FRIDAY") {
+        return .Fri
+    }
+    if std.text.eq_ignore_ascii_case(name, "SA") || std.text.eq_ignore_ascii_case(name, "SAT") || std.text.eq_ignore_ascii_case(name, "SATURDAY") {
+        return .Sat
+    }
+    if std.text.eq_ignore_ascii_case(name, "SU") || std.text.eq_ignore_ascii_case(name, "SUN") || std.text.eq_ignore_ascii_case(name, "SUNDAY") {
+        return .Sun
+    }
+    fail std.Malformed { at: 0u64 }
+}
+
+/// Midnight (`00:00:00`) of `day`.
+pub fn midnight(day: std.time.Date) -> std.time.DateTime {
+    std.time.DateTime {
+        date: day,
+        time: std.time.TimeOfDay {
+            hour: std.time.Hour(0u8),
+            minute: std.time.Minute(0u8),
+            second: std.time.Second(0u8),
+            nano: 0u32,
+        },
+    }
+}
+
+/// Combines a civil date with a civil time of day.
+pub fn combine(day: std.time.Date, time: std.time.TimeOfDay) -> std.time.DateTime {
+    std.time.DateTime { date: day, time: time }
+}
+
+/// Parses local civil date/time `YYYY-MM-DD`, `YYYY-MM-DDTHH:MM`, or `YYYY-MM-DDTHH:MM:SS`
+/// (a space is accepted in place of `T`). There is no offset suffix: the value is wall-clock time
+/// in the event's configured timezone.
+pub fn parse_local_datetime(text: str) -> std.time.DateTime fails { std.Malformed } {
+    let n: u64 = text.len()
+    if n < 10u64 {
+        fail std.Malformed { at: 0u64 }
+    }
+    let day: std.time.Date = std.time.parse_date(text[0u64..10u64])?
+    if n == 10u64 {
+        return midnight(day)
+    }
+    let sep: u8 = text.byte(10u64)
+    if sep != 'T' && sep != 't' && sep != ' ' {
+        fail std.Malformed { at: 10u64 }
+    }
+    let start: u64 = 11u64
+    // HH:MM
+    if n < start + 5u64 {
+        fail std.Malformed { at: n }
+    }
+    if text.byte(start + 2u64) != ':' {
+        fail std.Malformed { at: start + 2u64 }
+    }
+    let hour: u64 = two_digits(text.byte(start), text.byte(start + 1u64))?
+    let minute: u64 = two_digits(text.byte(start + 3u64), text.byte(start + 4u64))?
+    let second: u64 = 0u64
+    if n == start + 5u64 {
+        // no seconds
+    } else if n == start + 8u64 {
+        if text.byte(start + 5u64) != ':' {
+            fail std.Malformed { at: start + 5u64 }
+        }
+        second = two_digits(text.byte(start + 6u64), text.byte(start + 7u64))?
+    } else {
+        fail std.Malformed { at: start + 5u64 }
+    }
+    if hour > 23u64 || minute > 59u64 || second > 59u64 {
+        fail std.Malformed { at: start }
+    }
+    let time: std.time.TimeOfDay = std.time.TimeOfDay {
+        hour: std.time.Hour(hour.to_u8()),
+        minute: std.time.Minute(minute.to_u8()),
+        second: std.time.Second(second.to_u8()),
+        nano: 0u32,
+    }
+    std.time.DateTime { date: day, time: time }
+}
+
+/// Formats a civil datetime as `YYYY-MM-DDTHH:MM:SS`.
+pub fn format_local_datetime(dt: std.time.DateTime) -> str {
+    "${std.time.format_date(dt.date)}T${std.time.format_time(dt.time)}"
+}
+
+/// Converts a wall-clock civil datetime in `tz` to a UTC instant.
+pub fn to_timestamp(dt: std.time.DateTime, tz: Timezone) -> std.time.Timestamp fails { std.Overflow } {
+    let days: i64 = std.time.days_from_civil(dt.date)
+    let hour: i64 = dt.time.hour.to_i64()
+    let minute: i64 = dt.time.minute.to_i64()
+    let second: i64 = dt.time.second.to_i64()
+    let seconds_of_day: i64 = hour * 3600i64 + minute * 60i64 + second
+    let offset_seconds: i64 = tz.offset_minutes.to_i64() * 60i64
+    let total_seconds: i64 = days.checked_mul(86400i64)? - offset_seconds + seconds_of_day
+    let ns: i64 = total_seconds.checked_mul(1_000_000_000i64)? + dt.time.nano.to_i64()
+    std.time.Timestamp { ns: ns }
+}
+
+/// Converts a UTC instant to the wall-clock civil datetime in `tz`.
+pub fn from_timestamp(ts: std.time.Timestamp, tz: Timezone) -> std.time.DateTime {
+    std.time.at_offset(ts, tz.offset_seconds())
+}
+
+/// Adds minutes to a wall-clock civil datetime (may cross days/months/years).
+pub fn add_minutes(dt: std.time.DateTime, minutes: i64) -> std.time.DateTime fails { std.Overflow } {
+    let utc: std.time.Timestamp = to_timestamp(dt, Timezone.utc())?
+    let delta_seconds: i64 = minutes.checked_mul(60i64)?
+    let moved: std.time.Timestamp = std.time.add(utc, std.time.seconds(delta_seconds))?
+    std.time.utc(moved)
+}
+
+/// A calendar grouping events under a display name and default fixed-offset timezone.
+@derive(Eq, Show)
+pub struct Calendar {
+    pub name: str,
+    pub id: i64 = 0i64,
+    pub timezone: Timezone = Timezone { offset_minutes: 0i32 },
+}
+
+/// A working calendar: which weekdays are non-working (`weekend`) and an explicit holiday list.
+@derive(Eq, Show)
+pub struct WorkingCalendar {
+    pub weekend: Weekdays = Weekdays { mask: 96u8 },
+    pub holidays: Vec<std.time.Date> = [],
+}
+
+/// Default calendar: Saturday/Sunday weekend, no holidays.
+pub fn WorkingCalendar.new() -> WorkingCalendar {
+    WorkingCalendar {}
+}
+
+/// Replaces the non-working weekday set.
+pub fn WorkingCalendar.with_weekend(move c: WorkingCalendar, weekend: Weekdays) -> WorkingCalendar {
+    c.weekend = weekend
+    c
+}
+
+/// Adds one holiday date (duplicates are ignored).
+pub fn WorkingCalendar.with_holiday(move c: WorkingCalendar, day: std.time.Date) -> WorkingCalendar {
+    if !c.holidays.contains(day) {
+        c.holidays.push(day)
+    }
+    c
+}
+
+/// Whether `day` is neither a weekend day nor a holiday.
+pub fn WorkingCalendar.is_working_day(c: WorkingCalendar, day: std.time.Date) -> bool {
+    !c.weekend.contains(std.time.weekday(day)) && !c.holidays.contains(day)
+}
+
+/// First working day on or after `day`, or `None` when every weekday is a weekend day.
+pub fn WorkingCalendar.next_working_day(c: WorkingCalendar, day: std.time.Date) -> Option<std.time.Date> {
+    if c.weekend.len() == 7u64 {
+        return .None
+    }
+    let current: std.time.Date = day
+    for _ in 0u64..3700u64 {
+        if c.is_working_day(current) {
+            return .Some(current)
+        }
+        let .Some(next) = std.time.add_days_checked(current, 1i64) else { break }
+        current = next
+    }
+    .None
+}
+
+/// Last working day on or before `day`, or `None` when every weekday is a weekend day.
+pub fn WorkingCalendar.previous_working_day(c: WorkingCalendar, day: std.time.Date) -> Option<std.time.Date> {
+    if c.weekend.len() == 7u64 {
+        return .None
+    }
+    let current: std.time.Date = day
+    for _ in 0u64..3700u64 {
+        if c.is_working_day(current) {
+            return .Some(current)
+        }
+        let .Some(prev) = std.time.add_days_checked(current, -1i64) else { break }
+        current = prev
+    }
+    .None
+}
+
+/// Moves `count` working days forward (positive) or backward (negative) from `day`.
+/// `count == 0` returns `day` unchanged. Only working days are counted as steps.
+pub fn WorkingCalendar.add_working_days(c: WorkingCalendar, day: std.time.Date, count: i64) -> Option<std.time.Date> {
+    if count == 0i64 {
+        return .Some(day)
+    }
+    if c.weekend.len() == 7u64 {
+        return .None
+    }
+    let forward: bool = count > 0i64
+    let step: i64 = if forward { 1i64 } else { -1i64 }
+    let target: u64 = if forward { count.to_u64() } else { (-count).to_u64() }
+    let current: std.time.Date = day
+    let done: u64 = 0u64
+    let steps: u64 = 0u64
+    while done < target && steps < 1_000_000u64 {
+        let .Some(next) = std.time.add_days_checked(current, step) else { break }
+        current = next
+        steps += 1u64
+        if c.is_working_day(current) {
+            done += 1u64
+        }
+    }
+    if done == target { .Some(current) } else { .None }
+}
+
+/// Number of working days in the half-open range `[from, to)`.
+pub fn WorkingCalendar.working_days_between(c: WorkingCalendar, from: std.time.Date, to: std.time.Date) -> u64 {
+    let count: u64 = 0u64
+    let current: std.time.Date = from
+    let guard: u64 = 0u64
+    while current < to && guard < 500_000u64 {
+        guard += 1u64
+        if c.is_working_day(current) {
+            count += 1u64
+        }
+        let .Some(next) = std.time.add_days_checked(current, 1i64) else { break }
+        current = next
+    }
+    count
+}

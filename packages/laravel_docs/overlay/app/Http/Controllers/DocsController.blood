@@ -55,6 +55,7 @@ pub fn docs_page(req: laravel.Request, settings: laravel.AppSettings) -> laravel
                 flash: "",
                 csrf: ctx.csrf,
                 authenticated: ctx.authenticated,
+                show_calendar: app.package_calendar_installed(),
             }
             let page: str = laravel.render_shell(settings, shell)
             laravel.Response.html(200, page).with_cookie(ctx.cookie)

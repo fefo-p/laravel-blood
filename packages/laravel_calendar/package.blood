@@ -1,0 +1,30 @@
+Package {
+    name: "laravel_calendar"
+    src: "src"
+    version: "0.46.3"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Env]
+    deps: [
+        Dep {
+            name: "laravel_bloodline"
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+        }
+        Dep {
+            name: "http"
+            source: .Blood
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+        Dep {
+            name: "sql"
+            source: .Blood
+            caps: [.Clock]
+        }
+    ]
+    test_deps: [
+        Dep {
+            name: "sql.sqlite"
+            source: .Blood
+            caps: [.Clock, .Fs, .Random, .Stdio]
+        }
+    ]
+}

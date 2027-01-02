@@ -42,6 +42,7 @@ El framework incluye un catálogo en `laravel.package_catalog()`:
 | --- | --- | --- |
 | `laravel_markdown` | Renderizador Markdown | — |
 | `laravel_docs` | Visor `/docs`, demos y contenido de la guía | `laravel_markdown` |
+| `laravel_calendar` | Eventos recurrentes, vista mensual GUI en `/calendar` y API JSON en `/api/calendar` | — |
 | `laravel_auth_oauth` | OAuth 2.0 + PKCE y helpers OIDC | — |
 | `laravel_auth_two_factor` | TOTP, códigos de recuperación, WebAuthn/passkeys | — |
 | `laravel_ai` | Cliente LLM agnóstico de proveedor (chat/embeddings/SSE) | — |

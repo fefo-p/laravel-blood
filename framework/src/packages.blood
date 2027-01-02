@@ -101,6 +101,14 @@ pub fn package_catalog() -> Vec<PackageDefinition> {
             flag_fn: "package_docs_installed",
         },
         PackageDefinition {
+            id: "laravel_calendar",
+            name: "Calendar",
+            summary: "Recurring calendar events with a server-rendered month view at /calendar and a JSON API under /api/calendar.",
+            register_fn: "app.register_calendar_routes",
+            dispatch_fn: "app.calendar_dispatch",
+            flag_fn: "package_calendar_installed",
+        },
+        PackageDefinition {
             id: "laravel_auth_oauth",
             name: "OAuth / OpenID Connect",
             summary: "Authorization-code + PKCE and OIDC helpers for external identity providers.",
@@ -269,6 +277,9 @@ fn copy_tree_overwrite(source: str, dest: str) -> u64 needs { std.sys.Fs } fails
     for entry in entries {
         let name: str = entry.name.clone()
         if name == ".git" {
+            continue
+        }
+        if entry.kind is .File && (name.ends_with("_tests.blood") || name.ends_with("_spec.blood") || name == "tests.blood") {
             continue
         }
         let from: str = std.path.join(source, name)
@@ -711,7 +722,7 @@ priv fn copy_skeleton_overwrite(source: str, dest: str, prefix: str) -> u64 need
         } else {
             std.path.join(prefix, name.clone())
         }
-        if relative == "app/InstalledPackages.blood" || relative == "package.lock" {
+        if relative == "app/InstalledPackages.blood" || relative == "package.lock" || relative == "package.blood" {
             continue
         }
         let from: str = std.path.join(source, name.clone())
@@ -752,5 +763,6 @@ pub fn update_framework_from_source(root: str, source_root: str) -> FrameworkUpd
         result.files_written += copy_skeleton_overwrite(skeleton, root, "")?
         let _ = sync_package_manifest(root)?
     }
+    regenerate_installed_packages(root)?
     result
 }

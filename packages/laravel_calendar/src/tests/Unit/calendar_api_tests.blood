@@ -1,0 +1,361 @@
+namespace calendar_api
+
+priv fn body_text(move resp: http.Response) -> str {
+    match resp.body {
+        .Text(text) => text,
+        _ => "",
+    }
+}
+
+priv fn send(method: http.Method, target: str, body: str) -> http.Response needs { http.App } {
+    if body.len() == 0u64 {
+        http.call(method, target)
+    } else {
+        http.call(method, target, "content-type: application/json", body)
+    }
+}
+
+priv fn error_code(move resp: http.Response) -> str fails { std.json.Bad } {
+    let envelope: ApiErrorEnvelope = std.json.decode<ApiErrorEnvelope>(body_text(resp))?
+    envelope.code
+}
+
+@derive(std.Json)
+priv struct ApiErrorEnvelope {
+    priv code: str,
+    priv message: str,
+}
+
+test "calendar JSON API supports CRUD and validation" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, calendar_api.Http.App } {
+        let _ = calendar_store.migrate()?
+
+        let health: http.Response = http.call(.Get, "/api/health")
+        assert health.status == 200u16
+        assert body_text(health).contains("\"ok\":true")
+
+        let empty: http.Response = http.call(.Get, "/api/calendars")
+        assert empty.status == 200u16
+        assert body_text(empty) == "[]"
+
+        let created_resp: http.Response = send(.Post, "/api/calendars", "{\"name\":\"Team\",\"timezone\":\"+02:00\"}")
+        assert created_resp.status == 201u16
+        assert created_resp.content_type.contains("application/json")
+        let created: CalendarDto = std.json.decode<CalendarDto>(body_text(created_resp))?
+        assert created.id > 0i64
+        assert created.name == "Team"
+        assert created.timezone == "+02:00"
+        assert created.timezone_offset_minutes == 120i32
+
+        let default_tz: http.Response = send(.Post, "/api/calendars", "{\"name\":\"UTC cal\"}")
+        assert default_tz.status == 201u16
+        let second: CalendarDto = std.json.decode<CalendarDto>(body_text(default_tz))?
+        assert second.timezone == "UTC"
+        assert second.timezone_offset_minutes == 0i32
+
+        let listed_resp: http.Response = http.call(.Get, "/api/calendars")
+        let listed: Vec<CalendarDto> = std.json.decode<Vec<CalendarDto>>(body_text(listed_resp))?
+        assert listed.len() == 2u64
+        assert listed[0].name == "Team"
+
+        let got_resp: http.Response = http.call(.Get, "/api/calendars/${created.id}")
+        assert got_resp.status == 200u16
+        let got: CalendarDto = std.json.decode<CalendarDto>(body_text(got_resp))?
+        assert got == created
+
+        let updated_resp: http.Response = send(.Put, "/api/calendars/${created.id}", "{\"name\":\"Team Renamed\",\"timezone\":\"-05:00\"}")
+        assert updated_resp.status == 200u16
+        let updated: CalendarDto = std.json.decode<CalendarDto>(body_text(updated_resp))?
+        assert updated.name == "Team Renamed"
+        assert updated.timezone_offset_minutes == -300i32
+
+        // Validation errors are JSON error envelopes.
+        let bad_tz: http.Response = send(.Post, "/api/calendars", "{\"name\":\"Bad\",\"timezone\":\"Mars/Olympus\"}")
+        assert bad_tz.status == 400u16
+        assert error_code(bad_tz)? == "bad_request"
+        let blank: http.Response = send(.Post, "/api/calendars", "{\"name\":\"   \"}")
+        assert blank.status == 400u16
+        let missing: http.Response = http.call(.Get, "/api/calendars/9999")
+        assert missing.status == 404u16
+        assert error_code(missing)? == "not_found"
+        let missing_update: http.Response = send(.Put, "/api/calendars/9999", "{\"name\":\"Ghost\"}")
+        assert missing_update.status == 404u16
+        let malformed_json: http.Response = send(.Post, "/api/calendars", "{not json")
+        assert malformed_json.status == 422u16
+        let bad_id: http.Response = http.call(.Get, "/api/calendars/abc")
+        assert bad_id.status == 400u16
+
+        let deleted: http.Response = http.call(.Delete, "/api/calendars/${second.id}")
+        assert deleted.status == 204u16
+        let deleted_again: http.Response = http.call(.Delete, "/api/calendars/${second.id}")
+        assert deleted_again.status == 404u16
+        assert std.json.decode<Vec<CalendarDto>>(body_text(http.call(.Get, "/api/calendars")))?.len() == 1u64
+
+        // Routing errors stay standard.
+        let unknown: http.Response = http.call(.Get, "/api/nope")
+        assert unknown.status == 404u16
+        let wrong_method: http.Response = http.call(.Patch, "/api/calendars")
+        assert wrong_method.status == 405u16
+    }
+}
+
+test "event JSON API supports recurrence, exceptions and expansion" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, calendar_api.Http.App } {
+        let _ = calendar_store.migrate()?
+        let cal_resp: http.Response = send(.Post, "/api/calendars", "{\"name\":\"Work\",\"timezone\":\"+01:00\"}")
+        let cal: CalendarDto = std.json.decode<CalendarDto>(body_text(cal_resp))?
+        let other_resp: http.Response = send(.Post, "/api/calendars", "{\"name\":\"Other\"}")
+        let other: CalendarDto = std.json.decode<CalendarDto>(body_text(other_resp))?
+
+        // Structured recurrence input.
+        let event_body: str = "{\"calendar_id\":${cal.id},\"title\":\"Standup\",\"description\":\"Sync\",\"location\":\"Room A\",\"start\":\"2027-01-04T09:30\",\"duration_minutes\":30,\"recurrence\":{\"frequency\":\"weekly\",\"interval\":2,\"weekdays\":[\"MO\",\"WE\"],\"count\":4}}"
+        let created_resp: http.Response = send(.Post, "/api/events", event_body)
+        assert created_resp.status == 201u16
+        let event: EventDto = std.json.decode<EventDto>(body_text(created_resp))?
+        assert event.id > 0i64
+        assert event.calendar_id == cal.id
+        assert event.title == "Standup"
+        assert event.timezone == "+01:00"
+        assert event.start == "2027-01-04T09:30:00"
+        assert event.end == "2027-01-04T10:00:00"
+        assert event.all_day == false
+        assert event.recurrence_rule == .Some("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;COUNT=4")
+        let .Some(rec_dto) = event.recurrence else { fail std.NotFound {} }
+        assert rec_dto.frequency == "weekly"
+        assert rec_dto.interval == 2u32
+        assert rec_dto.weekdays.len() == 2u64
+        assert rec_dto.weekdays[0] == "MO"
+        assert rec_dto.weekdays[1] == "WE"
+        assert rec_dto.count == .Some(4u32)
+
+        // RRULE text input and all-day event.
+        let holiday_body: str = "{\"calendar_id\":${other.id},\"title\":\"Holiday\",\"start\":\"2027-01-05\",\"all_day\":true,\"recurrence_rule\":\"FREQ=MONTHLY;COUNT=2\"}"
+        let holiday_resp: http.Response = send(.Post, "/api/events", holiday_body)
+        assert holiday_resp.status == 201u16
+        let holiday: EventDto = std.json.decode<EventDto>(body_text(holiday_resp))?
+        assert holiday.all_day
+        assert holiday.duration_minutes == 1440i64
+        assert holiday.start == "2027-01-05T00:00:00"
+        assert holiday.end == "2027-01-06T00:00:00"
+        assert holiday.recurrence_rule == .Some("FREQ=MONTHLY;COUNT=2")
+
+        // List, filter, get and update.
+        let all_events: Vec<EventDto> = std.json.decode<Vec<EventDto>>(body_text(http.call(.Get, "/api/events")))?
+        assert all_events.len() == 2u64
+        let cal_events: Vec<EventDto> = std.json.decode<Vec<EventDto>>(body_text(http.call(.Get, "/api/events?calendar_id=${cal.id}")))?
+        assert cal_events.len() == 1u64
+        assert cal_events[0].id == event.id
+        let got: EventDto = std.json.decode<EventDto>(body_text(http.call(.Get, "/api/events/${event.id}")))?
+        assert got == event
+        let updated_resp: http.Response = send(.Put, "/api/events/${event.id}", "{\"calendar_id\":${cal.id},\"title\":\"Standup Renamed\",\"start\":\"2027-01-04T10:00\",\"duration_minutes\":45,\"recurrence\":{\"frequency\":\"daily\",\"count\":2}}")
+        assert updated_resp.status == 200u16
+        let updated: EventDto = std.json.decode<EventDto>(body_text(updated_resp))?
+        assert updated.title == "Standup Renamed"
+        assert updated.recurrence_rule == .Some("FREQ=DAILY;COUNT=2")
+
+        // Errors.
+        let missing_cal: http.Response = send(.Post, "/api/events", "{\"calendar_id\":9999,\"title\":\"Orphan\",\"start\":\"2027-01-04T10:00\"}")
+        assert missing_cal.status == 404u16
+        let bad_rule: http.Response = send(.Post, "/api/events", "{\"calendar_id\":${cal.id},\"title\":\"Bad\",\"start\":\"2027-01-04T10:00\",\"recurrence\":{\"frequency\":\"daily\",\"interval\":0}}")
+        assert bad_rule.status == 400u16
+        let bad_both: http.Response = send(.Post, "/api/events", "{\"calendar_id\":${cal.id},\"title\":\"Bad\",\"start\":\"2027-01-04T10:00\",\"recurrence\":{\"frequency\":\"daily\"},\"recurrence_rule\":\"FREQ=DAILY\"}")
+        assert bad_both.status == 400u16
+        let bad_text_rule: http.Response = send(.Post, "/api/events", "{\"calendar_id\":${cal.id},\"title\":\"Bad\",\"start\":\"2027-01-04T10:00\",\"recurrence_rule\":\"FREQ=HOURLY\"}")
+        assert bad_text_rule.status == 400u16
+        let bad_duration: http.Response = send(.Post, "/api/events", "{\"calendar_id\":${cal.id},\"title\":\"Bad\",\"start\":\"2027-01-04T10:00\",\"duration_minutes\":0}")
+        assert bad_duration.status == 400u16
+        let bad_allday: http.Response = send(.Post, "/api/events", "{\"calendar_id\":${cal.id},\"title\":\"Bad\",\"start\":\"2027-01-04T10:00\",\"all_day\":true}")
+        assert bad_allday.status == 400u16
+        let bad_date: http.Response = send(.Post, "/api/events", "{\"calendar_id\":${cal.id},\"title\":\"Bad\",\"start\":\"not-a-date\"}")
+        assert bad_date.status == 400u16
+        let missing_event: http.Response = http.call(.Delete, "/api/events/9999")
+        assert missing_event.status == 404u16
+
+        // Exceptions: cancel the second daily occurrence, move the first (renamed) elsewhere.
+        let cancel_resp: http.Response = send(.Put, "/api/events/${event.id}/exceptions/2027-01-05", "{\"cancelled\":true}")
+        assert cancel_resp.status == 200u16
+        let cancel_exc: ExceptionDto = std.json.decode<ExceptionDto>(body_text(cancel_resp))?
+        assert cancel_exc.cancelled
+        assert cancel_exc.occurrence_date == "2027-01-05"
+        let override_resp: http.Response = send(.Put, "/api/events/${event.id}/exceptions/2027-01-04", "{\"title\":\"Late standup\",\"start\":\"2027-01-04T15:00\",\"duration_minutes\":20,\"location\":\"Room C\"}")
+        assert override_resp.status == 200u16
+        let override: ExceptionDto = std.json.decode<ExceptionDto>(body_text(override_resp))?
+        assert override.title == .Some("Late standup")
+        assert override.start == .Some("2027-01-04T15:00:00")
+        assert override.duration_minutes == .Some(20i64)
+        assert override.location == .Some("Room C")
+        assert override.cancelled == false
+        let exceptions_resp: http.Response = http.call(.Get, "/api/events/${event.id}/exceptions")
+        assert exceptions_resp.status == 200u16
+        let exceptions: Vec<ExceptionDto> = std.json.decode<Vec<ExceptionDto>>(body_text(exceptions_resp))?
+        assert exceptions.len() == 2u64
+        let bad_exc: http.Response = send(.Put, "/api/events/${event.id}/exceptions/2027-01-05", "{\"duration_minutes\":-5}")
+        assert bad_exc.status == 400u16
+        let bad_exc_date: http.Response = send(.Put, "/api/events/${event.id}/exceptions/nope", "{\"cancelled\":true}")
+        assert bad_exc_date.status == 400u16
+
+        // Expansion: event window starts at 10:00 +01:00 = 09:00Z.
+        let expand_resp: http.Response = http.call(.Get, "/api/expand?from=2027-01-04T00:00:00Z&to=2027-01-06T00:00:00Z")
+        assert expand_resp.status == 200u16
+        let occurrences: Vec<OccurrenceDto> = std.json.decode<Vec<OccurrenceDto>>(body_text(expand_resp))?
+        // Standup Jan 4 override + holiday Jan 5 (all day) = 2 occurrences; Jan 5 standup cancelled.
+        assert occurrences.len() == 2u64
+        let first: OccurrenceDto = occurrences[0]
+        assert first.event_id == event.id
+        assert first.title == "Late standup"
+        assert first.start == "2027-01-04T15:00:00"
+        assert first.end == "2027-01-04T15:20:00"
+        assert first.start_utc == "2027-01-04T14:00:00Z"
+        assert first.source_date == "2027-01-04"
+        assert first.is_override
+        let second: OccurrenceDto = occurrences[1]
+        assert second.event_id == holiday.id
+        assert second.title == "Holiday"
+        assert second.all_day
+        assert second.start == "2027-01-05T00:00:00"
+        assert second.start_utc == "2027-01-05T00:00:00Z"
+
+        let by_calendar: Vec<OccurrenceDto> = std.json.decode<Vec<OccurrenceDto>>(body_text(http.call(.Get, "/api/calendars/${cal.id}/expand?from=2027-01-04&to=2027-01-06")))?
+        assert by_calendar.len() == 1u64
+        assert by_calendar[0].event_id == event.id
+        let other_only: Vec<OccurrenceDto> = std.json.decode<Vec<OccurrenceDto>>(body_text(http.call(.Get, "/api/expand?calendar_id=${other.id}&from=2027-01-04T00:00:00Z&to=2027-01-06T00:00:00Z")))?
+        assert other_only.len() == 1u64
+        assert other_only[0].event_id == holiday.id
+
+        let missing_from: http.Response = http.call(.Get, "/api/expand?to=2027-01-06T00:00:00Z")
+        assert missing_from.status == 400u16
+        let reversed: http.Response = http.call(.Get, "/api/expand?from=2027-01-06T00:00:00Z&to=2027-01-05T00:00:00Z")
+        assert reversed.status == 400u16
+        let bad_from: http.Response = http.call(.Get, "/api/expand?from=yesterday&to=2027-01-06")
+        assert bad_from.status == 400u16
+        let missing_cal_expand: http.Response = http.call(.Get, "/api/calendars/9999/expand?from=2027-01-04&to=2027-01-06")
+        assert missing_cal_expand.status == 404u16
+
+        // Delete an exception and verify it disappears.
+        let deleted_exc: http.Response = http.call(.Delete, "/api/events/${event.id}/exceptions/2027-01-05")
+        assert deleted_exc.status == 204u16
+        let deleted_exc_again: http.Response = http.call(.Delete, "/api/events/${event.id}/exceptions/2027-01-05")
+        assert deleted_exc_again.status == 404u16
+        let exceptions_after: Vec<ExceptionDto> = std.json.decode<Vec<ExceptionDto>>(body_text(http.call(.Get, "/api/events/${event.id}/exceptions")))?
+        assert exceptions_after.len() == 1u64
+
+        // Deleting the event cascades exceptions and removes it from expansion.
+        let deleted_event: http.Response = http.call(.Delete, "/api/events/${event.id}")
+        assert deleted_event.status == 204u16
+        let remaining: Vec<OccurrenceDto> = std.json.decode<Vec<OccurrenceDto>>(body_text(http.call(.Get, "/api/expand?from=2027-01-04T00:00:00Z&to=2027-01-06T00:00:00Z")))?
+        assert remaining.len() == 1u64
+        assert remaining[0].event_id == holiday.id
+    }
+}
+
+test "month UI renders calendars, occurrences and empty state" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, calendar_api.Http.App } {
+        let _ = calendar_store.migrate()?
+
+        // Empty state before any calendar exists.
+        let empty_page: http.Response = http.call(.Get, "/")
+        assert empty_page.status == 200u16
+        assert empty_page.content_type == "text/html; charset=utf-8"
+        assert body_text(empty_page).contains("No calendars exist yet")
+
+        let cal_resp: http.Response = send(.Post, "/api/calendars", "{\"name\":\"Team <A&B>\",\"timezone\":\"+02:00\"}")
+        let cal: CalendarDto = std.json.decode<CalendarDto>(body_text(cal_resp))?
+        let _ = send(.Post, "/api/events", "{\"calendar_id\":${cal.id},\"title\":\"Standup <sync>\",\"location\":\"Room \\\"1\\\"\",\"start\":\"2027-01-04T09:30\",\"duration_minutes\":60,\"recurrence\":{\"frequency\":\"weekly\",\"weekdays\":[\"MO\"],\"count\":3}}")
+        let _ = send(.Post, "/api/events", "{\"calendar_id\":${cal.id},\"title\":\"Offsite\",\"start\":\"2027-01-15\",\"all_day\":true}")
+
+        let page: http.Response = http.call(.Get, "/ui/month?calendar_id=${cal.id}&year=2027&month=1")
+        assert page.status == 200u16
+        assert page.content_type == "text/html; charset=utf-8"
+        let html: str = body_text(page)
+        assert html.contains("January 2027")
+        assert html.contains("Team &lt;A&amp;B&gt;")
+        assert html.contains("+02:00")
+        assert html.contains("Standup &lt;sync&gt;")
+        assert html.contains("Room &quot;1&quot;")
+        assert html.contains("New event") && html.contains("action=\"/ui/events\"")
+        assert html.contains("New calendar") && html.contains("action=\"/ui/calendars\"")
+        assert html.contains("Offsite")
+        assert html.contains("All day")
+        assert html.contains("09:30")
+        // Three Mondays in January 2027 (4, 11, 18); each occurrence renders its title twice
+        // (tooltip attribute and visible label).
+        let needle: str = "Standup &lt;sync&gt;"
+        let count: u64 = 0u64
+        let start: u64 = 0u64
+        loop {
+            let found: Option<u64> = std.text.find_sub_in(html, start, html.len(), needle)
+            let .Some(at) = found else { break }
+            count += 1u64
+            start = at + needle.len()
+        }
+        assert count == 6u64
+
+        // Root route renders the first calendar by default.
+        let root: http.Response = http.call(.Get, "/")
+        assert root.status == 200u16
+        assert body_text(root).contains("<table class=\"calendar\">")
+
+        let bad_year: http.Response = http.call(.Get, "/ui/month?year=99999&month=1")
+        assert bad_year.status == 400u16
+        let bad_month: http.Response = http.call(.Get, "/ui/month?year=2027&month=13")
+        assert bad_month.status == 400u16
+        let bad_calendar: http.Response = http.call(.Get, "/ui/month?calendar_id=9999")
+        assert bad_calendar.status == 404u16
+    }
+}
+
+test "UI forms create calendars and events and report errors as HTML" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory, calendar_api.Http.App } {
+        let _ = calendar_store.migrate()?
+        let form_headers: str = "content-type: application/x-www-form-urlencoded"
+
+        let created_cal: http.Response = http.call(.Post, "/ui/calendars", form_headers, "name=Form+Calendar&timezone=%2B03%3A00")
+        assert created_cal.status == 303u16
+        let location: str = http.Response.header(created_cal, "Location") ?? ""
+        assert location == "/ui/month?calendar_id=1"
+        let calendars: Vec<CalendarDto> = std.json.decode<Vec<CalendarDto>>(body_text(http.call(.Get, "/api/calendars")))?
+        assert calendars.len() == 1u64
+        assert calendars[0].name == "Form Calendar"
+        assert calendars[0].timezone == "+03:00"
+
+        let created_event: http.Response = http.call(.Post, "/ui/events", form_headers, "calendar_id=1&title=Form+Event&start=2027-03-10T08%3A15&duration_minutes=30&location=Room+%2B1&recurrence_rule=FREQ%3DWEEKLY%3BCOUNT%3D2&year=2027&month=3")
+        assert created_event.status == 303u16
+        assert (http.Response.header(created_event, "Location") ?? "") == "/ui/month?calendar_id=1&year=2027&month=3"
+        let events: Vec<EventDto> = std.json.decode<Vec<EventDto>>(body_text(http.call(.Get, "/api/events")))?
+        assert events.len() == 1u64
+        assert events[0].title == "Form Event"
+        assert events[0].location == "Room +1"
+        assert events[0].start == "2027-03-10T08:15:00"
+        assert events[0].recurrence_rule == .Some("FREQ=WEEKLY;COUNT=2")
+
+        let month: http.Response = http.call(.Get, "/ui/month?calendar_id=1&year=2027&month=3")
+        assert month.status == 200u16
+        let html: str = body_text(month)
+        assert html.contains("Form Event")
+        assert html.contains("Room +1")
+        assert html.contains("08:15")
+
+        // All-day form event without recurrence.
+        let allday: http.Response = http.call(.Post, "/ui/events", form_headers, "calendar_id=1&title=Holiday&start=2027-03-15&all_day=1")
+        assert allday.status == 303u16
+        let allday_events: Vec<EventDto> = std.json.decode<Vec<EventDto>>(body_text(http.call(.Get, "/api/events?calendar_id=1")))?
+        assert allday_events.len() == 2u64
+        assert allday_events[1].all_day
+        assert allday_events[1].duration_minutes == 1440i64
+
+        // Validation failures answer HTML 400 pages rather than JSON.
+        let blank: http.Response = http.call(.Post, "/ui/calendars", form_headers, "name=+++")
+        assert blank.status == 400u16
+        assert blank.content_type == "text/html; charset=utf-8"
+        assert body_text(blank).contains("name is required")
+        let bad_rule: http.Response = http.call(.Post, "/ui/events", form_headers, "calendar_id=1&title=Bad&start=2027-03-10T08%3A15&recurrence_rule=FREQ%3DHOURLY")
+        assert bad_rule.status == 400u16
+        assert body_text(bad_rule).contains("recurrence_rule")
+        let bad_duration: http.Response = http.call(.Post, "/ui/events", form_headers, "calendar_id=1&title=Bad&start=2027-03-10T08%3A15&duration_minutes=abc")
+        assert bad_duration.status == 400u16
+        assert body_text(bad_duration).contains("duration_minutes")
+        let bad_calendar: http.Response = http.call(.Post, "/ui/events", form_headers, "calendar_id=999&title=Bad&start=2027-03-10T08%3A15")
+        assert bad_calendar.status == 404u16
+        assert body_text(bad_calendar).contains("not found")
+    }
+}

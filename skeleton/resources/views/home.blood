@@ -1,10 +1,11 @@
 namespace laravel
 
-pub fn home_content(csrf: str, show_docs: bool, authenticated: bool, allow_registration: bool) -> str {
+pub fn home_content(csrf: str, show_docs: bool, show_calendar: bool, authenticated: bool, allow_registration: bool) -> str {
     let docs_flag: str = if show_docs { "1" } else { "" }
+    let calendar_flag: str = if show_calendar { "1" } else { "" }
     let auth_flag: str = if authenticated { "1" } else { "" }
     let signup_flag: str = if allow_registration && !authenticated { "1" } else { "" }
-    let data: Input = Input.from_pairs([("csrf_token", csrf.clone()), ("show_docs", docs_flag), ("authenticated", auth_flag), ("show_signup", signup_flag)])
+    let data: Input = Input.from_pairs([("csrf_token", csrf.clone()), ("show_docs", docs_flag), ("show_calendar", calendar_flag), ("authenticated", auth_flag), ("show_signup", signup_flag)])
     let tpl: str = r#"<section class="relative overflow-hidden rounded-3xl border border-slate-200 bg-white px-6 py-12 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:px-10 sm:py-16">
   <div class="pointer-events-none absolute -right-24 -top-24 h-72 w-72 rounded-full bg-gradient-to-br from-indigo-500/20 to-sky-500/20 blur-3xl"></div>
   <div class="relative max-w-2xl">
@@ -17,6 +18,7 @@ pub fn home_content(csrf: str, show_docs: bool, authenticated: bool, allow_regis
       {{#if authenticated}}<a class="rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-500/20 transition hover:bg-indigo-500" href="/profile">Profile</a>
       <form method="post" action="/logout" class="inline"><input type="hidden" name="_token" value="{{ csrf_token }}"><button class="rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800" type="submit">Sign out</button></form>{{/if}}
       <a class="rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800" href="/health">Health JSON</a>
+      {{#if show_calendar}}<a class="rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800" href="/calendar">Open calendar</a>{{/if}}
       {{#if show_docs}}<a class="rounded-xl border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-800" href="/docs">Read the docs</a>{{/if}}
     </div>
     <input type="hidden" name="_token" value="{{ csrf_token }}">

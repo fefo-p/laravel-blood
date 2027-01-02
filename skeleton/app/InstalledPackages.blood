@@ -19,3 +19,8 @@ pub fn dispatch_package_action(action: u32, req: laravel.Request, settings: lara
 pub fn package_docs_installed() -> bool {
     false
 }
+
+/// Whether the optional calendar package is installed (used for navigation links).
+pub fn package_calendar_installed() -> bool {
+    false
+}

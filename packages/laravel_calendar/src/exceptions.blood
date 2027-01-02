@@ -1,0 +1,56 @@
+/// Per-occurrence exception CRUD over `sql.Db`.
+namespace calendar_store
+
+/// Inserts or replaces the exception for `(event_id, occurrence_date)` and returns it.
+pub fn save_exception(exc: calendar_core.EventException) -> calendar_core.EventException needs { sql.Db } fails { sql.Error } {
+    let occurrence: str = std.time.format_date(exc.occurrence_date)
+    let start_local: Option<str> = match exc.start {
+        .Some(dt) => .Some(calendar_core.format_local_datetime(dt)),
+        .None => .None,
+    }
+    let row: ExceptionRow = sql"INSERT INTO event_exceptions(event_id, occurrence_date, cancelled, title, start_local, duration_minutes, location) VALUES(${exc.event_id}, $occurrence, ${exc.cancelled}, ${exc.title}, $start_local, ${exc.duration_minutes}, ${exc.location}) ON CONFLICT(event_id, occurrence_date) DO UPDATE SET cancelled = excluded.cancelled, title = excluded.title, start_local = excluded.start_local, duration_minutes = excluded.duration_minutes, location = excluded.location RETURNING id, event_id, occurrence_date, cancelled, title, start_local, duration_minutes, location".returning_one<ExceptionRow>()?
+    exception_from_row(move row)?
+}
+
+/// Returns exceptions for one event ordered by occurrence date.
+pub fn list_exceptions_for_event(event_id: i64) -> Vec<calendar_core.EventException> needs { sql.Db } fails { sql.Error } {
+    let rows: Vec<ExceptionRow> = sql"SELECT id, event_id, occurrence_date, cancelled, title, start_local, duration_minutes, location FROM event_exceptions WHERE event_id = $event_id ORDER BY occurrence_date".query_as<ExceptionRow>()?
+    let out: Vec<calendar_core.EventException> = Vec.new()
+    for row in move rows {
+        out.push(exception_from_row(move row)?)
+    }
+    out
+}
+
+/// Returns exceptions for all events of one calendar, ordered by event id and occurrence date.
+pub fn list_exceptions_for_calendar(calendar_id: i64) -> Vec<calendar_core.EventException> needs { sql.Db } fails { sql.Error } {
+    let rows: Vec<ExceptionRow> = sql"SELECT x.id, x.event_id, x.occurrence_date, x.cancelled, x.title, x.start_local, x.duration_minutes, x.location FROM event_exceptions x JOIN events e ON e.id = x.event_id WHERE e.calendar_id = $calendar_id ORDER BY x.event_id, x.occurrence_date".query_as<ExceptionRow>()?
+    let out: Vec<calendar_core.EventException> = Vec.new()
+    for row in move rows {
+        out.push(exception_from_row(move row)?)
+    }
+    out
+}
+
+/// Returns every exception in the store ordered by event id and occurrence date.
+pub fn list_all_exceptions() -> Vec<calendar_core.EventException> needs { sql.Db } fails { sql.Error } {
+    let rows: Vec<ExceptionRow> = sql"SELECT id, event_id, occurrence_date, cancelled, title, start_local, duration_minutes, location FROM event_exceptions ORDER BY event_id, occurrence_date".query_as<ExceptionRow>()?
+    let out: Vec<calendar_core.EventException> = Vec.new()
+    for row in move rows {
+        out.push(exception_from_row(move row)?)
+    }
+    out
+}
+
+/// Deletes the exception for one event occurrence. Returns false when none existed.
+pub fn delete_exception(event_id: i64, occurrence_date: std.time.Date) -> bool needs { sql.Db } fails { sql.Error } {
+    let occurrence: str = std.time.format_date(occurrence_date)
+    let changed: i64 = sql"DELETE FROM event_exceptions WHERE event_id = $event_id AND occurrence_date = $occurrence".exec()?
+    changed > 0i64
+}
+
+/// Deletes an exception by row id. Returns false when the id did not exist.
+pub fn delete_exception_by_id(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed: i64 = sql"DELETE FROM event_exceptions WHERE id = $id".exec()?
+    changed > 0i64
+}

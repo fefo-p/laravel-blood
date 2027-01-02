@@ -72,7 +72,7 @@ vendor/
       ...
 ```
 
-The generated base app installs only `laravel_bloodline`; optional first-party packages are installed on demand into `vendor/<package>/` (for example `laravel_docs` with its dependency `laravel_markdown`, `laravel_ai`, `laravel_graphql`, `laravel_aws`, ...). The package manager adds the matching `.Path` dep to `package.blood`, applies the package's `overlay/` files, copies docs when declared, and regenerates `app/InstalledPackages.blood`. Mentioning a package in code without a `deps`/`test_deps` entry fails `blood check` with `rejected undeclared_dep`. See [Chapter 18](18-packages-and-admin.md) for the catalog and admin/CLI workflows.
+The generated base app installs only `laravel_bloodline`; optional first-party packages are installed on demand into `vendor/<package>/` (for example `laravel_docs` with its dependency `laravel_markdown`, `laravel_calendar`, `laravel_ai`, `laravel_graphql`, `laravel_aws`, ...). The package manager adds the matching `.Path` dep to `package.blood`, applies the package's `overlay/` files, copies docs when declared, and regenerates `app/InstalledPackages.blood`. Mentioning a package in code without a `deps`/`test_deps` entry fails `blood check` with `rejected undeclared_dep`. See [Chapter 18](18-packages-and-admin.md) for the catalog and admin/CLI workflows.
 
 ### Adding a future package
 

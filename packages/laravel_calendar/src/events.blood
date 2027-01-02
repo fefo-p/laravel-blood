@@ -1,0 +1,54 @@
+/// Event CRUD over `sql.Db`.
+namespace calendar_store
+
+/// Inserts an event and returns it with its assigned id.
+pub fn create_event(event: calendar_core.Event) -> calendar_core.Event needs { sql.Db } fails { sql.Error } {
+    validate_event_for_write(event)?
+    let start_local: str = calendar_core.format_local_datetime(event.start)
+    let rule: Option<str> = rule_for_storage(event.recurrence)
+    let row: EventRow = sql"INSERT INTO events(calendar_id, title, description, location, timezone_offset_minutes, start_local, duration_minutes, all_day, recurrence_rule) VALUES(${event.calendar_id}, ${event.title}, ${event.description}, ${event.location}, ${event.timezone.offset_minutes}, $start_local, ${event.duration_minutes}, ${event.all_day}, $rule) RETURNING id, calendar_id, title, description, location, timezone_offset_minutes, start_local, duration_minutes, all_day, recurrence_rule".returning_one<EventRow>()?
+    event_from_row(move row)?
+}
+
+/// Returns one event by id, or `None` when it does not exist.
+pub fn get_event(id: i64) -> Option<calendar_core.Event> needs { sql.Db } fails { sql.Error } {
+    let row: Option<EventRow> = sql"SELECT id, calendar_id, title, description, location, timezone_offset_minutes, start_local, duration_minutes, all_day, recurrence_rule FROM events WHERE id = $id".query_opt<EventRow>()?
+    match row {
+        .Some(found) => .Some(event_from_row(move found)?),
+        .None => .None,
+    }
+}
+
+/// Returns events for one calendar, or every event when `calendar_id` is `None`.
+pub fn list_events(calendar_id: Option<i64>) -> Vec<calendar_core.Event> needs { sql.Db } fails { sql.Error } {
+    let rows: Vec<EventRow> = match calendar_id {
+        .Some(cid) => sql"SELECT id, calendar_id, title, description, location, timezone_offset_minutes, start_local, duration_minutes, all_day, recurrence_rule FROM events WHERE calendar_id = $cid ORDER BY id".query_as<EventRow>()?,
+        .None => sql"SELECT id, calendar_id, title, description, location, timezone_offset_minutes, start_local, duration_minutes, all_day, recurrence_rule FROM events ORDER BY id".query_as<EventRow>()?,
+    }
+    let out: Vec<calendar_core.Event> = Vec.new()
+    for row in move rows {
+        out.push(event_from_row(move row)?)
+    }
+    out
+}
+
+/// Replaces an event's fields; returns `None` when the id does not exist.
+pub fn update_event(event: calendar_core.Event) -> Option<calendar_core.Event> needs { sql.Db } fails { sql.Error } {
+    validate_event_for_write(event)?
+    let start_local: str = calendar_core.format_local_datetime(event.start)
+    let rule: Option<str> = rule_for_storage(event.recurrence)
+    let row: Option<EventRow> = sql"UPDATE events SET calendar_id = ${event.calendar_id}, title = ${event.title}, description = ${event.description}, location = ${event.location}, timezone_offset_minutes = ${event.timezone.offset_minutes}, start_local = $start_local, duration_minutes = ${event.duration_minutes}, all_day = ${event.all_day}, recurrence_rule = $rule WHERE id = ${event.id} RETURNING id, calendar_id, title, description, location, timezone_offset_minutes, start_local, duration_minutes, all_day, recurrence_rule".returning_opt<EventRow>()?
+    match row {
+        .Some(updated) => .Some(event_from_row(move updated)?),
+        .None => .None,
+    }
+}
+
+/// Deletes an event with its exceptions. Returns false when the id did not exist.
+pub fn delete_event(id: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    let changed: i64 = sql.tx_write(|mut tx: sql.Tx| -> i64 {
+        let _ = tx.exec(sql"DELETE FROM event_exceptions WHERE event_id = $id")?
+        tx.exec(sql"DELETE FROM events WHERE id = $id")?
+    })?
+    changed > 0i64
+}

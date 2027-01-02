@@ -1,0 +1,131 @@
+/// Database row shapes and conversion to/from `calendar_core` domain types.
+namespace calendar_store
+
+@derive(sql.Row)
+pub struct CalendarRow {
+    pub id: i64,
+    pub name: str,
+    pub timezone_offset_minutes: i64,
+}
+
+@derive(sql.Row)
+pub struct EventRow {
+    pub id: i64,
+    pub calendar_id: i64,
+    pub title: str,
+    pub description: str,
+    pub location: str,
+    pub timezone_offset_minutes: i64,
+    pub start_local: str,
+    pub duration_minutes: i64,
+    pub all_day: bool,
+    pub recurrence_rule: Option<str>,
+}
+
+@derive(sql.Row)
+pub struct ExceptionRow {
+    pub id: i64,
+    pub event_id: i64,
+    pub occurrence_date: str,
+    pub cancelled: bool,
+    pub title: Option<str>,
+    pub start_local: Option<str>,
+    pub duration_minutes: Option<i64>,
+    pub location: Option<str>,
+}
+
+priv fn timezone_from_minutes(minutes: i64) -> calendar_core.Timezone fails { sql.Error } {
+    if minutes < -720i64 || minutes > 840i64 {
+        fail sql.Error.Decode
+    }
+    calendar_core.Timezone { offset_minutes: minutes.to_i32() }
+}
+
+priv fn parse_local(text: str) -> std.time.DateTime fails { sql.Error } {
+    try {
+        calendar_core.parse_local_datetime(text)?
+    } catch {
+        std.Malformed { .. } => fail sql.Error.Decode,
+    }
+}
+
+priv fn parse_day(text: str) -> std.time.Date fails { sql.Error } {
+    try {
+        std.time.parse_date(text)?
+    } catch {
+        std.Malformed { .. } => fail sql.Error.Decode,
+    }
+}
+
+priv fn parse_rule(text: str) -> calendar_core.Recurrence fails { sql.Error } {
+    try {
+        calendar_core.Recurrence.parse(text)?
+    } catch {
+        std.Malformed { .. } => fail sql.Error.Decode,
+    }
+}
+
+/// Converts a calendar row to the domain model.
+pub fn calendar_from_row(move row: CalendarRow) -> calendar_core.Calendar fails { sql.Error } {
+    calendar_core.Calendar {
+        id: row.id,
+        name: row.name,
+        timezone: timezone_from_minutes(row.timezone_offset_minutes)?,
+    }
+}
+
+/// Converts an event row to the domain model.
+pub fn event_from_row(move row: EventRow) -> calendar_core.Event fails { sql.Error } {
+    let timezone: calendar_core.Timezone = timezone_from_minutes(row.timezone_offset_minutes)?
+    let start: std.time.DateTime = parse_local(row.start_local)?
+    let recurrence: Option<calendar_core.Recurrence> = match row.recurrence_rule {
+        .Some(text) => .Some(parse_rule(text)?),
+        .None => .None,
+    }
+    calendar_core.Event {
+        id: row.id,
+        calendar_id: row.calendar_id,
+        title: row.title,
+        description: row.description,
+        location: row.location,
+        timezone: timezone,
+        start: start,
+        duration_minutes: row.duration_minutes,
+        all_day: row.all_day,
+        recurrence: recurrence,
+    }
+}
+
+/// Converts an exception row to the domain model.
+pub fn exception_from_row(move row: ExceptionRow) -> calendar_core.EventException fails { sql.Error } {
+    let occurrence_date: std.time.Date = parse_day(row.occurrence_date)?
+    let start: Option<std.time.DateTime> = match row.start_local {
+        .Some(text) => .Some(parse_local(text)?),
+        .None => .None,
+    }
+    calendar_core.EventException {
+        id: row.id,
+        event_id: row.event_id,
+        occurrence_date: occurrence_date,
+        cancelled: row.cancelled,
+        title: row.title,
+        start: start,
+        duration_minutes: row.duration_minutes,
+        location: row.location,
+    }
+}
+
+/// Validates an event before writing it to storage.
+pub fn validate_event_for_write(event: calendar_core.Event) -> () fails { sql.Error } {
+    if !calendar_core.Timezone.is_valid(event.timezone) || !event.is_valid() {
+        fail sql.Error.Usage
+    }
+}
+
+/// Formats an optional recurrence rule for storage (`None` becomes SQL `NULL`).
+pub fn rule_for_storage(rule: Option<calendar_core.Recurrence>) -> Option<str> {
+    match rule {
+        .Some(r) => .Some(r.format()),
+        .None => .None,
+    }
+}

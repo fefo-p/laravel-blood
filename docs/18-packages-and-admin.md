@@ -42,6 +42,7 @@ The framework ships a catalog in `laravel.package_catalog()`:
 | --- | --- | --- |
 | `laravel_markdown` | Markdown renderer | — |
 | `laravel_docs` | Guide viewer `/docs`, demo pages, and guide content | `laravel_markdown` |
+| `laravel_calendar` | Recurring events, month-view GUI at `/calendar`, and JSON API under `/api/calendar` | — |
 | `laravel_auth_oauth` | OAuth 2.0 + PKCE and OIDC helpers | — |
 | `laravel_auth_two_factor` | TOTP, recovery codes, WebAuthn/passkeys | — |
 | `laravel_ai` | Provider-agnostic LLM chat/embeddings/SSE client | — |
@@ -67,6 +68,12 @@ laravel-blood package:update                  # update all installed packages
 laravel-blood package:update laravel_docs     # update one package
 laravel-blood --update [version]              # update framework base + installed packages
 ```
+
+`laravel_calendar` wires the calendar store, service, and month view into the framework shell: it
+adds a **Calendar** link in the header and an **Open calendar** action on the home page only when
+installed, applies its schema lazily on first use (reserved migration version `950001`), and mounts
+the JSON API at `/api/calendar/*` so it never collides with `/api/health`. Restart `blood run`
+after installing or removing it.
 
 The package manager copies `packages/<id>/package.blood` and `src/` into `vendor/<id>/`, applies
 `packages/<id>/overlay/` into the app root (for example docs routes/controllers/tests), copies

@@ -1,0 +1,279 @@
+/// Application service for calendars, events, exceptions and occurrence expansion. Every function
+/// works through the generic `sql.Db` service and fails with [[ApiError]].
+namespace calendar_api
+
+pub fn list_calendars() -> Vec<CalendarDto> needs { sql.Db } fails { ApiError } {
+    let rows: Vec<calendar_core.Calendar> = try {
+        calendar_store.list_calendars()?
+    } catch {
+        e => fail map_sql_error(e),
+    }
+    let out: Vec<CalendarDto> = Vec.new()
+    for c in move rows {
+        out.push(calendar_to_dto(c))
+    }
+    out
+}
+
+pub fn create_calendar(input: CalendarInput) -> CalendarDto needs { sql.Db } fails { ApiError } {
+    let name: str = input.name.trim()
+    if name.len() == 0u64 {
+        fail ApiError.BadRequest { message: "name is required" }
+    }
+    let tz: calendar_core.Timezone = match input.timezone {
+        .Some(text) => timezone_from_text(text)?,
+        .None => calendar_core.Timezone.utc(),
+    }
+    let created: calendar_core.Calendar = try {
+        calendar_store.create_calendar(name, tz)?
+    } catch {
+        e => fail map_sql_error(e),
+    }
+    calendar_to_dto(created)
+}
+
+pub fn require_calendar(id: i64) -> calendar_core.Calendar needs { sql.Db } fails { ApiError } {
+    let found: Option<calendar_core.Calendar> = try {
+        calendar_store.get_calendar(id)?
+    } catch {
+        e => fail map_sql_error(e),
+    }
+    match found {
+        .Some(cal) => cal,
+        .None => fail ApiError.NotFound { message: "calendar ${id} was not found" },
+    }
+}
+
+pub fn get_calendar(id: i64) -> CalendarDto needs { sql.Db } fails { ApiError } {
+    let cal: calendar_core.Calendar = require_calendar(id)?
+    calendar_to_dto(cal)
+}
+
+pub fn update_calendar(id: i64, input: CalendarInput) -> CalendarDto needs { sql.Db } fails { ApiError } {
+    let name: str = input.name.trim()
+    if name.len() == 0u64 {
+        fail ApiError.BadRequest { message: "name is required" }
+    }
+    let tz: calendar_core.Timezone = match input.timezone {
+        .Some(text) => timezone_from_text(text)?,
+        .None => calendar_core.Timezone.utc(),
+    }
+    let updated: Option<calendar_core.Calendar> = try {
+        calendar_store.update_calendar(id, name, tz)?
+    } catch {
+        e => fail map_sql_error(e),
+    }
+    match updated {
+        .Some(cal) => calendar_to_dto(cal),
+        .None => fail ApiError.NotFound { message: "calendar ${id} was not found" },
+    }
+}
+
+pub fn delete_calendar(id: i64) -> () needs { sql.Db } fails { ApiError } {
+    let changed: bool = try {
+        calendar_store.delete_calendar(id)?
+    } catch {
+        e => fail map_sql_error(e),
+    }
+    if !changed {
+        fail ApiError.NotFound { message: "calendar ${id} was not found" }
+    }
+    ()
+}
+
+pub fn list_events(calendar_id: Option<i64>) -> Vec<EventDto> needs { sql.Db } fails { ApiError } {
+    let rows: Vec<calendar_core.Event> = try {
+        calendar_store.list_events(calendar_id)?
+    } catch {
+        e => fail map_sql_error(e),
+    }
+    let out: Vec<EventDto> = Vec.new()
+    for event in move rows {
+        out.push(event_to_dto(event))
+    }
+    out
+}
+
+pub fn require_event(id: i64) -> calendar_core.Event needs { sql.Db } fails { ApiError } {
+    let found: Option<calendar_core.Event> = try {
+        calendar_store.get_event(id)?
+    } catch {
+        e => fail map_sql_error(e),
+    }
+    match found {
+        .Some(event) => event,
+        .None => fail ApiError.NotFound { message: "event ${id} was not found" },
+    }
+}
+
+pub fn get_event(id: i64) -> EventDto needs { sql.Db } fails { ApiError } {
+    let event: calendar_core.Event = require_event(id)?
+    event_to_dto(event)
+}
+
+pub fn create_event(input: EventInput) -> EventDto needs { sql.Db } fails { ApiError } {
+    let cal: calendar_core.Calendar = require_calendar(input.calendar_id)?
+    let event: calendar_core.Event = event_from_input(input, cal, 0i64)?
+    let created: calendar_core.Event = try {
+        calendar_store.create_event(event)?
+    } catch {
+        e => fail map_sql_error(e),
+    }
+    event_to_dto(created)
+}
+
+pub fn update_event(id: i64, input: EventInput) -> EventDto needs { sql.Db } fails { ApiError } {
+    let existing: calendar_core.Event = require_event(id)?
+    let target_calendar: calendar_core.Calendar = require_calendar(input.calendar_id)?
+    let event: calendar_core.Event = event_from_input(input, target_calendar, existing.id)?
+    let updated: Option<calendar_core.Event> = try {
+        calendar_store.update_event(event)?
+    } catch {
+        e => fail map_sql_error(e),
+    }
+    match updated {
+        .Some(saved) => event_to_dto(saved),
+        .None => fail ApiError.NotFound { message: "event ${id} was not found" },
+    }
+}
+
+pub fn delete_event(id: i64) -> () needs { sql.Db } fails { ApiError } {
+    let changed: bool = try {
+        calendar_store.delete_event(id)?
+    } catch {
+        e => fail map_sql_error(e),
+    }
+    if !changed {
+        fail ApiError.NotFound { message: "event ${id} was not found" }
+    }
+    ()
+}
+
+pub fn list_exceptions(event_id: i64) -> Vec<ExceptionDto> needs { sql.Db } fails { ApiError } {
+    let _ = require_event(event_id)?
+    let rows: Vec<calendar_core.EventException> = try {
+        calendar_store.list_exceptions_for_event(event_id)?
+    } catch {
+        e => fail map_sql_error(e),
+    }
+    let out: Vec<ExceptionDto> = Vec.new()
+    for exc in move rows {
+        out.push(exception_to_dto(move exc))
+    }
+    out
+}
+
+pub fn save_exception(event_id: i64, occurrence_date_text: str, move input: ExceptionInput) -> ExceptionDto needs { sql.Db } fails { ApiError } {
+    let _ = require_event(event_id)?
+    let occurrence_date: std.time.Date = date_from_text(occurrence_date_text.trim(), "occurrence_date")?
+    let start: Option<std.time.DateTime> = match input.start {
+        .Some(text) => .Some(local_datetime_from_text(text, "start")?),
+        .None => .None,
+    }
+    let duration: Option<i64> = input.duration_minutes
+    match duration {
+        .Some(d) => if d <= 0i64 { fail ApiError.BadRequest { message: "duration_minutes must be positive" } },
+        .None => (),
+    }
+    let exc: calendar_core.EventException = calendar_core.EventException {
+        id: 0i64,
+        event_id: event_id,
+        occurrence_date: occurrence_date,
+        cancelled: input.cancelled ?? false,
+        title: input.title,
+        start: start,
+        duration_minutes: duration,
+        location: input.location,
+    }
+    let saved: calendar_core.EventException = try {
+        calendar_store.save_exception(exc)?
+    } catch {
+        e => fail map_sql_error(e),
+    }
+    exception_to_dto(move saved)
+}
+
+pub fn delete_exception(event_id: i64, occurrence_date_text: str) -> () needs { sql.Db } fails { ApiError } {
+    let _ = require_event(event_id)?
+    let occurrence_date: std.time.Date = date_from_text(occurrence_date_text.trim(), "occurrence_date")?
+    let changed: bool = try {
+        calendar_store.delete_exception(event_id, occurrence_date)?
+    } catch {
+        e => fail map_sql_error(e),
+    }
+    if !changed {
+        fail ApiError.NotFound { message: "no exception exists for event ${event_id} on ${occurrence_date_text}" }
+    }
+    ()
+}
+
+/// Parses an RFC 3339 instant, or a bare `YYYY-MM-DD` date as UTC midnight.
+pub fn parse_instant(text: str, field_name: str) -> std.time.Timestamp fails { ApiError } {
+    let value: str = text.trim()
+    if value.len() == 10u64 {
+        let date: std.time.Date = date_from_text(value, field_name)?
+        try {
+            calendar_core.to_timestamp(calendar_core.midnight(date), calendar_core.Timezone.utc())?
+        } catch {
+            std.Overflow { .. } => fail ApiError.BadRequest { message: "${field_name} is outside the supported timestamp range" },
+        }
+    } else {
+        try {
+            std.time.parse_rfc3339(value)?
+        } catch {
+            std.Malformed { .. } => fail ApiError.BadRequest { message: "${field_name} must be YYYY-MM-DD or an RFC 3339 timestamp" },
+        }
+    }
+}
+
+pub fn expand_window(calendar_id: Option<i64>, from_text: str, to_text: str) -> Vec<calendar_core.Occurrence> needs { sql.Db } fails { ApiError } {
+    let from_utc: std.time.Timestamp = parse_instant(from_text, "from")?
+    let to_utc: std.time.Timestamp = parse_instant(to_text, "to")?
+    if to_utc <= from_utc {
+        fail ApiError.BadRequest { message: "to must be after from" }
+    }
+    let events: Vec<calendar_core.Event> = Vec.new()
+    let exceptions: Vec<calendar_core.EventException> = Vec.new()
+    match calendar_id {
+        .Some(cid) => {
+            let _ = require_calendar(cid)?
+            let loaded_events: Vec<calendar_core.Event> = try {
+                calendar_store.list_events(.Some(cid))?
+            } catch {
+                e => fail map_sql_error(e),
+            }
+            let loaded_exceptions: Vec<calendar_core.EventException> = try {
+                calendar_store.list_exceptions_for_calendar(cid)?
+            } catch {
+                e => fail map_sql_error(e),
+            }
+            events = loaded_events
+            exceptions = loaded_exceptions
+        }
+        .None => {
+            let loaded_events: Vec<calendar_core.Event> = try {
+                calendar_store.list_events(.None)?
+            } catch {
+                e => fail map_sql_error(e),
+            }
+            let loaded_exceptions: Vec<calendar_core.EventException> = try {
+                calendar_store.list_all_exceptions()?
+            } catch {
+                e => fail map_sql_error(e),
+            }
+            events = loaded_events
+            exceptions = loaded_exceptions
+        }
+    }
+    calendar_core.expand_events(events, exceptions, from_utc, to_utc)
+}
+
+/// Expands occurrences in the half-open UTC window `[from, to)` and returns API DTOs.
+pub fn expand(calendar_id: Option<i64>, from_text: str, to_text: str) -> Vec<OccurrenceDto> needs { sql.Db } fails { ApiError } {
+    let occurrences: Vec<calendar_core.Occurrence> = expand_window(calendar_id, from_text, to_text)?
+    let out: Vec<OccurrenceDto> = Vec.new()
+    for occ in move occurrences {
+        out.push(occurrence_to_dto(occ))
+    }
+    out
+}
