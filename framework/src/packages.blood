@@ -288,45 +288,144 @@ fn copy_tree_overwrite(source: str, dest: str) -> u64 needs { std.sys.Fs } fails
     files
 }
 
-/// Copies files whose target is missing; returns `(written, preserved)` where `preserved` counts
-/// files that exist with different contents and were left untouched.
-fn copy_tree_preserve(source: str, dest: str) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+@derive(Eq, Show)
+priv struct PackageBaseline {
+    pub path: str,
+    pub digest: str,
+}
+
+@derive(Eq, Show)
+priv struct PackageSyncResult {
+    pub written: u64 = 0,
+    pub preserved: u64 = 0,
+    pub entries: Vec<PackageBaseline> = [],
+}
+
+priv fn package_file_digest(body: str) -> str {
+    let digest: [u8; 32] = std.hash.blake3(std.bytes.of_str(body))
+    std.enc.hex_str(digest)
+}
+
+/// Reads a tab-separated `<digest>\t<app-relative-path>` baseline file. Missing files are empty.
+priv fn read_package_baseline(path: str) -> Vec<PackageBaseline> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let entries: Vec<PackageBaseline> = []
+    if !(std.sys.Fs.exists(path)?) {
+        return entries
+    }
+    let text: str = std.sys.Fs.read_text(path)?
+    for line in text.lines() {
+        let trimmed: str = line.trim().clone()
+        if trimmed.len() == 0 {
+            continue
+        }
+        let split_at: u64 = trimmed.find("\t") ?? continue
+        let digest: str = trimmed[..split_at].clone()
+        let rel: str = trimmed[split_at + 1..].clone()
+        if digest.len() > 0 && rel.len() > 0 {
+            entries.push(PackageBaseline { path: rel, digest })
+        }
+    }
+    entries
+}
+
+priv fn write_package_baseline(path: str, entries: Vec<PackageBaseline>) -> () needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: str = ""
+    for entry in entries {
+        out.push(entry.digest.clone())
+        out.push("\t")
+        out.push(entry.path.clone())
+        out.push("\n")
+    }
+    let parent: str = try { std.path.parent(path)? } catch { std.NotFound { .. } => "." }
+    std.sys.Fs.make_dir_all(parent)?
+    std.sys.write_text(path, out)?
+}
+
+priv fn baseline_digest(entries: Vec<PackageBaseline>, path: str) -> Option<str> {
+    for entry in entries {
+        if entry.path == path {
+            return .Some(entry.digest.clone())
+        }
+    }
+    .None
+}
+
+priv fn legacy_digest(entries: Vec<PackageBaseline>, path: str, digest: str) -> bool {
+    for entry in entries {
+        if entry.path == path && entry.digest == digest {
+            return true
+        }
+    }
+    false
+}
+
+/// Synchronizes an overlay or docs tree into `dest`. Files are overwritten when missing, already
+/// equal to the upstream source, equal to the recorded previous upstream digest, or equal to a
+/// known legacy upstream digest. Locally modified files are preserved. Every upstream digest is
+/// recorded in the returned state so future updates can distinguish old upstream copies from
+/// local edits.
+priv fn sync_tree(source: str, dest: str, prefix: str, old_state: Vec<PackageBaseline>, legacy: Vec<PackageBaseline>) -> PackageSyncResult needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let result: PackageSyncResult = PackageSyncResult {}
     std.sys.Fs.make_dir_all(dest)?
     let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(source)?
-    let written: u64 = 0
-    let preserved: u64 = 0
     for entry in entries {
         let name: str = entry.name.clone()
         if name == ".git" {
             continue
         }
-        let from: str = std.path.join(source, name)
+        let rel: str = if prefix.len() == 0 { name.clone() } else { std.path.join(prefix, name.clone()) }
+        let from: str = std.path.join(source, name.clone())
         let to: str = std.path.join(dest, name)
         match entry.kind {
             .File => {
                 let body: str = std.sys.Fs.read_text(from)?
-                if std.sys.Fs.exists(to)? {
-                    let existing: str = std.sys.Fs.read_text(to)?
-                    if existing == body {
-                        continue
-                    }
-                    preserved += 1
+                let digest: str = package_file_digest(body)
+                result.entries.push(PackageBaseline { path: rel.clone(), digest })
+                let write_new: bool = false
+                if !(std.sys.Fs.exists(to)?) {
+                    write_new = true
                 } else {
+                    let existing: str = std.sys.Fs.read_text(to)?
+                    if existing != body {
+                        let existing_digest: str = package_file_digest(existing)
+                        let known: Option<str> = baseline_digest(old_state, rel.clone())
+                        match known {
+                            .Some(old) => {
+                                if old == existing_digest {
+                                    write_new = true
+                                } else {
+                                    result.preserved += 1
+                                }
+                            },
+                            .None => {
+                                if legacy_digest(legacy, rel.clone(), existing_digest) {
+                                    write_new = true
+                                } else {
+                                    result.preserved += 1
+                                }
+                            },
+                        }
+                    }
+                }
+                if write_new {
                     let parent: str = try { std.path.parent(to)? } catch { std.NotFound { .. } => dest.clone() }
                     std.sys.Fs.make_dir_all(parent)?
                     std.sys.write_text(to, body)?
-                    written += 1
+                    result.written += 1
                 }
             },
             .Dir => {
-                let nested: (u64, u64) = copy_tree_preserve(from, to)?
-                written += nested.0
-                preserved += nested.1
+                let nested: PackageSyncResult = sync_tree(from, to, rel, old_state.clone(), legacy.clone())?
+                result.written += nested.written
+                result.preserved += nested.preserved
+                for item in nested.entries {
+                    result.entries.push(item.clone())
+                }
             },
             .Symlink | .Other => (),
         }
     }
-    (written, preserved)
+    result
 }
 
 /// Ensures `manifest` has a `.Path` dependency entry for `id` pointing at `./vendor/<id>` with
@@ -495,16 +594,18 @@ pub fn install_package_from_source(root: str, source_root: str, id: str) -> Pack
         result.files += 1
         let overlay: str = std.path.join(pkg_dir, "overlay")
         if std.sys.Fs.exists(overlay)? {
-            let copied: (u64, u64) = copy_tree_preserve(overlay, root)?
-            result.files += copied.0
+            let synced: PackageSyncResult = sync_tree(overlay, root, "", [], [])?
+            write_package_baseline(std.path.join(dest, "overlay.lock"), synced.entries)?
+            result.files += synced.written
         }
         if package_definition(item) is .Some(def) {
             if def.payload_docs {
                 let docs_src: str = std.path.join(source_root, "docs")
                 if std.sys.Fs.exists(docs_src)? {
                     let docs_dest: str = std.path.join(root, "docs")
-                    let copied: (u64, u64) = copy_tree_preserve(docs_src, docs_dest)?
-                    result.files += copied.0
+                    let synced: PackageSyncResult = sync_tree(docs_src, docs_dest, "docs", [], [])?
+                    write_package_baseline(std.path.join(dest, "docs.lock"), synced.entries)?
+                    result.files += synced.written
                 }
             }
         }
@@ -543,19 +644,24 @@ pub fn update_package_from_source(root: str, source_root: str, id: str) -> Packa
     let _ = std.sys.Fs.make_dir_all(dest)?
     let _ = std.sys.Fs.copy_file(manifest, std.path.join(dest, "package.blood"))?
     result.files_written += 1
+    let legacy: Vec<PackageBaseline> = read_package_baseline(std.path.join(source_root, "packages/$id/legacy.lock"))?
     let overlay: str = std.path.join(pkg_dir, "overlay")
     if std.sys.Fs.exists(overlay)? {
-        let copied: (u64, u64) = copy_tree_preserve(overlay, root)?
-        result.files_written += copied.0
-        result.files_preserved += copied.1
+        let old_overlay: Vec<PackageBaseline> = read_package_baseline(std.path.join(dest, "overlay.lock"))?
+        let synced: PackageSyncResult = sync_tree(overlay, root, "", old_overlay, legacy)?
+        write_package_baseline(std.path.join(dest, "overlay.lock"), synced.entries)?
+        result.files_written += synced.written
+        result.files_preserved += synced.preserved
     }
     if def.payload_docs {
         let docs_src: str = std.path.join(source_root, "docs")
         if std.sys.Fs.exists(docs_src)? {
             let docs_dest: str = std.path.join(root, "docs")
-            let copied: (u64, u64) = copy_tree_preserve(docs_src, docs_dest)?
-            result.files_written += copied.0
-            result.files_preserved += copied.1
+            let old_docs: Vec<PackageBaseline> = read_package_baseline(std.path.join(dest, "docs.lock"))?
+            let synced: PackageSyncResult = sync_tree(docs_src, docs_dest, "docs", old_docs, legacy)?
+            write_package_baseline(std.path.join(dest, "docs.lock"), synced.entries)?
+            result.files_written += synced.written
+            result.files_preserved += synced.preserved
         }
     }
     let _ = sync_package_manifest(root)?

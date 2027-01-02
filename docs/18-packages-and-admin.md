@@ -74,7 +74,10 @@ The package manager copies `packages/<id>/package.blood` and `src/` into `vendor
 `app/InstalledPackages.blood`. Do not edit `app/InstalledPackages.blood` by hand. Restart
 `blood run` after installing, updating, or removing packages.
 
-Package updates overwrite vendor files but preserve locally modified overlay/docs files and `.env`.
+Package updates overwrite vendor files and follow upstream changes to unmodified overlay/docs files,
+while preserving locally modified overlay/docs files and `.env`. The manager records upstream
+baselines in `vendor/<id>/overlay.lock` and `vendor/<id>/docs.lock`; optional
+`packages/<id>/legacy.lock` entries let upgrades replace untouched files from older releases safely.
 To test against a local checkout instead of GitHub, set
 `LARAVEL_BLOOD_SOURCE=/path/to/laravel-blood` (works for install, update, CLI package commands, and
 the admin package source).
@@ -166,8 +169,10 @@ in `laravel.package_catalog()` (`is_known_package` rejects unknown ids), so cust
 manually through `vendor/` and `package.blood` as above. If you fork this framework and want a
 custom package in the admin/CLI catalog, add a `PackageDefinition` in
 `framework/src/packages.blood` and ship `packages/<id>/` in your release source tree; overlay files
-are copied preserving local modifications and `docs/` is copied when the definition sets
-`payload_docs: true`. Restart `blood run` after changing packages.
+follow upstream updates when unmodified, preserve local modifications, and `docs/` is copied when
+the definition sets `payload_docs: true`. Add historical digests to `packages/<id>/legacy.lock` when
+changing an overlay/docs file so existing installs without a baseline can migrate. Restart
+`blood run` after changing packages.
 
 ## Default admin and `/admin/packages`
 

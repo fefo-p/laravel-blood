@@ -74,10 +74,13 @@ copia `docs/` cuando el paquete lo declara, agrega dependencias `.Path` a `packa
 regenera `app/InstalledPackages.blood`. No edites `app/InstalledPackages.blood` a mano. Reinicia
 `blood run` luego de instalar, actualizar o quitar paquetes.
 
-La actualización de paquetes sobrescribe archivos de vendor pero preserva `.env` y archivos
-overlay/docs modificados localmente. Para probar contra un checkout local en lugar de GitHub,
-define `LARAVEL_BLOOD_SOURCE=/ruta/a/laravel-blood` (sirve para instalación, actualización, comandos
-CLI de paquetes y la fuente del centro admin).
+La actualización de paquetes sobrescribe archivos de vendor y aplica cambios upstream a archivos
+overlay/docs sin modificar, pero preserva `.env` y archivos overlay/docs modificados localmente. El
+gestor registra las líneas base upstream en `vendor/<id>/overlay.lock` y `vendor/<id>/docs.lock`;
+las entradas opcionales de `packages/<id>/legacy.lock` permiten reemplazar con seguridad archivos sin
+modificar de versiones anteriores. Para probar contra un checkout local en lugar de GitHub, define
+`LARAVEL_BLOOD_SOURCE=/ruta/a/laravel-blood` (sirve para instalación, actualización, comandos CLI de
+paquetes y la fuente del centro admin).
 
 ## Crear un paquete personalizado
 
@@ -168,9 +171,11 @@ declarados en `laravel.package_catalog()` (`is_known_package` rechaza ids descon
 paquetes personalizados se cablean manualmente mediante `vendor/` y `package.blood` como se indica
 arriba. Si haces un fork de este framework y quieres un paquete personalizado en el catálogo
 admin/CLI, agrega un `PackageDefinition` en `framework/src/packages.blood` y envía
-`packages/<id>/` en tu árbol de fuentes de release; los archivos de `overlay` se copian preservando
-modificaciones locales y `docs/` se copia cuando la definición tiene `payload_docs: true`. Reinicia
-`blood run` luego de cambiar paquetes.
+`packages/<id>/` en tu árbol de fuentes de release; los archivos de `overlay` siguen las
+actualizaciones upstream cuando no fueron modificados y preservan modificaciones locales, y `docs/`
+se copia cuando la definición tiene `payload_docs: true`. Agrega hashes históricos a
+`packages/<id>/legacy.lock` al cambiar un archivo overlay/docs para que instalaciones existentes sin
+línea base puedan migrar. Reinicia `blood run` luego de cambiar paquetes.
 
 ## Admin por defecto y `/admin/packages`
 

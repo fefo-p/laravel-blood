@@ -103,6 +103,69 @@ test "update_package_from_source overwrites vendor files and preserves modified 
     }
 }
 
+priv fn write_package_file(path: str, body: str) -> () needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let parent: str = try { std.path.parent(path)? } catch { std.NotFound { .. } => "." }
+    std.sys.Fs.make_dir_all(parent)?
+    std.sys.write_text(path, body)?
+}
+
+test "package updates replace unmodified overlay and docs while preserving local edits" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-pm-sync")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        write_package_file(std.path.join(root, "package.blood"), "Package {\n    name: \"app\"\n    deps: [\n        Dep {\n            name: \"laravel_bloodline\"\n            source: .Path { path: \"./vendor/laravel_bloodline\" }\n            caps: []\n        }\n    ]\n}\n")?
+        let _: PackageInstallResult = install_package_from_source(root, repo_root(), "laravel_docs")?
+        let features_path: str = std.path.join(root, "app/Http/Controllers/DocsFeatures.blood")
+        std.sys.write_text(features_path, "local customization\n")?
+
+        let source_root: str = std.path.join(root, "source")
+        write_package_file(std.path.join(source_root, "packages/laravel_docs/package.blood"), "Package {\n    name: \"laravel_docs\"\n    version: \"9.9.9\"\n    caps: []\n    deps: []\n}\n")?
+        write_package_file(std.path.join(source_root, "packages/laravel_docs/overlay/app/Http/Controllers/DemoController.blood"), "new demo\n")?
+        write_package_file(std.path.join(source_root, "packages/laravel_docs/overlay/app/Http/Controllers/DocsFeatures.blood"), "new features\n")?
+        write_package_file(std.path.join(source_root, "docs/README.md"), "new docs readme\n")?
+
+        let updated: PackageUpdateResult = update_package_from_source(root, source_root, "laravel_docs")?
+        assert updated.files_preserved >= 1
+        assert updated.files_written >= 3
+        assert std.sys.Fs.read_text(std.path.join(root, "app/Http/Controllers/DemoController.blood"))? == "new demo\n"
+        assert std.sys.Fs.read_text(features_path)? == "local customization\n"
+        assert std.sys.Fs.read_text(std.path.join(root, "docs/README.md"))? == "new docs readme\n"
+        let overlay_lock: str = std.sys.Fs.read_text(std.path.join(root, "vendor/laravel_docs/overlay.lock"))?
+        assert overlay_lock.contains("app/Http/Controllers/DemoController.blood")
+        let docs_lock: str = std.sys.Fs.read_text(std.path.join(root, "vendor/laravel_docs/docs.lock"))?
+        assert docs_lock.contains("docs/README.md")
+    }
+}
+
+test "package updates migrate legacy upstream overlay files and keep unknown edits" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("laravel-pm-legacy")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root: str = std.r#test.TempDir.path(dir)
+        write_package_file(std.path.join(root, "package.blood"), "Package {\n    name: \"app\"\n    deps: [\n        Dep {\n            name: \"laravel_bloodline\"\n            source: .Path { path: \"./vendor/laravel_bloodline\" }\n            caps: []\n        }\n    ]\n}\n")?
+        let _: PackageInstallResult = install_package_from_source(root, repo_root(), "laravel_docs")?
+        std.sys.write_text(std.path.join(root, "vendor/laravel_docs/overlay.lock"), "")?
+        std.sys.write_text(std.path.join(root, "vendor/laravel_docs/docs.lock"), "")?
+        let legacy_hash: str = std.enc.hex_str(std.hash.blake3(std.bytes.of_str("legacy demo\n")))
+        std.sys.write_text(std.path.join(root, "app/Http/Controllers/DemoController.blood"), "legacy demo\n")?
+        std.sys.write_text(std.path.join(root, "app/Http/Controllers/DocsFeatures.blood"), "unrecognized custom\n")?
+
+        let source_root: str = std.path.join(root, "source")
+        write_package_file(std.path.join(source_root, "packages/laravel_docs/package.blood"), "Package {\n    name: \"laravel_docs\"\n    version: \"9.9.9\"\n    caps: []\n    deps: []\n}\n")?
+        write_package_file(std.path.join(source_root, "packages/laravel_docs/legacy.lock"), "$legacy_hash\tapp/Http/Controllers/DemoController.blood\n")?
+        write_package_file(std.path.join(source_root, "packages/laravel_docs/overlay/app/Http/Controllers/DemoController.blood"), "new demo\n")?
+        write_package_file(std.path.join(source_root, "packages/laravel_docs/overlay/app/Http/Controllers/DocsFeatures.blood"), "new features\n")?
+
+        let updated: PackageUpdateResult = update_package_from_source(root, source_root, "laravel_docs")?
+        assert updated.files_preserved >= 1
+        assert std.sys.Fs.read_text(std.path.join(root, "app/Http/Controllers/DemoController.blood"))? == "new demo\n"
+        assert std.sys.Fs.read_text(std.path.join(root, "app/Http/Controllers/DocsFeatures.blood"))? == "unrecognized custom\n"
+        let shipped_legacy: str = std.sys.Fs.read_text(std.path.join(repo_root(), "packages/laravel_docs/legacy.lock"))?
+        assert shipped_legacy.contains("d5834548018ef27bfa56fa31d47d5038fb4d10730a1cb2f5902e9fef4c05e96c\tapp/Http/Controllers/DemoController.blood")
+    }
+}
+
 test "update_framework_from_source replaces vendor framework and skeleton while preserving app state" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let dir = std.r#test.TempDir.with_prefix("laravel-pm-fw")?
