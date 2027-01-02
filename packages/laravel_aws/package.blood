@@ -1,6 +1,6 @@
 Package {
     name: "laravel_aws"
-    version: "0.46.1"
+    version: "0.46.2"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: [.Env]
     deps: [

@@ -106,7 +106,7 @@ pub fn logout_submit(req: laravel.Request, settings: laravel.AppSettings) -> lar
 }
 ```
 
-`login_remember` only records the remember flag in the session; extend your own implementation (for example a long-lived signed cookie) if you need remember-me beyond the session TTL.
+`login_remember` only records the remember flag in the session. The starter login flow extends this with a long-lived signed `laravel_remember` cookie bound to `password_hash|remember_version`: logout increments `remember_version` so copied cookies stop working, password changes/resets also invalidate remembered cookies, and authenticated sessions carry an `auth.credential` password-hash fingerprint so changing the password, resetting it, or deleting the account invalidates other active sessions. The starter also revokes personal API tokens on password change/reset/account deletion.
 
 ## Password hashing with PBKDF2
 

@@ -50,7 +50,7 @@ pub fn render_shell(settings: AppSettings, page: ShellPage) -> str {
 }
 ```
 
-`layout_template()` contiene el envoltorio HTML y los parciales `{{> header }}` / `{{> footer }}`; `base_partials()` en `resources/views/partials.blood` proporciona esos parciales. El pie de página muestra el nombre de la app y `APP_VERSION` (`{{ app_name }} v{{ app_version }} · {{ app_env }} · Built with Laravel Bloodline (v{{ framework_version }})`, por ejemplo `My App v1.0.0 · local · Built with Laravel Bloodline (v0.46.1)`), donde la versión del framework proviene de `vendor/laravel_bloodline/package.blood`.
+`layout_template()` contiene el envoltorio HTML y los parciales `{{> header }}` / `{{> footer }}`; `base_partials()` en `resources/views/partials.blood` proporciona esos parciales. El pie de página muestra el nombre de la app y `APP_VERSION` (`{{ app_name }} v{{ app_version }} · {{ app_env }} · Built with Laravel Bloodline (v{{ framework_version }})`, por ejemplo `My App v1.0.0 · local · Built with Laravel Bloodline (v0.46.2)`), donde la versión del framework proviene de `vendor/laravel_bloodline/package.blood`.
 
 ### Estados de carga en botones de envío
 
