@@ -20,6 +20,22 @@ test "sessions start empty, persist values, and set a cookie" {
     assert resumed.has("name")
 }
 
+test "overlapping new sessions reserve distinct identifiers" {
+    let store: SessionStore = SessionStore.new()
+    let a: Session = store.begin(Request.get("/"), 10)
+    let b: Session = store.begin(Request.get("/"), 11)
+    assert a.id == "session-1" && b.id == "session-2"
+    a.put("k", "A")
+    b.put("k", "B")
+    let ca: Cookie = store.commit(a, 12)
+    let cb: Cookie = store.commit(b, 13)
+    assert ca.value == "session-1" && cb.value == "session-2"
+    assert store.len() == 2
+    let ra: Session = store.begin(Request.get("/").with_cookie("laravel_session", ca.value), 14)
+    let rb: Session = store.begin(Request.get("/").with_cookie("laravel_session", cb.value), 14)
+    assert ra.get("k") == .Some("A") && rb.get("k") == .Some("B")
+}
+
 test "flash data is readable on exactly the next request" {
     let store: SessionStore = SessionStore.new()
     let first: Session = store.begin(Request.get("/create"), 100)

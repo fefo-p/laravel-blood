@@ -302,15 +302,67 @@ priv fn smtp_put_io(mut conn: SmtpConnection, move io: SmtpIo) needs { std.sys.N
     smtp_dispose_io(move old, conn.deadline)
 }
 
+priv fn smtp_wait_plain(fd: std.os.Fd, deadline: u64) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { SmtpError } {
+    let poll: std.sys.Poller = std.sys.Poll.open() catch {
+        std.sys.IoError { .. } => fail SmtpError.Connection,
+    }
+    let armed: Result<(), std.sys.IoError> = try {
+        std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(.Readable).with(.Writable))?
+        .Ok(())
+    } catch { err => .Err(err) }
+    if armed is .Err(_) {
+        std.sys.Poll.close(mut poll) ?? ()
+        fail SmtpError.Connection
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    let deadline_opt: Option<u64> = if deadline == std.u64.MAX { .None } else { .Some(deadline) }
+    let waited: Result<http.poll.Wait, std.sys.IoError> = try {
+        .Ok(http.poll.wait_until(mut poll, mut events, deadline_opt)?)
+    } catch { err => .Err(err) }
+    std.sys.Poll.close(mut poll) ?? ()
+    match waited {
+        .Ok(outcome) => match outcome {
+            http.poll.Wait.Ready => (),
+            http.poll.Wait.TimedOut => fail SmtpError.Timeout,
+            http.poll.Wait.Cancelled => fail SmtpError.Timeout,
+        },
+        .Err(_) => fail SmtpError.Io { message: "socket wait failed" },
+    }
+}
+
 priv fn smtp_io_write(mut conn: SmtpConnection, data: [u8]) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { SmtpError } {
     let io: SmtpIo = std.mem.replace(mut conn.io, SmtpIo.Closed)
     match move io {
         .Plain { fd } => {
-            std.sys.Net.send(fd, data) catch {
-                _ => {
-                    smtp_put_io(mut conn, .Plain { fd })
-                    fail SmtpError.Io { message: "socket write failed" }
-                },
+            let tx: std.bytes.Bytes = std.bytes.Bytes.new()
+            tx.push_bytes(data)
+            let offset: u64 = 0
+            while offset < tx.len() {
+                let sent: Result<u64, std.sys.IoError> = try {
+                    .Ok(std.sys.Net.send_from(fd, tx, offset)?)
+                } catch { err => .Err(err) }
+                match sent {
+                    .Ok(n) => {
+                        if n == 0 {
+                            smtp_put_io(mut conn, .Plain { fd })
+                            fail SmtpError.Io { message: "socket write failed" }
+                        }
+                        offset += n
+                    },
+                    .Err(err) => {
+                        if err.kind is std.sys.IoKind.WouldBlock {
+                            smtp_wait_plain(fd, conn.deadline) catch {
+                                err2 => {
+                                    smtp_put_io(mut conn, .Plain { fd })
+                                    fail err2
+                                },
+                            }
+                        } else {
+                            smtp_put_io(mut conn, .Plain { fd })
+                            fail SmtpError.Io { message: "socket write failed" }
+                        }
+                    },
+                }
             }
             smtp_put_io(mut conn, .Plain { fd })
         },
@@ -370,7 +422,7 @@ priv fn smtp_io_read_line(mut conn: SmtpConnection, max_bytes: u64) -> Option<st
 }
 
 priv fn smtp_plain_read_line(mut conn: SmtpConnection, fd: std.os.Fd, max_bytes: u64) -> Option<str>
-    needs { std.sys.Net } fails { SmtpError } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { SmtpError } {
     loop {
         let avail: u64 = conn.rx.len()
         if conn.rx_at < avail {
@@ -395,10 +447,22 @@ priv fn smtp_plain_read_line(mut conn: SmtpConnection, fd: std.os.Fd, max_bytes:
             }
         }
         let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096)
-        let got: u64 = try {
-            std.sys.Net.recv(fd, mut chunk)?
-        } catch {
-            std.sys.IoError { .. } => fail SmtpError.Io { message: "socket read failed" },
+        let got_res: Result<u64, std.sys.IoError> = try {
+            .Ok(std.sys.Net.recv(fd, mut chunk)?)
+        } catch { err => .Err(err) }
+        let got: u64 = match got_res {
+            .Ok(n) => n,
+            .Err(err) => {
+                if err.kind is std.sys.IoKind.WouldBlock {
+                    smtp_wait_plain(fd, conn.deadline)?
+                    0u64
+                } else {
+                    fail SmtpError.Io { message: "socket read failed" }
+                }
+            },
+        }
+        if got == 0 && chunk.len() == 0 {
+            continue
         }
         if got == 0 {
             if conn.rx.len() == conn.rx_at { return .None }
@@ -559,6 +623,12 @@ pub fn Smtp.send(config: SmtpConfig, message: MailMessage) -> () needs {
     let io: SmtpIo = if config.encryption is .Tls {
         .Tls { sock: smtp_tls_wrap(move fd, config.host, deadline)? }
     } else {
+        std.sys.Net.set_nonblocking(fd, true) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Net.close_quiet(move fd)
+                fail SmtpError.Connection
+            },
+        }
         .Plain { fd }
     }
     let current: SmtpConnection = SmtpConnection {

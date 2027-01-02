@@ -16,7 +16,9 @@ pub fn CookieSigner.new(key: str) -> CookieSigner {
 /// Signs `value` with the URL-safe base64 payload and hex HMAC-SHA256 tag.
 pub fn CookieSigner.sign(signer: CookieSigner, value: str) -> str {
     let encoded: str = std.enc.base64_str(std.bytes.of_str(value), .UrlNoPad)
-    let mac: [u8; 32] = std.crypto.hmac_sha256(signer.key.view_of(), std.bytes.of_str(encoded))
+    let message: str = "cookie:v1:"
+    message.push(encoded.clone())
+    let mac: [u8; 32] = std.crypto.hmac_sha256(signer.key.view_of(), std.bytes.of_str(message))
     let tag: str = std.enc.hex_str(mac)
     let out: str = ""
     out.push(encoded)
@@ -33,7 +35,9 @@ pub fn CookieSigner.verify(signer: CookieSigner, signed: str) -> Option<str> {
     let encoded: str = signed[..dot].clone()
     let tag: str = signed[dot + 1..].clone()
     if tag.len() == 0 { return .None }
-    let mac: [u8; 32] = std.crypto.hmac_sha256(signer.key.view_of(), std.bytes.of_str(encoded))
+    let message: str = "cookie:v1:"
+    message.push(encoded.clone())
+    let mac: [u8; 32] = std.crypto.hmac_sha256(signer.key.view_of(), std.bytes.of_str(message))
     let expected: str = std.enc.hex_str(mac)
     if !constant_time_eq(tag, expected) { return .None }
     let decoded: Option<Vec<u8>> = try {

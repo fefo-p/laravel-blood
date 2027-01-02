@@ -183,3 +183,14 @@ test "Sessions.Database encrypts stored payloads when use_encryption is enabled"
         let _ = Sessions.commit(next, 20_200)?
     }
 }
+
+test "cookie signatures and action tokens are domain separated" {
+    let secret: str = "app-key"
+    let cookie_sig: str = CookieSigner.new(secret).sign("password_reset|42|999999999999")
+    assert ActionToken.subject(.PasswordReset, cookie_sig, secret, 1_000) is .None
+    let action_token: str = ActionToken.issue(.PasswordReset, 42, secret, 1_000, 100_000)
+    assert CookieSigner.new(secret).verify(action_token) is .None
+    assert CookieSigner.new(secret).verify(CookieSigner.new(secret).sign("ok")) == .Some("ok")
+    assert ActionToken.subject(.PasswordReset, action_token, secret, 1_000) == .Some(42)
+}
+

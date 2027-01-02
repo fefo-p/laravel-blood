@@ -348,7 +348,33 @@ priv fn parse_document(mut p: GqlParser, mut variables: Map<str, GqlValue>) -> G
         doc.fragments.insert(frag_name.clone(), frag_fields)
         p.skip_ws()
     }
+    for name in doc.fragments.keys_view() {
+        if fragment_has_cycle(name.clone(), doc.fragments.clone(), []) {
+            doc.errors.push(GqlError { message: "Fragment cycle detected involving `${name}`" })
+            break
+        }
+    }
     doc
+}
+
+priv fn fragment_has_cycle(name: str, fragments: Map<str, Vec<GqlSelection>>, active: Vec<str>) -> bool {
+    if active.contains(name) { return true }
+    let .Some(selections) = fragments.lookup_str(name) else { return false }
+    let next: Vec<str> = active.clone()
+    next.push(name.clone())
+    selections_have_cycle(selections, fragments, next)
+}
+
+priv fn selections_have_cycle(selections: Vec<GqlSelection>, fragments: Map<str, Vec<GqlSelection>>, active: Vec<str>) -> bool {
+    for selection in selections {
+        if selection.fragment.len() > 0 {
+            if fragment_has_cycle(selection.fragment.clone(), fragments.clone(), active.clone()) { return true }
+        }
+        if selection.selections.len() > 0 {
+            if selections_have_cycle(selection.selections.clone(), fragments.clone(), active.clone()) { return true }
+        }
+    }
+    false
 }
 
 priv fn GqlParser.parse_variable_definitions(mut p: GqlParser, mut vars: Map<str, GqlValue>) {
@@ -709,7 +735,7 @@ priv fn execute_selection_set(
 ) -> Vec<(str, GqlValue)> {
     let out: Vec<(str, GqlValue)> = []
     let typ: Option<GqlObject> = find_type(schema.clone(), type_name.clone())
-    for selection in expand_selections(selections.clone(), fragments.clone(), type_name.clone()) {
+    for selection in expand_selections(selections.clone(), fragments.clone(), type_name.clone(), 0u64) {
         if selection.name.len() == 0 { continue }
         let key: str = if selection.alias.len() > 0 { selection.alias.clone() } else { selection.name.clone() }
         let child_path: Vec<str> = path.clone()
@@ -785,13 +811,14 @@ priv fn execute_selection_set(
     out
 }
 
-priv fn expand_selections(selections: Vec<GqlSelection>, fragments: Map<str, Vec<GqlSelection>>, type_name: str) -> Vec<GqlSelection> {
+priv fn expand_selections(selections: Vec<GqlSelection>, fragments: Map<str, Vec<GqlSelection>>, type_name: str, depth: u64) -> Vec<GqlSelection> {
     let out: Vec<GqlSelection> = []
+    if depth >= 64u64 { return out }
     for sel in selections {
         if sel.fragment.len() > 0 {
             match fragments.lookup_str(sel.fragment.clone()) {
                 .Some(inner) => {
-                    for nested in expand_selections(inner.clone(), fragments.clone(), type_name.clone()) {
+                    for nested in expand_selections(inner.clone(), fragments.clone(), type_name.clone(), depth + 1u64) {
                         out.push(nested.clone())
                     }
                 },
@@ -799,7 +826,7 @@ priv fn expand_selections(selections: Vec<GqlSelection>, fragments: Map<str, Vec
             }
         } else if sel.name.len() == 0 && sel.selections.len() > 0 {
             if sel.type_condition.len() == 0 || sel.type_condition == type_name {
-                for nested in expand_selections(sel.selections.clone(), fragments.clone(), type_name.clone()) {
+                for nested in expand_selections(sel.selections.clone(), fragments.clone(), type_name.clone(), depth + 1u64) {
                     out.push(nested.clone())
                 }
             }
@@ -812,7 +839,7 @@ priv fn expand_selections(selections: Vec<GqlSelection>, fragments: Map<str, Vec
 
 priv fn select_object(fields: Vec<(str, GqlValue)>, selections: Vec<GqlSelection>, fragments: Map<str, Vec<GqlSelection>>, path: Vec<str>, mut errors: Vec<GqlError>) -> Vec<(str, GqlValue)> {
     let out: Vec<(str, GqlValue)> = []
-    for selection in expand_selections(selections.clone(), fragments.clone(), "") {
+    for selection in expand_selections(selections.clone(), fragments.clone(), "", 0u64) {
         if selection.name.len() == 0 { continue }
         let key: str = if selection.alias.len() > 0 { selection.alias.clone() } else { selection.name.clone() }
         if selection.name == "__typename" {

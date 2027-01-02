@@ -117,7 +117,7 @@ Never interpolate raw user input into attributes or URLs without escaping and va
 
 ## Rendering Markdown with `laravel_markdown`
 
-Every generated app includes the `laravel_markdown` package under `vendor/laravel_markdown/` (`namespace markdown`) and depends on it in `package.blood`. It is used by `app/Http/Controllers/DocsController.blood` to display the bundled guide, and you can reuse it for README pages, changelogs, or user documentation:
+`laravel_markdown` is an optional first-party package under `vendor/laravel_markdown/` (`namespace markdown`), not part of the base skeleton. Install it with `laravel-blood package:install laravel_markdown` (the `laravel_docs` package installs it automatically and adds `app/Http/Controllers/DocsController.blood` for the `/docs` guide viewer). Once installed, reuse it for README pages, changelogs, or user documentation:
 
 ```blood
 // Render Markdown to a safe HTML fragment.

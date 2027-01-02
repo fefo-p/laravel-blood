@@ -81,15 +81,15 @@ pub fn SessionStore.len(store: SessionStore) -> u64 {
 
 /// Starts (or resumes) the session identified by the request's session cookie. Expired sessions
 /// are treated as new. `now_ms` is the current time in milliseconds since the Unix epoch.
-pub fn SessionStore.begin(store: SessionStore, req: Request, now_ms: u64) -> Session {
+pub fn SessionStore.begin(mut store: SessionStore, req: Request, now_ms: u64) -> Session {
     let .Some(cookie_id) = req.cookie(store.cookie_name) else {
-        return new_session(store)
+        return new_session(mut store)
     }
     let .Some(record) = store.sessions.lookup(cookie_id) else {
-        return new_session(store)
+        return new_session(mut store)
     }
     if now_ms > record.last_seen_ms && now_ms - record.last_seen_ms > store.ttl_ms {
-        return new_session(store)
+        return new_session(mut store)
     }
     Session {
         id: cookie_id.clone(),
@@ -101,8 +101,9 @@ pub fn SessionStore.begin(store: SessionStore, req: Request, now_ms: u64) -> Ses
     }
 }
 
-priv fn new_session(store: SessionStore) -> Session {
+priv fn new_session(mut store: SessionStore) -> Session {
     let id: str = session_id(store)
+    store.next_id += 1
     Session {
         id,
         values: Map.new<str, str>(),
@@ -126,25 +127,21 @@ priv fn session_id(store: SessionStore) -> str {
 /// Flash data queued with [[Session.flash]] becomes `flash_now` on the next request.
 pub fn SessionStore.commit(mut store: SessionStore, session: Session, now_ms: u64) -> Cookie {
     let old_id: str = session.id.clone()
-    if session.invalidate || session.regenerate || !store.sessions.contains(old_id.clone()) {
-        let new_id: str = session_id(store)
+    let target_id: str = if session.invalidate || session.regenerate {
+        let minted: str = session_id(store)
         store.next_id += 1
         let _ = store.sessions.remove(old_id.clone())
-        let record: SessionRecord = SessionRecord {
-            values: session.values.clone(),
-            flash: session.flash_next.clone(),
-            last_seen_ms: now_ms,
-        }
-        store.sessions.insert(new_id.clone(), record)
-        return cookie_for(store, new_id)
+        minted
+    } else {
+        old_id.clone()
     }
     let record: SessionRecord = SessionRecord {
         values: session.values.clone(),
         flash: session.flash_next.clone(),
         last_seen_ms: now_ms,
     }
-    store.sessions.insert(old_id.clone(), record)
-    cookie_for(store, old_id)
+    store.sessions.insert(target_id.clone(), record)
+    cookie_for(store, target_id)
 }
 
 priv fn cookie_for(store: SessionStore, id: str) -> Cookie {

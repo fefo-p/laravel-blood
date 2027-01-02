@@ -469,13 +469,28 @@ pub fn QueryBuilder.first<T: sql.Row>(q: QueryBuilder) -> Option<T> needs { sql.
 pub fn QueryBuilder.count(q: QueryBuilder) -> i64 needs { sql.Db } fails { sql.Error } {
     validate_filters(q)?
     let dialect: sql.Dialect = sql.Db.dialect()
+    if q.is_distinct {
+        let inner_q: QueryBuilder = q.clone()
+        inner_q.orders = []
+        inner_q.limit_count = .None
+        inner_q.offset_count = .None
+        let (inner_sql, inner_params): (str, Vec<sql.Val>) = compile_select(inner_q, dialect, .None)
+        let statement: str = "SELECT count(*) FROM ($inner_sql) AS distinct_rows"
+        let total: i64 = sql.scalar<i64>(statement, inner_params.view_of())?
+        return total
+    }
+    let (statement, params): (str, Vec<sql.Val>) = aggregate_query(q, dialect, "count(*)")
+    let total: i64 = sql.scalar<i64>(statement, params.view_of())?
+    total
+}
+
+priv fn aggregate_query(q: QueryBuilder, dialect: sql.Dialect, expression: str) -> (str, Vec<sql.Val>) {
     let params: Vec<sql.Val> = []
     let prefix: str = compile_ctes(q, dialect, mut params)
     let (from_sql, from_params): (str, Vec<sql.Val>) = compile_from(q, dialect)
     for value in from_params { params.push(value.clone()) }
-    let statement: str = "${prefix}SELECT count(*) $from_sql"
-    let total: i64 = sql.scalar<i64>(statement, params.view_of())?
-    total
+    let statement: str = "${prefix}SELECT $expression $from_sql"
+    (statement, params)
 }
 
 /// Whether at least one row matches (uses `SELECT 1 ... LIMIT 1`).
@@ -546,8 +561,8 @@ pub fn QueryBuilder.sum(q: QueryBuilder, column: str) -> i64 needs { sql.Db } fa
     if column.len() == 0 { fail sql.Error.Usage }
     let dialect: sql.Dialect = sql.Db.dialect()
     let col: str = quote_path_for(dialect, column)
-    let (from_sql, params): (str, Vec<sql.Val>) = compile_from(q, dialect)
-    let statement: str = "SELECT COALESCE(SUM($col), 0) $from_sql"
+    let expression: str = "COALESCE(SUM($col), 0)"
+    let (statement, params): (str, Vec<sql.Val>) = aggregate_query(q, dialect, expression)
     let total: i64 = sql.scalar<i64>(statement, params.view_of())?
     total
 }
@@ -558,8 +573,8 @@ pub fn QueryBuilder.avg(q: QueryBuilder, column: str) -> f64 needs { sql.Db } fa
     if column.len() == 0 { fail sql.Error.Usage }
     let dialect: sql.Dialect = sql.Db.dialect()
     let col: str = quote_path_for(dialect, column)
-    let (from_sql, params): (str, Vec<sql.Val>) = compile_from(q, dialect)
-    let statement: str = "SELECT COALESCE(AVG($col), 0) $from_sql"
+    let expression: str = "COALESCE(AVG($col), 0)"
+    let (statement, params): (str, Vec<sql.Val>) = aggregate_query(q, dialect, expression)
     let value: f64 = sql.scalar<f64>(statement, params.view_of())?
     value
 }
@@ -570,8 +585,8 @@ pub fn QueryBuilder.min(q: QueryBuilder, column: str) -> Option<i64> needs { sql
     if column.len() == 0 { fail sql.Error.Usage }
     let dialect: sql.Dialect = sql.Db.dialect()
     let col: str = quote_path_for(dialect, column)
-    let (from_sql, params): (str, Vec<sql.Val>) = compile_from(q, dialect)
-    let statement: str = "SELECT MIN($col) $from_sql"
+    let expression: str = "MIN($col)"
+    let (statement, params): (str, Vec<sql.Val>) = aggregate_query(q, dialect, expression)
     let value: Option<i64> = sql.scalar_opt<i64>(statement, params.view_of())?
     value
 }
@@ -582,8 +597,8 @@ pub fn QueryBuilder.max(q: QueryBuilder, column: str) -> Option<i64> needs { sql
     if column.len() == 0 { fail sql.Error.Usage }
     let dialect: sql.Dialect = sql.Db.dialect()
     let col: str = quote_path_for(dialect, column)
-    let (from_sql, params): (str, Vec<sql.Val>) = compile_from(q, dialect)
-    let statement: str = "SELECT MAX($col) $from_sql"
+    let expression: str = "MAX($col)"
+    let (statement, params): (str, Vec<sql.Val>) = aggregate_query(q, dialect, expression)
     let value: Option<i64> = sql.scalar_opt<i64>(statement, params.view_of())?
     value
 }
@@ -839,12 +854,16 @@ priv fn validate_select(q: QueryBuilder) -> () fails { sql.Error } {
 
 priv fn validate_delete(q: QueryBuilder) -> () fails { sql.Error } {
     validate_filters(q)?
-    if q.joins.len() > 0 { fail sql.Error.Usage }
+    if q.joins.len() > 0 || q.orders.len() > 0 || q.limit_count is .Some(_) || q.offset_count is .Some(_) {
+        fail sql.Error.Usage
+    }
 }
 
 priv fn validate_update(q: QueryBuilder, values: Vec<(str, sql.Val)>) -> () fails { sql.Error } {
     validate_filters(q)?
-    if q.joins.len() > 0 || values.len() == 0 { fail sql.Error.Usage }
+    if q.joins.len() > 0 || values.len() == 0 || q.orders.len() > 0 || q.limit_count is .Some(_) || q.offset_count is .Some(_) {
+        fail sql.Error.Usage
+    }
     for pair in values {
         if pair.0.len() == 0 { fail sql.Error.Usage }
     }

@@ -268,6 +268,15 @@ test "home, health, API health, and compiled CSS respond" {
         assert !home.see("action=\"/logout\"")
         assert home.see("<title>Home · Laravel Bloodline App</title>")
         assert !home.see(r#"$title"#)
+        if app.package_calendar_installed() {
+            assert home.see("href=\"/calendar\"")
+            let calendar_page: laravel.TestResponse = client.get(application, "/calendar")
+            assert calendar_page.status_is(200)
+        } else {
+            assert !home.see("href=\"/calendar\"")
+            let calendar_missing: laravel.TestResponse = client.get(application, "/calendar")
+            assert calendar_missing.status_is(404)
+        }
         assert laravel.layout_script_bodies().len() == 3
         assert home.see("data-loading")
         assert home.see("aria-busy")
@@ -979,6 +988,28 @@ test "default admin user is created idempotently and can sign in" {
     }
 }
 
+test "existing account matching ADMIN_EMAIL is not promoted or verified on boot" {
+    let settings: AppSettings = AppSettings {
+        app_env: "testing",
+        admin_email: "existing@example.test",
+        admin_password: "password",
+    }
+    provide {
+        WallClock(1_798_649_897_123_456_789),
+        std.sys.Random.Fixed,
+        sql.sqlite.Memory,
+        laravel.Log.Memory,
+    } {
+        let _ = laravel.Migrator.up(app.migrations())?
+        let _ = app.create_user("Existing", settings.admin_email.clone(), "precomputed-hash", 1000)?
+        assert !app.ensure_default_admin(settings.clone())?
+        let .Some(user) = app.user_by_email(settings.admin_email)? else { assert false; return }
+        assert !user.is_admin
+        assert user.email_verified_at_ms is .None
+        assert log_has("warning", "refusing to promote it automatically")
+    }
+}
+
 test "admin package center denies guests and non-admins and lists packages" {
     let settings: AppSettings = AppSettings { app_env: "testing", allow_registration: true }
     provide {
@@ -1035,6 +1066,7 @@ test "admin package center denies guests and non-admins and lists packages" {
         assert page.see("Update framework")
         assert page.see("Update all packages")
         assert page.see("laravel_docs")
+        assert page.see("laravel_calendar")
         assert page.see("laravel_ai")
         assert page.see("Installed packages")
         assert page.see("Available packages")

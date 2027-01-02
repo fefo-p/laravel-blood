@@ -157,6 +157,21 @@ test "GraphQL parses aliases, variables with defaults, fragments, inline fragmen
     assert GraphQL.to_json(shorthand) == "{\"data\":{\"count\":3}}"
 }
 
+test "GraphQL rejects recursive fragments without crashing" {
+    let schema: GraphQLSchema = gql_test_schema()
+    let direct: GraphQLResult = GraphQL.execute(schema.clone(), "{ ...A }\nfragment A on Query { ...A }", Map.new<str, GqlValue>(), .Null)
+    assert direct.errors.len() > 0
+    assert GraphQL.to_json(direct.clone()).contains("Fragment cycle detected")
+    let mutual: GraphQLResult = GraphQL.execute(
+        schema.clone(),
+        "{ ...A }\nfragment A on Query { ...B }\nfragment B on Query { ...A }",
+        Map.new<str, GqlValue>(),
+        .Null,
+    )
+    assert mutual.errors.len() > 0
+    assert GraphQL.to_json(mutual).contains("Fragment cycle detected")
+}
+
 test "GraphQL reports field-level errors with response paths and coerces scalar values" {
     let schema: GraphQLSchema = gql_test_schema()
     let result: GraphQLResult = GraphQL.execute(schema.clone(), "{ posts(limit: 1) { id secret status } nope broken }", Map.new<str, GqlValue>(), .Null)

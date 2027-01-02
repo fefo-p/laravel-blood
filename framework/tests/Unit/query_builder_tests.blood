@@ -10,6 +10,11 @@ priv struct QbPost {
 }
 
 @derive(sql.Row, Eq, Show)
+priv struct QbUserRef {
+    priv user_id: i64,
+}
+
+@derive(sql.Row, Eq, Show)
 priv struct QbPostAuthor {
     priv id: i64,
     priv title: str,
@@ -112,6 +117,17 @@ test "query builder selects, counts, paginates, updates, and deletes on SQLite" 
             .paginate(2, 3)?
         assert page.total == 4 && page.page == 2 && page.last_page == 2 && page.items.len() == 1 && page.items[0].id == 4
 
+        let distinct_users: i64 = QueryBuilder.table("posts").select(["user_id"]).distinct().count()?
+        assert distinct_users == 2
+        let distinct_page: Page<QbUserRef> = QueryBuilder.table("posts").select(["user_id"]).distinct().paginate(1, 2)?
+        assert distinct_page.total == 2 && distinct_page.last_page == 1 && distinct_page.items.len() == 2
+        let recent: QueryBuilder = QueryBuilder.table("posts").select(["id", "views"]).where_eq("published", sql.bool(true))
+        let cte: QueryBuilder = QueryBuilder.table("recent").with_cte("recent", recent)
+        assert cte.sum("views")? == 30
+        assert cte.avg("views")? == 15.0
+        assert cte.min("views")? == .Some(10)
+        assert cte.max("views")? == .Some(20)
+
         let changed: i64 = QueryBuilder.table("posts")
             .where_eq("user_id", sql.int(1))
             .update([("published", sql.bool(false))])?
@@ -135,6 +151,12 @@ test "query builder rejects invalid shapes with sql.Error.Usage" {
         assert bad_update == Result.Err { error: sql.Error.Usage }
         let empty_update: Result<i64, sql.Error> = try QueryBuilder.table("posts").where_eq("id", sql.int(1)).update([])
         assert empty_update == Result.Err { error: sql.Error.Usage }
+        let limited_delete: Result<i64, sql.Error> = try QueryBuilder.table("posts").order_by_desc("id").limit(1).delete()
+        assert limited_delete == Result.Err { error: sql.Error.Usage }
+        let ordered_update: Result<i64, sql.Error> = try QueryBuilder.table("posts").where_eq("id", sql.int(1)).order_by_asc("id").update([("title", sql.text("x"))])
+        assert ordered_update == Result.Err { error: sql.Error.Usage }
+        let offset_delete: Result<i64, sql.Error> = try QueryBuilder.table("posts").offset(1).delete()
+        assert offset_delete == Result.Err { error: sql.Error.Usage }
         let no_table: Result<i64, sql.Error> = try QueryBuilder.table("").count()
         assert no_table == Result.Err { error: sql.Error.Usage }
     }

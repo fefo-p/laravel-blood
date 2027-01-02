@@ -117,7 +117,7 @@ Nunca interpoles entrada de usuario sin procesar en atributos o URL sin escapar 
 
 ## Renderizar Markdown con `laravel_markdown`
 
-Toda app generada incluye el paquete `laravel_markdown` en `vendor/laravel_markdown/` (`namespace markdown`) y depende de él en `package.blood`. Lo usa `app/Http/Controllers/DocsController.blood` para mostrar la guía incluida, y puedes reutilizarlo para páginas README, registros de cambios o documentación de usuario:
+`laravel_markdown` es un paquete opcional de primera parte en `vendor/laravel_markdown/` (`namespace markdown`), no forma parte del esqueleto base. Instálalo con `laravel-blood package:install laravel_markdown` (el paquete `laravel_docs` lo instala automáticamente y añade `app/Http/Controllers/DocsController.blood` para el visor `/docs`). Una vez instalado, reutilízalo para páginas README, registros de cambios o documentación de usuario:
 
 ```blood
 // Render Markdown to a safe HTML fragment.

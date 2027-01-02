@@ -212,6 +212,7 @@ test "AWS SigV4 helpers sign S3 requests and presigned URLs deterministically" {
     assert aws_uri_encode("a b/c~", false) == "a%20b/c~"
     assert aws_uri_encode("a b/c~", true) == "a%20b%2Fc~"
     assert aws_canonical_query("b=2&a=1&a=0") == "a=0&a=1&b=2"
+    assert aws_canonical_query("prefix=a%20b&x=%2f") == "prefix=a%20b&x=%2F"
     assert aws_canonical_query("") == ""
     let (date_stamp, amz_date): (str, str) = aws_dates(1_369_353_600)
     assert date_stamp == "20130524" && amz_date == "20130524T000000Z"
@@ -256,4 +257,65 @@ test "AWS SigV4 helpers sign S3 requests and presigned URLs deterministically" {
     assert presigned.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256")
     assert presigned.contains("X-Amz-Signature=")
     assert presigned.contains("X-Amz-Expires=3600")
+    let presigned_query: str = aws_presign_v4(
+        "GET",
+        "https://examplebucket.s3.amazonaws.com/test.txt?versionId=abc&prefix=a%20b",
+        "s3",
+        "us-east-1",
+        3600,
+        creds,
+        1_369_353_600,
+    )
+    assert presigned_query.contains("prefix=a%20b&versionId=abc")
+    assert !presigned_query.contains("%2520")
+    assert presigned_query.contains("X-Amz-Algorithm=AWS4-HMAC-SHA256")
+    let signed_query: AwsSigned = aws_sign_v4(
+        "GET",
+        "https://examplebucket.s3.amazonaws.com/test.txt?prefix=a%20b&x=%2f",
+        "s3",
+        "us-east-1",
+        [],
+        [],
+        creds,
+        1_369_353_600,
+    )
+    assert signed_query.canonical_request.contains("prefix=a%20b&x=%2F")
+    assert !signed_query.canonical_request.contains("%2520")
+}
+
+
+test "SMTP plaintext greeting respects timeout_ms" {
+    provide { std.sys.Host, tls.Unaudited } {
+        let addr: std.sys.SocketAddr = try {
+            std.sys.SocketAddr.parse_ip("127.0.0.1", 0u16)?
+        } catch {
+            std.Malformed { .. } => {
+                assert false
+                return
+            },
+        }
+        let listener: std.os.Fd = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, backlog: 1 })?
+        let port_outcome: Result<u16, std.sys.IoError> = try {
+            .Ok(std.sys.Net.local_port(listener)?)
+        } catch { err => .Err(err) }
+        let port: u16 = match port_outcome {
+            .Ok(value) => value,
+            .Err(_) => {
+                std.sys.Net.close_quiet(move listener)
+                assert false
+                return
+            },
+        }
+        let started: u64 = std.sys.Clock.now()
+        let config: SmtpConfig = SmtpConfig.new("127.0.0.1", port).with_timeout_ms(100)
+        let message: MailMessage = MailMessage.new("from@example.test", "to@example.test", "Subject").text("body")
+        let outcome: Result<(), SmtpError> = try {
+            Smtp.send(config, message)?
+            .Ok(())
+        } catch { err => .Err(err) }
+        let elapsed_ms: u64 = (std.sys.Clock.now() - started) / 1_000_000
+        std.sys.Net.close_quiet(move listener)
+        assert outcome == Result.Err { error: SmtpError.Timeout }
+        assert elapsed_ms < 2_000
+    }
 }

@@ -85,8 +85,9 @@ pub fn make_password_hash(password: str) -> str needs { std.sys.Random } {
 }
 
 /// Ensures the default admin user from `ADMIN_NAME`/`ADMIN_EMAIL`/`ADMIN_PASSWORD` exists and is
-/// verified. Returns `true` when the account was created, `false` when it already existed.
-pub fn ensure_default_admin(settings: laravel.AppSettings) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+/// verified. Returns `true` when the account was created, `false` when it already existed. An
+/// existing account matching `ADMIN_EMAIL` is never promoted or verified automatically.
+pub fn ensure_default_admin(settings: laravel.AppSettings) -> bool needs { sql.Db, std.sys.Clock, std.sys.Random, laravel.Log } fails { sql.Error } {
     let email: str = normalize_email(settings.admin_email)
     if email.len() == 0 {
         return false
@@ -96,10 +97,7 @@ pub fn ensure_default_admin(settings: laravel.AppSettings) -> bool needs { sql.D
     match user_by_email(email)? {
         .Some(existing) => {
             if !existing.is_admin || existing.email_verified_at_ms is .None {
-                let _ = sql.exec(
-                    "UPDATE users SET is_admin = 1, email_verified_at_ms = COALESCE(email_verified_at_ms, ?), updated_at_ms = ? WHERE id = ?",
-                    [sql.int(stamp), sql.int(stamp), sql.int(existing.id)],
-                )?
+                laravel.Log.warning("existing account ${email} matches ADMIN_EMAIL but is not a verified admin; refusing to promote it automatically")
             }
             false
         },

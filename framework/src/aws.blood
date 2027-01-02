@@ -58,8 +58,11 @@ pub fn aws_url_parts(url: str) -> AwsUrlParts {
 /// RFC 3986 percent-encoding used by SigV4: unreserved bytes plus `/` when `encode_slash` is
 /// false. Hex digits are uppercase.
 pub fn aws_uri_encode(text: str, encode_slash: bool) -> str {
+    aws_uri_encode_bytes(text, encode_slash)
+}
+
+priv fn aws_uri_encode_bytes(bytes: [u8], encode_slash: bool) -> str {
     let out: str = ""
-    let bytes: [u8] = text
     for b in bytes {
         let keep: bool = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
             || b == '-' || b == '.' || b == '_' || b == '~' || (!encode_slash && b == '/')
@@ -115,20 +118,48 @@ priv fn aws_hex_upper(v: u8) -> str {
     std.text.from_utf8([(55u8 + v)]) ?? "A"
 }
 
-/// Canonicalizes a query string: split on `&`/`=`, percent-encode names/values, sort by name then
-/// value, and join with `&` (empty pairs are dropped).
-pub fn aws_canonical_query(query: str) -> str {
+priv fn aws_query_decode_component(raw: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let bytes: [u8] = raw
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b: u8 = bytes[i]
+        if b == '%' && i + 2 < bytes.len() {
+            let hi: Option<u8> = aws_hex_value(bytes[i + 1])
+            let lo: Option<u8> = aws_hex_value(bytes[i + 2])
+            if hi is .Some(h) && lo is .Some(l) {
+                out.push((h << 4) | l)
+                i += 3
+                continue
+            }
+        }
+        out.push(b)
+        i += 1
+    }
+    out
+}
+
+priv fn aws_sorted_query_pairs(query: str) -> Vec<(str, str)> {
     let pairs: Vec<(str, str)> = []
-    if query.len() == 0 { return "" }
+    if query.len() == 0 { return pairs }
     for part in query.split("&") {
         let piece: str = part.clone()
         if piece.len() == 0 { continue }
         let eq: u64 = piece.find("=") ?? piece.len()
         let key_raw: str = piece[..eq].clone()
         let value_raw: str = if eq < piece.len() { piece[eq + 1..].clone() } else { "" }
-        pairs.push((aws_uri_encode(key_raw, true), aws_uri_encode(value_raw, true)))
+        let key_bytes: Vec<u8> = aws_query_decode_component(key_raw)
+        let value_bytes: Vec<u8> = aws_query_decode_component(value_raw)
+        pairs.push((aws_uri_encode_bytes(key_bytes.view_of(), true), aws_uri_encode_bytes(value_bytes.view_of(), true)))
     }
     pairs.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } }
+    pairs
+}
+
+/// Canonicalizes a query string: split on `&`/`=`, decode existing `%XX` escapes once, percent-
+/// encode names/values once, sort by name then value, and join with `&` (empty pairs are dropped).
+pub fn aws_canonical_query(query: str) -> str {
+    let pairs: Vec<(str, str)> = aws_sorted_query_pairs(query)
     let out: str = ""
     for pair in pairs {
         if out.len() > 0 { out.push("&") }
@@ -290,6 +321,7 @@ pub fn aws_presign_v4(
     expires_text.push_u64(expires)
     let scope: str = "$date_stamp/$aws_region/$service/aws4_request"
     let credential: str = "${credentials.access_key}/$scope"
+    let encoded: Vec<(str, str)> = aws_sorted_query_pairs(parts.query.clone())
     let query_pairs: Vec<(str, str)> = []
     query_pairs.push(("X-Amz-Algorithm", "AWS4-HMAC-SHA256"))
     query_pairs.push(("X-Amz-Credential", credential.clone()))
@@ -300,7 +332,6 @@ pub fn aws_presign_v4(
         .Some(token) => query_pairs.push(("X-Amz-Security-Token", token.clone())),
         .None => (),
     }
-    let encoded: Vec<(str, str)> = []
     for pair in query_pairs {
         encoded.push((aws_uri_encode(pair.0, true), aws_uri_encode(pair.1, true)))
     }
@@ -321,10 +352,10 @@ pub fn aws_presign_v4(
     let k_service: [u8; 32] = aws_hmac_bytes(k_region, service)
     let k_signing: [u8; 32] = aws_hmac_bytes(k_service, "aws4_request")
     let signature: str = aws_hmac_hex(k_signing, string_to_sign)
-    let base: str = if parts.query.len() > 0 {
-        "$url&$canonical_query&X-Amz-Signature=$signature"
-    } else {
-        "$url?$canonical_query&X-Amz-Signature=$signature"
-    }
-    base
+    let hash_at: u64 = url.find("#") ?? url.len()
+    let without_fragment: str = url[..hash_at].clone()
+    let query_at: u64 = without_fragment.find("?") ?? without_fragment.len()
+    let base_url: str = without_fragment[..query_at].clone()
+    let out: str = "${base_url}?${canonical_query}&X-Amz-Signature=${signature}"
+    out
 }
