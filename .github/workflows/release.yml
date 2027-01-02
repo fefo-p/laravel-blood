@@ -6,7 +6,7 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -24,6 +24,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Verify tag matches cli VERSION
+        run: |
+          VERSION="$(sed -n 's/^pub const VERSION: str = "\(.*\)"/\1/p' cli/src/main.blood)"
+          test -n "$VERSION"
+          if [ "v${VERSION}" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not match cli VERSION v${VERSION}" >&2
+            exit 1
+          fi
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -32,10 +43,18 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang lld
 
       - name: Install Blood toolchain
+        env:
+          BLOOD_INSTALLER_SHA256: aa370ee4ec5204e7c76273840e27af55ca55a72f8171f29de323aae0ad6a2a6e
         run: |
           TOOLCHAIN="$(sed -n 's/^[[:space:]]*toolchain: "\(.*\)"/\1/p' workspace.blood)"
           test -n "$TOOLCHAIN"
-          curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+          INSTALLER_URL="https://raw.githubusercontent.com/anomalyco/blood/v${TOOLCHAIN}/tools/install/install.sh"
+          curl -fsSL "$INSTALLER_URL" -o install.sh
+          if command -v sha256sum >/dev/null 2>&1; then
+            printf '%s  install.sh\n' "$BLOOD_INSTALLER_SHA256" | sha256sum -c -
+          else
+            printf '%s  install.sh\n' "$BLOOD_INSTALLER_SHA256" | shasum -a 256 -c -
+          fi
           sh install.sh --version "$TOOLCHAIN"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
@@ -64,8 +83,12 @@ jobs:
     name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Download binaries
         uses: actions/download-artifact@v8
@@ -86,14 +109,14 @@ jobs:
           )
           echo "TAG=$TAG" >> "$GITHUB_ENV"
 
-      - name: Create or update release
+      - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-          else
-            gh release create "$TAG" dist/* \
-              --title "Laravel Bloodline ${TAG#v}" \
-              --generate-notes
+            echo "::error::release $TAG already exists; refusing to overwrite immutable tag assets" >&2
+            exit 1
           fi
+          gh release create "$TAG" dist/* \
+            --title "Laravel Bloodline ${TAG#v}" \
+            --generate-notes
